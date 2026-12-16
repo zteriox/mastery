@@ -42,7 +42,7 @@ By **Draco**
 
 - **Where:** Blender: the controls of the Rig tool, the Keys tool, the Library's clips and reference videos. Studio: avatars, props in a hand, the list of saved animations
 - **How:** Its features and layout, its clip format and list of moves, and pieces of its code (controls.py, keys.py, library.py)
-- **Licence:** none given
+- **Licence:** used with Draco's permission
 
 ## Roblox FBX Exporter 2.0.0
 

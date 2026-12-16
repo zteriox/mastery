@@ -17,7 +17,7 @@ CREDITS = (
     ("Dynamic Parent 2.1", "Roman Volodin", "GPL-3.0-or-later", "https://github.com/romanvolodin/dynamic_parent",
      "Blender: the Parent tool",
      "Its idea and its constraint names; the code is new (parent.py)"),
-    ("Roblox Blender Link 1.0.0", "Draco", "none given", "",
+    ("Roblox Blender Link 1.0.0", "Draco", "used with Draco's permission", "",
      "Blender: the controls of the Rig tool, the Keys tool, the Library's clips and reference videos. "
      "Studio: avatars, props in a hand, the list of saved animations",
      "Its features and layout, its clip format and list of moves, and pieces of its code (controls.py, keys.py, library.py)"),

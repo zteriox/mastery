@@ -121,4 +121,4 @@ More detail is in [CREDITS.md](CREDITS.md). Please keep that file with Mastery w
 
 ## Licence
 
-The Blender add-on is GPL-3.0-or-later: see [LICENSE](LICENSE). Two of the works it draws on came without a licence, and the credits say which.
+The Blender add-on is GPL-3.0-or-later: see [LICENSE](LICENSE). Roblox Blender Link's code is used with Draco's permission. Who made what, and under which licence, is in the credits.

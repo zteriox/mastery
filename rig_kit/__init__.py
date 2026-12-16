@@ -13,7 +13,7 @@ Everyone whose work is in here, and where: credits.py.
 bl_info = {
     "name": "Mastery",
     "author": "zter",
-    "version": (0, 13, 5),
+    "version": (0, 13, 6),
     "blender": (5, 0, 0),
     "location": "3D Viewport > HUD (bottom), Sidebar > Mastery",
     "description": "Animation tools for Roblox rigs in one HUD: FK / IK controls, bone collections, pivots, dynamic parents, motion paths, onion skin, key tools, a clip library, reference video, Roblox import / export and Studio sync",
