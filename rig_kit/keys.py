@@ -1,0 +1,425 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Keys: clean a rig's curves, split keys, stepped animation, and a frame rate change that keeps the timing.
+
+Smooth takes wobbles and spare keys away but keeps the poses: key values move only where a wobble is smaller than
+Bumps, overshooting handles get clamped, and a key goes only if the curve stays within Exact of where it was on
+every half frame. Both are shares of each curve's own range.
+From Draco's Roblox Blender Link add-on (2026-12-15), on Blender 5's slotted actions.
+"""
+import math
+
+import bpy
+
+from . import curves, dock_icons, hud
+from .controls import rig_of
+
+STEP = 0.5
+BACKUP = "rigkit_step_backup"   # on the rig: the smooth action a stepped one is sampled from
+FPS = (24, 30, 60, 120)
+
+
+def _keys(fc):
+    return sorted(fc.keyframe_points, key=lambda k: k.co.x)
+
+
+def _sample(fc, lo, hi):
+    return [fc.evaluate(lo + i * STEP) for i in range(int(round((hi - lo) / STEP)) + 1)]
+
+
+def _move(k, v):
+    d = v - k.co.y
+    k.co.y = v
+    k.handle_left.y += d
+    k.handle_right.y += d
+
+
+def clean_curve(fc, bump, overshoot, optimize, exact, soften):
+    """-> (bumps flattened, overshoots clamped, keys removed)"""
+    keys = _keys(fc)
+    if len(keys) < 3:
+        return 0, 0, 0
+    lo, hi = keys[0].co.x, keys[-1].co.x
+    before = _sample(fc, lo, hi)
+    span = max(max(before) - min(before), 1e-9)
+    tol = max(exact * span, 1e-6)
+    bumps = clamped = removed = 0
+    for _ in range(3 if bump > 0 else 0):   # flattening one wobble can leave a smaller one
+        hit = 0
+        for a, k, b in zip(keys, keys[1:], keys[2:]):
+            if (k.co.y - a.co.y) * (b.co.y - k.co.y) < 0:
+                line = a.co.y + (b.co.y - a.co.y) * (k.co.x - a.co.x) / max(b.co.x - a.co.x, 1e-9)
+                if abs(k.co.y - line) < bump * span:
+                    _move(k, line)
+                    hit += 1
+        fc.update()
+        bumps += hit
+        if not hit:
+            break
+    if overshoot:
+        for a, b in zip(keys, keys[1:]):
+            if a.interpolation != 'BEZIER':
+                continue
+            low, high = sorted((a.co.y, b.co.y))
+            vs = [fc.evaluate(a.co.x + (b.co.x - a.co.x) * j / 8) for j in range(1, 8)]
+            if max(max(vs) - high, low - min(vs)) > tol:
+                a.handle_right_type = b.handle_left_type = 'AUTO_CLAMPED'
+                if a.handle_left_type in {'AUTO', 'FREE', 'ALIGNED'}:
+                    a.handle_left_type = 'AUTO_CLAMPED'
+                if b.handle_right_type in {'AUTO', 'FREE', 'ALIGNED'}:
+                    b.handle_right_type = 'AUTO_CLAMPED'
+                clamped += 1
+        fc.update()
+    if soften > 0:
+        ys = [k.co.y for k in keys]
+        for i in range(1, len(keys) - 1):
+            _move(keys[i], ys[i] + ((ys[i - 1] + ys[i + 1]) / 2 - ys[i]) * soften)
+        fc.update()
+    if optimize:
+        ref = _sample(fc, lo, hi)
+        pts = fc.keyframe_points
+        i = 1
+        while i < len(pts) - 1:
+            k = pts[i]
+            a, b = pts[max(0, i - 2)].co.x, pts[min(len(pts) - 1, i + 2)].co.x
+            was = (k.co.x, k.co.y, k.interpolation, k.easing, k.handle_left_type, k.handle_right_type,
+                   tuple(k.handle_left), tuple(k.handle_right))
+            pts.remove(k)
+            fc.update()
+            js = range(max(0, int((a - lo) / STEP)), min(len(ref) - 1, math.ceil((b - lo) / STEP)) + 1)
+            if any(abs(fc.evaluate(lo + j * STEP) - ref[j]) > tol for j in js):
+                k = pts.insert(was[0], was[1], options={'FAST'})
+                k.interpolation, k.easing, k.handle_left_type, k.handle_right_type = was[2:6]
+                k.handle_left, k.handle_right = was[6:]
+                fc.update()
+                i += 1
+            else:
+                removed += 1
+    return bumps, clamped, removed
+
+
+def split_between(fcs):
+    """A key halfway between every two. -> how many"""
+    n = 0
+    for fc in fcs:
+        keys = _keys(fc)
+        for f in [round((a.co.x + b.co.x) / 2) for a, b in zip(keys, keys[1:]) if b.co.x - a.co.x >= 2]:
+            n += curves.split(fc, f)
+    return n
+
+
+def split_here(fcs, frame):
+    """A key on every curve at frame, the motion unchanged. -> how many"""
+    return sum(curves.split(fc, frame) for fc in fcs)
+
+
+# ---------------------------------------------------------------- stepped
+
+def is_stepped(obj):
+    return obj.get(BACKUP, "") in bpy.data.actions
+
+
+def step(obj, every, keep):
+    """Hold a pose every `every` frames, sampled from the smooth animation (kept aside the first time)."""
+    ad = obj.animation_data
+    if not is_stepped(obj):
+        backup = ad.action.copy()
+        backup.name = ad.action.name + " (smooth)"
+        backup.use_fake_user = True
+        obj[BACKUP] = backup.name
+    src = list(curves.action_fcurves(bpy.data.actions[obj[BACKUP]]))
+    span = curves.key_range(src)
+    if span is None:
+        return
+    lo, hi = int(round(span[0])), int(round(span[1]))
+    base = set(range(lo, hi + 1, max(1, every))) | {hi}
+    for s in src:
+        frames = sorted(base | ({int(round(k.co.x)) for k in s.keyframe_points} if keep else set()))
+        fc = curves.ensure_fcurve(obj, s.data_path, s.array_index, s.group.name if s.group else None)
+        curves.write_keys(fc, frames, [s.evaluate(f) for f in frames], 'CONSTANT')
+
+
+def unstep(obj, keep):
+    """keep: the steps stay and the smooth one goes. Otherwise the smooth one comes back."""
+    backup = bpy.data.actions[obj[BACKUP]]
+    del obj[BACKUP]
+    if keep:
+        bpy.data.actions.remove(backup)
+        return
+    ad = obj.animation_data
+    old, name = ad.action, ad.action.name
+    ad.action = backup
+    ad.action_slot = backup.slots[0]
+    backup.use_fake_user = False
+    if old.users == 0:
+        bpy.data.actions.remove(old)
+    backup.name = name
+
+
+# ---------------------------------------------------------------- frame rate
+
+def change_fps(scene, fps):
+    """Another frame rate, the same timing: keys, markers, strips and the frame range all move."""
+    ratio = fps / curves.scene_fps(scene)
+    if abs(ratio - 1.0) < 1e-6:
+        return
+    start = scene.frame_start
+
+    def at(f):
+        return start + (f - start) * ratio
+    for act in bpy.data.actions:
+        for fc in curves.action_fcurves(act):
+            pts = list(fc.keyframe_points)
+            xs = [at(k.co.x) for k in pts]
+            if len({round(x) for x in xs}) == len(xs):   # whole frames, unless two keys would land on one
+                xs = [float(round(x)) for x in xs]
+            data = [(k.handle_left.x - k.co.x, k.handle_left.y, k.handle_right.x - k.co.x, k.handle_right.y) for k in pts]
+            for k, x, (lx, ly, rx, ry) in zip(pts, xs, data):
+                k.co.x = x
+                k.handle_left = (x + lx * ratio, ly)
+                k.handle_right = (x + rx * ratio, ry)
+            fc.update()
+    for m in scene.timeline_markers:
+        m.frame = int(round(at(m.frame)))
+    for obj in scene.objects:
+        for track in obj.animation_data.nla_tracks if obj.animation_data else []:
+            for strip in sorted(track.strips, key=lambda s: s.frame_start, reverse=ratio > 1):
+                a, b = at(strip.frame_start), at(strip.frame_end)
+                if ratio > 1:
+                    strip.frame_end, strip.frame_start = b, a
+                else:
+                    strip.frame_start, strip.frame_end = a, b
+    for s in scene.sequence_editor.strips_all if scene.sequence_editor else []:
+        if hasattr(s, "frame_start"):
+            s.frame_start = int(round(at(s.frame_start)))
+    end, now = int(round(at(scene.frame_end))), int(round(at(scene.frame_current)))
+    scene.render.fps, scene.render.fps_base = int(fps), 1.0
+    scene.frame_end = end
+    scene.frame_set(now)
+
+
+# ---------------------------------------------------------------- operators
+
+class _KeysOp:
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = rig_of(context)
+        return obj is not None and bool(curves.bone_fcurves(obj))
+
+    def curves(self, context):
+        return curves.bone_fcurves(rig_of(context), context.window_manager.rigkit_keys.selected)
+
+
+class RIGKIT_OT_keys_smooth(_KeysOp, bpy.types.Operator):
+    """Take out wobbles and keys the motion doesn't need. Poses and timing stay"""
+    bl_idname = "rig_kit.keys_smooth"
+    bl_label = "Smooth Animation"
+
+    def execute(self, context):
+        p = context.window_manager.rigkit_keys
+        fcs = self.curves(context)
+        n = sum(len(fc.keyframe_points) for fc in fcs)
+        done = [clean_curve(fc, p.bump / 100, p.overshoot, p.optimize, p.exact / 100, p.soften / 100) for fc in fcs]
+        b, o, r = (sum(d[i] for d in done) for i in range(3))
+        _said["smooth"] = "%d bumps, %d overshoots, keys %d → %d" % (b, o, n, n - r)
+        self.report({'INFO'}, _said["smooth"])
+        return {'FINISHED'}
+
+
+class RIGKIT_OT_keys_split(_KeysOp, bpy.types.Operator):
+    """Add keys without changing the motion: halfway between every two, or on this frame"""
+    bl_idname = "rig_kit.keys_split"
+    bl_label = "Split Keys"
+
+    here: bpy.props.BoolProperty()
+
+    def execute(self, context):
+        fcs = self.curves(context)
+        n = split_here(fcs, context.scene.frame_current) if self.here else split_between(fcs)
+        self.report({'INFO'}, "Added %d keys" % n)
+        return {'FINISHED'}
+
+
+class RIGKIT_OT_keys_step(_KeysOp, bpy.types.Operator):
+    """Hold poses instead of blending them, sampled from your smooth animation (it is kept aside)"""
+    bl_idname = "rig_kit.keys_step"
+    bl_label = "Stepped"
+
+    action: bpy.props.EnumProperty(items=[('ON', "On", ""), ('OFF', "Back to smooth", ""), ('KEEP', "Keep steps", "")])
+
+    def execute(self, context):
+        obj, p = rig_of(context), context.window_manager.rigkit_keys
+        if self.action == 'ON':
+            step(obj, p.every, p.keep)
+        elif is_stepped(obj):
+            unstep(obj, self.action == 'KEEP')
+        return {'FINISHED'}
+
+
+class RIGKIT_OT_keys_fps(bpy.types.Operator):
+    """Change the frame rate and move every key with it, so the animation plays the same"""
+    bl_idname = "rig_kit.keys_fps"
+    bl_label = "Set Frame Rate"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    fps: bpy.props.IntProperty(default=60, min=1)
+
+    def execute(self, context):
+        change_fps(context.scene, self.fps)
+        self.report({'INFO'}, "%d fps, same timing" % self.fps)
+        return {'FINISHED'}
+
+
+# ---------------------------------------------------------------- HUD panel + the Graph Editor's sidebar
+
+_said = {"smooth": ""}
+
+
+def _restep(self, context):
+    obj = rig_of(context)
+    if obj is not None and is_stepped(obj):
+        step(obj, self.every, self.keep)
+
+
+class RigKitKeys(bpy.types.PropertyGroup):
+    selected: bpy.props.BoolProperty(name="Selected bones", default=True, description="Every bone when none is selected")
+    bump: bpy.props.IntProperty(name="Bumps %", default=4, min=0, max=50,
+                                description="Wobbles smaller than this share of a curve's range are flattened")
+    exact: bpy.props.IntProperty(name="Exact %", default=1, min=1, max=10,
+                                 description="How far the result may be from your animation, as a share of each curve's range")
+    soften: bpy.props.IntProperty(name="Soften %", default=0, min=0, max=100,
+                                  description="Pull keys towards their neighbours. Makes poses smaller")
+    overshoot: bpy.props.BoolProperty(name="Fix overshoot", default=True, description="Clamp curves that bulge past their keys")
+    optimize: bpy.props.BoolProperty(name="Remove spare keys", default=True)
+    every: bpy.props.IntProperty(name="Every", default=2, min=1, max=24, update=_restep, description="Frames a pose holds")
+    keep: bpy.props.BoolProperty(name="Keep my key poses", default=True, update=_restep)
+
+
+def _nudge(name):
+    def run(d):
+        p = bpy.context.window_manager.rigkit_keys
+        setattr(p, name, getattr(p, name) + d)
+        hud.tag_redraw()
+    return run
+
+
+def _flip(name):
+    def run():
+        p = bpy.context.window_manager.rigkit_keys
+        setattr(p, name, not getattr(p, name))
+    return run
+
+
+KEYS_PAGES = (('SMOOTH', "Smooth"), ('TIMING', "Timing"))
+
+
+def _picture(obj, pb, scene):
+    """The bone's busiest curve for the card: (its line, its keys, the playhead), all in 0..1."""
+    best, span = None, 0.0
+    for fc in curves.fcurves(obj):
+        n = len(fc.keyframe_points)
+        if n < 2 or curves.bone_of(fc) != pb.name:
+            continue
+        co = [0.0] * (2 * n)
+        fc.keyframe_points.foreach_get("co", co)
+        reach = (max(co[1::2]) - min(co[1::2])) / (1.0 if "location" in fc.data_path else 2.0)
+        if best is None or reach > span:
+            best, span = (fc, co), reach
+    if best is None:
+        return [], [], None
+    fc, co = best
+    xs = co[0::2]
+    a, b = min(xs), max(xs)
+    if b <= a:
+        return [], [], None
+    line = [(i / 64.0, fc.evaluate(a + (b - a) * i / 64.0)) for i in range(65)]
+    lo = min(min(y for _, y in line), min(co[1::2]))
+    hi = max(max(y for _, y in line), max(co[1::2]))
+    size = hi - lo
+    norm = (lambda v: (v - lo) / size) if size > 1e-6 else (lambda v: 0.5)
+    now = scene.frame_current
+    keys = [((x - a) / (b - a), norm(v), abs(x - now) < 0.5) for x, v in zip(xs, co[1::2])] if len(xs) <= 40 else []
+    return [(x, norm(v)) for x, v in line], keys, (now - a) / (b - a) if a <= now <= b else None
+
+
+def build(B, context):
+    wm = context.window_manager
+    p = wm.rigkit_keys
+    obj = rig_of(context)
+    ok = obj is not None and bool(curves.bone_fcurves(obj))
+    no = {} if ok else {"disabled": True}
+    scope = ("keys:scope", ((True, "Selected bones"), (False, "All bones")), p.selected, lambda v: setattr(p, "selected", v))
+    B.pages("keys:page", KEYS_PAGES, wm.rigkit_keys_page, lambda v: setattr(wm, "rigkit_keys_page", v))
+    if wm.rigkit_keys_page == 'SMOOTH':
+        pb = context.active_pose_bone if obj is not None and context.active_object == obj else None
+        B.block(hud.plain(pb.name) if pb is not None else "Keys", 240.0)
+        line, keys, now = _picture(obj, pb, context.scene) if ok and pb is not None else ([], [], None)
+        B.curve(line, keys, now, empty="No keys on this bone" if ok else "Select a rig with keys")
+        B.segmented(*scope)
+        B.block("Amount", 170.0)
+        B.steppers([("keys:bump", "Bumps", "%d%%" % p.bump, _nudge("bump"))])
+        B.steppers([("keys:exact", "Exact", "%d%%" % p.exact, _nudge("exact"))])
+        B.steppers([("keys:soften", "Soften", "%d%%" % p.soften, _nudge("soften"))])
+        B.block("Clean up", 196.0)
+        B.switch("keys:over", "Fix overshoot", p.overshoot, _flip("overshoot"))
+        B.switch("keys:opt", "Remove spare keys", p.optimize, _flip("optimize"))
+        B.buttons([("keys:smooth", "Smooth keys", ("op", "rig_kit.keys_smooth", {}), {"style": "primary"} if ok else no)])
+        B.note(_said["smooth"])
+        return
+    B.block("Add keys", 240.0)
+    B.segmented(*scope)
+    B.buttons([("keys:between", "Between keys", ("op", "rig_kit.keys_split", {"here": False}), no),
+               ("keys:here", "On this frame", ("op", "rig_kit.keys_split", {"here": True}), no)])
+    on = ok and is_stepped(obj)
+    B.block("Stepped · on" if on else "Stepped", 240.0 if on else 190.0)
+    B.steppers([("keys:every", "Hold", "%d frames" % p.every, _nudge("every"))])
+    B.switch("keys:keep", "Keep my key poses", p.keep, _flip("keep"))
+    B.buttons([("keys:smoothed", "Back to smooth", ("op", "rig_kit.keys_step", {"action": 'OFF'}), {"style": "primary"}),
+               ("keys:keepsteps", "Keep steps", ("op", "rig_kit.keys_step", {"action": 'KEEP'}), {})] if on else
+              [("keys:step", "Make it stepped", ("op", "rig_kit.keys_step", {"action": 'ON'}),
+                {"style": "primary"} if ok else no)], cols=2 if on else 1)
+    B.block("Frame rate", 196.0)
+    fps = curves.scene_fps(context.scene)
+    B.segmented("keys:fps", [(f, str(f)) for f in FPS], round(fps) if abs(fps - round(fps)) < 0.01 else None,
+                {f: ("op", "rig_kit.keys_fps", {"fps": f}) for f in FPS})
+    B.text("The animation keeps the same timing.")
+
+
+class RIGKIT_PT_keys(bpy.types.Panel):
+    """The same tools where curves are edited"""
+    bl_label = "Keys"
+    bl_idname = "RIGKIT_PT_keys"
+    bl_space_type = 'GRAPH_EDITOR'
+    bl_region_type = 'UI'
+    bl_category = "Mastery"
+
+    def draw(self, context):
+        p = context.window_manager.rigkit_keys
+        col = self.layout.column(align=True)
+        for name in ("selected", "bump", "exact", "soften", "overshoot", "optimize"):
+            col.prop(p, name)
+        col.operator("rig_kit.keys_smooth", text="Smooth", icon='SMOOTHCURVE')
+        row = self.layout.row(align=True)
+        row.operator("rig_kit.keys_split", text="Between keys").here = False
+        row.operator("rig_kit.keys_split", text="On this frame").here = True
+
+
+CLASSES = (RigKitKeys, RIGKIT_OT_keys_smooth, RIGKIT_OT_keys_split, RIGKIT_OT_keys_step, RIGKIT_OT_keys_fps, RIGKIT_PT_keys)
+
+
+def register():
+    for c in CLASSES:
+        bpy.utils.register_class(c)
+    bpy.types.WindowManager.rigkit_keys = bpy.props.PointerProperty(type=RigKitKeys)
+    bpy.types.WindowManager.rigkit_keys_page = bpy.props.EnumProperty(items=[(k, v, "") for k, v in KEYS_PAGES])
+    hud.add_panel("keys", "Keys", "Keys", dock_icons.KEYS, build, order=62)
+
+
+def unregister():
+    hud.remove_panel("keys")
+    for name in ("rigkit_keys", "rigkit_keys_page"):
+        if hasattr(bpy.types.WindowManager, name):
+            delattr(bpy.types.WindowManager, name)
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

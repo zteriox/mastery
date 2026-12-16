@@ -1,0 +1,124 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="logo/mastery-logo-on-dark.png">
+    <img src="logo/mastery-logo-on-light.png" alt="Mastery" width="420">
+  </picture>
+</p>
+
+<p align="center">Animation tools for Roblox rigs, in Blender and Roblox Studio.</p>
+
+Mastery is two parts that work together:
+
+- **The Blender add-on:** a dock of nine tools over the 3D view, for posing, animating and sending rigs to Roblox.
+- **The Studio plugin:** the same kind of dock inside Roblox Studio. It takes animations from Blender, plays them on your rig and saves them.
+
+Each part also works on its own. You need Blender 5.0 or newer.
+
+[Install](#install) · [Connect Blender and Studio](#connect-blender-and-studio) · [The tools](#the-tools) · [Problems](#if-something-doesnt-work) · [Credits](#credits)
+
+## Install
+
+Get both files from the newest [release](../../releases/latest): `Mastery-Blender-<version>.zip` and `Mastery.rbxmx`.
+
+Don't use the green **Code > Download ZIP** button. That zip is the source code, and Blender can't install it.
+
+### Blender
+
+1. Keep the Blender zip zipped.
+2. Open **Edit > Preferences > Add-ons**. Click the small arrow at the top right, choose **Install from Disk**, and pick the zip.
+3. Tick **Mastery** if it isn't on yet.
+
+The dock shows up at the bottom of the 3D view. If you can't see it, press **N**, open the **Mastery** tab and turn on **Show HUD**.
+
+To update, do the same steps with the new zip, then restart Blender.
+
+### Roblox Studio
+
+1. Close Studio.
+2. Press **Win + R**, paste `%LOCALAPPDATA%\Roblox\Plugins` and press Enter. No such folder? In Studio, use **Plugins tab > Plugins Folder**.
+3. Put `Mastery.rbxmx` in that folder.
+4. Open Studio and a place. The **Mastery** button on the Plugins tab shows and hides the dock.
+
+## Connect Blender and Studio
+
+1. In Blender, open the **Roblox** tool and turn on **Connect**.
+2. In Studio, open the **Sync** tool and press **Connect**. If Studio asks, let the plugin talk to localhost: that is your own PC.
+
+### Your first animation
+
+1. **Get a rig into Blender.** Roblox tool > **Rig** page: **New R6**, **New R15**, or **Import .rbxm** for your own rig.
+2. **Animate it** in Pose Mode.
+3. **Select the matching rig in Studio.**
+4. **Send the animation.** In Blender, Roblox tool > **Animation** page > **Save to Studio…**. Or pull it from Studio's Sync tool, where live sync keeps the rig up to date while you work.
+
+No connection? **Copy to clipboard** and **Save .rbxanim** get the animation across too, and **Export rig + animation** writes an FBX for Studio's 3D Importer.
+
+## The tools
+
+### In Blender
+
+| Tool | What it does |
+|---|---|
+| **Rig** | Puts animation controls on a Roblox rig and switches limbs between FK and IK without changing the motion. It checks every frame, and undoes the switch if something moved. |
+| **Bones** | Groups bones into collections you can show, hide and select. |
+| **Pivot** | Gives a bone extra points to turn around: heel, toe, sword tip, a corner. |
+| **Parent** | Changes what a bone or object follows partway through an animation, like a sword going from back to hand. |
+| **Paths** | Draws the path a bone travels. Drag its keys and handles right in the view. |
+| **Onion** | Shows see-through ghosts of the poses around the current frame, and pins poses to compare. |
+| **Keys** | Smooths curves, splits keys, makes stepped animation, and changes the frame rate without changing the timing. |
+| **Library** | Saves clips to paste on other rigs, and plays reference videos at real speed. |
+| **Roblox** | Brings rigs in, sends animations out, and links to Studio. |
+
+Drag the dock by an empty edge to move it. It stands up when it's near the left or right side. The colour is in the **Mastery** tab of the N sidebar.
+
+### In Roblox Studio
+
+| Tool | What it does |
+|---|---|
+| **Sync** | Takes animations from Blender, once or live, and sends Studio animations back. |
+| **Play** | Plays an animation on the rig: scrub, reverse, loop, change the speed. |
+| **Save** | Saves the animation on the rig, with only the bones you want. |
+| **Sword** | Puts a weapon in the hand with the right grip, or welds it to any part. |
+| **Rig** | Sends a rig to Blender, and welds a character made of loose pieces onto an R6 rig. |
+| **Avatar** | Loads a Roblox user's avatar, or a plain rig, to animate. |
+| **Setup** | Colour, size, port and credits. |
+
+## How it works
+
+- **The link stays on your PC.** Blender runs a small server on `localhost` (port 31337, and 31338 for live sync) while Connect is on, and Studio talks to it. It refuses anything sent by a web page.
+- **Your rig stays a Roblox rig.** The controls sit on top of the rig's own bones, so names and rest pose don't change. **Remove controls** puts the animation back on the rig's own bones.
+- **Exports don't touch your file.** The FBX export works on a throwaway copy.
+- **The Roblox login is optional.** It's only needed to import private meshes. It's kept in memory and ends when Blender closes.
+
+## If something doesn't work
+
+- **The Roblox tool says another extension is on:** Mastery has RBXMonkey's tools built in. Turn the separate RBXMonkey extension off, then turn Mastery off and on.
+- **Studio won't connect:** check that **Connect** is on in Blender first, and that the port is the same in both (Studio: **Setup**).
+- **Save to Studio does nothing:** select the rig in Studio first.
+- **The plugin isn't in Studio:** plugins load when Studio starts, so restart it.
+
+## Build it yourself
+
+- **Add-on:** zip the `rig_kit` folder, with the folder itself at the top of the zip.
+- **Plugin:** `python studio_plugin/build.py` writes `studio_plugin/build/Mastery.rbxmx`. Add `--install` to copy it to your Plugins folder too.
+
+The code still says `rig_kit` and `RigKit`, Mastery's first name, so that older files keep working.
+
+## Credits
+
+Mastery is made by **zter**, and it's built on other people's work. Thank you!
+
+- **[Motion Path Pro 3.2.0](https://x.com/HamdiAmer16/)** by Hamdi Amer
+- **RBXMonkey 3.0.1** by Cautioned
+- **[Blender rig exporter / animation importer](https://devforum.roblox.com/t/blender-rig-exporteranimation-importer/34729)** by Den_S
+- **[Dynamic Parent 2.1](https://github.com/romanvolodin/dynamic_parent)** by Roman Volodin
+- **Roblox Blender Link 1.0.0** by Draco
+- **[Roblox FBX Exporter 2.0.0](https://discord.gg/U64fzRyHF8)** by JOLLYShiginiii, with help from Boof
+- **[Eclipse Animator](https://www.roblox.com/communities/116752232/Seventh-Eclipse)** by riftkuro
+- **[puff, from zlib](https://github.com/madler/zlib/tree/master/contrib/puff)** by Mark Adler
+
+More detail is in [CREDITS.md](CREDITS.md). Please keep that file with Mastery when you pass it on.
+
+## Licence
+
+The Blender add-on is GPL-3.0-or-later: see [LICENSE](LICENSE). Two of the works it draws on came without a licence, and the credits say which.
