@@ -44,6 +44,13 @@ By **Draco**
 - **How:** Its features and layout, its clip format and list of moves, and pieces of its code (controls.py, keys.py, library.py)
 - **Licence:** used with Draco's permission
 
+## Pose, Check and Keys > Section
+
+By **Josh**
+
+- **Where:** Blender: those tools
+- **How:** The ideas and the limits of the checks come from an R6 animation editor of his; no code
+
 ## Roblox FBX Exporter 2.0.0
 
 By **JOLLYShiginiii, with help from Boof**

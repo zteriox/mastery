@@ -70,13 +70,16 @@ def add_constraints(obj, tag):
     c.name, c.target, c.subtarget, c.track_axis = "RK-Aim", obj, n["knee"], 'TRACK_Y'
 
 
-def targets(obj, leg, tag, pose, s):
-    """Where the controls go for the leg to stand at pose (a matrix in armature space). The hip only counts as a place."""
+def targets(obj, leg, tag, pose, s, way=None):
+    """Where the controls go for the leg to stand at pose (a matrix in armature space). The hip only counts as a place.
+    way: the rig's own bones for it ({"foot", "pole", "hip"}) instead of Mastery's."""
     rest = obj.data.bones
     carry = pose @ rest[leg].matrix_local.inverted()
-    n = names(tag)
+    n = names(tag) if way is None else {"ik": way["foot"], "pole": way["pole"], "hip": way["hip"]}
     foot, hip = rest[n["ik"]], rest[n["hip"]]
     line = hip.tail_local - foot.head_local
     at = hip.tail_local + line.normalized() * (hip.length + REACH * s)
-    return {n["ik"]: carry @ foot.matrix_local, n["pole"]: carry @ rest[n["pole"]].matrix_local,
-            n["hip"]: carry @ Matrix.Translation(at)}
+    out = {n["ik"]: carry @ foot.matrix_local, n["hip"]: carry @ Matrix.Translation(at)}
+    if n["pole"]:
+        out[n["pole"]] = carry @ rest[n["pole"]].matrix_local
+    return out

@@ -21,6 +21,9 @@ CREDITS = (
      "Blender: the controls of the Rig tool, the Keys tool, the Library's clips and reference videos. "
      "Studio: avatars, props in a hand, the list of saved animations",
      "Its features and layout, its clip format and list of moves, and pieces of its code (controls.py, keys.py, library.py)"),
+    ("Pose, Check and Keys > Section", "Josh", "", "",
+     "Blender: those tools",
+     "The ideas and the limits of the checks come from an R6 animation editor of his; no code"),
     ("Roblox FBX Exporter 2.0.0", "JOLLYShiginiii, with help from Boof", "none given", "https://discord.gg/U64fzRyHF8",
      "Blender: FBX export in the Roblox tool",
      "Its FBX settings and options; the code is new (roblox_fbx.py)"),

@@ -69,11 +69,11 @@ def stamp(obj):
               and o.animation_data.action and not any(k in o for k in props)}
     legs = {fk_name(obj, n) for ns in limbs_of(obj).values() for n in ns}
     for action in bpy.data.actions:
-        if action.library is not None or action in others:
+        if action.library is not None or action in others and action != mine:
             continue
         for cb in _bags(action):
             own = action == mine and cb.slot_handle == obj.animation_data.action_slot_handle
-            if not own and not any(curves.bone_of(fc) in legs for fc in cb.fcurves):
+            if not own and (action in others or not any(curves.bone_of(fc) in legs for fc in cb.fcurves)):
                 continue
             at = curves.key_range([fc for fc in cb.fcurves if curves.bone_of(fc) is not None])
             for k, v in props.items():
@@ -92,8 +92,13 @@ def _stamp_later(name):
             ad = obj.animation_data
             if ad.action_slot is None and len(ad.action.slots) == 1 and ad.action.slots[0].target_id_type in {'OBJECT', 'UNSPECIFIED'}:
                 ad.action_slot = ad.action.slots[0]   # Blender leaves it empty when the last action's slot had another name
-            curves.channelbag(obj, create=True)
-            stamp(obj)
+            cb = curves.channelbag(obj, create=True)
+            legs = {fk_name(obj, n) for ns in limbs_of(obj).values() for n in ns}
+            if "rk_took" in obj and not any(curves.bone_of(fc) in legs or (curves.bone_of(fc) or "").startswith("CTRL-IK-") for fc in cb.fcurves):
+                from . import controls   # made on the rig's own IK, which FK now lies over
+                controls.bring_legs(obj)
+            else:
+                stamp(obj)
         return None
     return go
 

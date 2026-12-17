@@ -18,6 +18,7 @@ How it works (read before changing it):
 The 2D-gizmo pattern and the rounded-box SDF shader are adapted from Motion Path Pro's HUD (Hamdi Amer, GPL-3).
 """
 import math
+import os
 import time
 import traceback
 
@@ -90,8 +91,8 @@ R_CARD, R_DOCK, R_BTN = 12.0, 15.0, 6.0
 ROW, GAP, LABEL_H, BLOCK_GAP = 30.0, 8.0, 26.0, 30.0   # a widget row, between rows, a block's title, between blocks
 TALL = 3 * ROW + 2 * GAP                     # what fills a block: mode tiles, the figure, the curve
 PAD_X, PAD_T, PAD_B, TITLE_H, CARD_MIN = 20.0, 16.0, 20.0, 44.0, 520.0   # the card; CARD_MIN is inside its padding
-DOCK_H, SLOT, SLOT_H, SLOT_GAP, SPLIT = 62.0, 48.0, 46.0, 5.0, 18.0
-OPEN_W, OPEN_H, RISE, CARD_GAP = 60.0, 54.0, 9.0, 18.0  # the open tool's tile, how far it leaves the dock, dock to card
+DOCK_H, SLOT, SLOT_H, SLOT_GAP, SPLIT = 58.0, 42.0, 42.0, 3.0, 14.0
+OPEN_W, OPEN_H, RISE, CARD_GAP = 50.0, 50.0, 9.0, 18.0  # the open tool's tile, how far it leaves the dock, dock to card
 REST = 18.0                                  # the gap between the dock and the edge it belongs to
 NEAR = 90.0                                  # a drag this close to an edge of the view turns the dock to lie along it
 PUSH = 24.0                                  # …and so does pushing the dock itself this far against the edge,
@@ -360,13 +361,19 @@ class Builder:
             self.L.add("limb", key, x * k, y0 + (82.0 - y - h) * k, w * k, h * k, action, on=on, r=r * k,
                        text=tag[0] if key else "")
 
+    def picture(self, path, empty=""):
+        """An image file, as tall as the block; empty is said when there is none."""
+        h = TALL * self.s
+        self.L.add("picture", None, 0.0, self._take(h), self.w, h, path=path, text=empty)
+
     def curve(self, curve, keys, now, rows=2, empty=""):
         """A drawn F-curve: curve points are (x, y) in 0..1, keys (x, y, is the current frame), now the playhead's x."""
         h = (rows * ROW + (rows - 1) * GAP) * self.s
         self.L.add("curve", None, 0.0, self._take(h), self.w, h, curve=curve, keys=keys, now=now, text=empty)
 
     def listing(self, title, key, rows, w, offset, scroll_action, empty="", cols=2):
-        """A block of its own: up to cols columns of three rows. rows: dicts text, note (at the right), on, muted,
+        """A block of its own: up to cols columns of three rows. rows: dicts text, note (at the right), on, muted, dot (a
+        colour's name),
         pick (action), eye (bool or None), eye_action. Scrolls by offset (rows), a column at a time."""
         s = self.s
         if self.max_w is not None and cols > 1 and len(rows) > 3 and cols * w + (cols - 1) * GAP + 26.0 > self.max_w:
@@ -388,7 +395,7 @@ class Builder:
             has_eye = row.get("eye") is not None
             L.add("row", f"{key}:row:{offset + vi}", x, y, cw - (eye if has_eye else 0.0), rh, row.get("pick"),
                   text=row["text"], note=row.get("note", ""), on=row.get("on", False), muted=row.get("muted", False),
-                  eye=has_eye)
+                  eye=has_eye, dot=row.get("dot"))
             if has_eye:
                 L.add("eye", f"{key}:eye:{offset + vi}", x + cw - eye, y, eye, rh, row.get("eye_action"), shown=row["eye"])
         if scroll:
@@ -1078,6 +1085,16 @@ class Painter:
             coords.append(coords[0])
         batch_for_shader(sh, 'LINE_STRIP', {"pos": coords}).draw(sh)
 
+    def image(self, tex, x, y, w, h):
+        x, y = x + self.ox, y + self.oy
+        gpu.state.blend_set('ALPHA')
+        sh = gpu.shader.from_builtin('IMAGE_COLOR')
+        sh.bind()
+        sh.uniform_sampler("image", tex)
+        sh.uniform_float("color", (1.0, 1.0, 1.0, self.alpha))
+        batch_for_shader(sh, 'TRI_FAN', {"pos": ((x, y), (x + w, y), (x + w, y + h), (x, y + h)),
+                                         "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))}).draw(sh)
+
     def text(self, x, y, text, size, col):
         fid = _FONT
         font_size(size)
@@ -1253,14 +1270,53 @@ def _d_curve(P, L, it, hot, down):
         P.box(x0 + a * w - d, y0 + b * h - d, 2 * d, 2 * d, 0.0, C["text"] if here else C["accent"], diamond=True)
 
 
+_pictures = {}   # {path: its GPU texture, or None for a file that can't be read}
+
+
+def forget_pictures():
+    _pictures.clear()
+
+
+def _texture(path):
+    """Read through Blender's preview icons, so no image lands in the open file."""
+    if path not in _pictures:
+        _pictures[path] = None
+        if os.path.exists(path):
+            import bpy.utils.previews
+            icons = bpy.utils.previews.new()
+            try:
+                icon = icons.load("it", path, 'IMAGE', True)
+                (w, h), px = icon.image_size, icon.image_pixels_float[:]
+                if w and h:
+                    _pictures[path] = gpu.types.GPUTexture((w, h), format='RGBA16F', data=gpu.types.Buffer('FLOAT', len(px), px))
+            except Exception as e:
+                print("Mastery HUD: no picture from %s: %s" % (path, e))
+            finally:
+                bpy.utils.previews.remove(icons)
+    return _pictures[path]
+
+
+def _d_picture(P, L, it, hot, down):
+    s = L.s
+    P.box(it.x, it.y, it.w, it.h, R_BTN * s, C["well"], C["line"], 1.0)
+    tex = _texture(it.d["path"])
+    if tex is None:
+        P.text_mid(it, it.d["text"], FS * s, C["dim"])
+        return
+    side = min(it.w, it.h) - 4.0 * s
+    P.image(tex, it.x + (it.w - side) / 2, it.y + (it.h - side) / 2, side, side)
+
+
 def _d_row(P, L, it, hot, down):
     s, st, on = L.s, _state(it, hot, down), it.d["on"]
     eye = 30.0 * s if it.d["eye"] else 0.0
     P.box(it.x, it.y, it.w + eye, it.h, R_BTN * s, C["sel"] if on else _fill(st))
-    fs, note = FS * s, it.d["note"]
+    fs, note, dot = FS * s, it.d["note"], it.d.get("dot")
+    if dot:
+        P.box(it.x + 12.0 * s, it.y + (it.h - 7.0 * s) * 0.5, 7.0 * s, 7.0 * s, 3.5 * s, C[dot])
     nw = text_w(note, fs) if note else 0.0
     P.text_mid(it, fit(it.d["text"], fs, it.w - row_taken(it, s)), fs,
-               C["faint"] if it.d["muted"] else C["text"] if on or st != "idle" else C["soft"], align="left", pad=12.0 * s)
+               C["faint"] if it.d["muted"] else C["text"] if on or st != "idle" else C["soft"], align="left", pad=(27.0 if dot else 12.0) * s)
     if note:
         P.text(round(it.x + it.w - nw - (2.0 if eye else 12.0) * s), round(it.y + (it.h - cap_h(fs)) * 0.5), note, fs,
                C["soft"] if on else C["dim"])
@@ -1269,7 +1325,7 @@ def _d_row(P, L, it, hot, down):
 def row_taken(it, s):
     """How much of a list row its text can't use."""
     note = it.d["note"]
-    return (14.0 if it.d["eye"] else 24.0) * s + (text_w(note, FS * s) + 8.0 * s if note else 0.0)
+    return ((14.0 if it.d["eye"] else 24.0) + (15.0 if it.d.get("dot") else 0.0)) * s + (text_w(note, FS * s) + 8.0 * s if note else 0.0)
 
 
 EYE_OPEN = [[(2, 12), (6, 7), (12, 5), (18, 7), (22, 12), (18, 17), (12, 19), (6, 17), (2, 12)], ("circle", 12, 12, 3)]
@@ -1346,7 +1402,7 @@ def _d_step(P, L, it, hot, down):
 
 
 _DRAW = {"frame": _d_frame, "grip": _d_grip, "dock": _d_dock, "split": _d_split, "tab": _d_tab, "title": _d_title, "label": _d_label,
-         "text": _d_text, "led": _d_led, "button": _d_button, "tile": _d_tile, "limb": _d_limb, "curve": _d_curve,
+         "text": _d_text, "led": _d_led, "button": _d_button, "tile": _d_tile, "limb": _d_limb, "curve": _d_curve, "picture": _d_picture,
          "row": _d_row, "eye": _d_eye, "scroll": _d_scroll, "pair": _d_pair, "switch": _d_switch, "seg_bg": _d_seg_bg,
          "seg": _d_seg, "stepper": _d_stepper, "step": _d_step}   # the notch is drawn by its frame; move_head only clicks
 
@@ -1508,8 +1564,10 @@ class Interaction:
         side, s, meant = context.window_manager.rigkit_hud_side, d["s"], set()
         l, b, r, t = visible_rect(context.area, context.region)
         (far, near), held = self._walls(context, s, mx, my), self._held(context, d)
+        at = d.get("turned_at")   # where pushing two walls at once meets, a shaking hand would turn it to and fro
+        still = at is not None and math.hypot(mx - at[0], my - at[1]) < 2.0 * PUSH * s
         for e, dist in far.items():
-            pushed = min(held[e] - PUSH * s, REACH * (r - l if e in "LR" else t - b))
+            pushed = 0.0 if still else min(held[e] - PUSH * s, REACH * (r - l if e in "LR" else t - b))
             if dist > max(near[e], pushed):
                 d["left"].add(e)
             elif e in d["left"] or d["from"][e] - dist > 20.0 * s:
@@ -1556,7 +1614,7 @@ class Interaction:
             far, near = self._walls(context, d["s"], mx, my)
             if d["spot"] is None:
                 d["spot"] = (0.5, 0.5)   # held by the card, which goes elsewhere: the dock comes to the mouse
-            d["from"], d["left"], d["turned"] = far, set(), far[edge]
+            d["from"], d["left"], d["turned"], d["turned_at"] = far, set(), far[edge], (mx, my)
             d["ahead"] = edge if far[edge] > near[edge] else None
         elif d["ahead"] is not None and self._walls(context, d["s"], mx, my)[0][d["ahead"]] > d["turned"] + PUSH * d["s"]:
             d["ahead"] = None   # pulled away again: back to the mouse

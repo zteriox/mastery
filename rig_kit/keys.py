@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Keys: clean a rig's curves, split keys, stepped animation, and a frame rate change that keeps the timing.
+"""Keys: clean a rig's curves, split keys, stepped animation, a frame rate change that keeps the timing, and the
+timing of a section: faster, slower, backwards, or one part a frame later.
 
 Smooth takes wobbles and spare keys away but keeps the poses: key values move only where a wobble is smaller than
 Bumps, overshooting handles get clamped, and a key goes only if the curve stays within Exact of where it was on
@@ -197,6 +198,82 @@ def change_fps(scene, fps):
     scene.frame_set(now)
 
 
+# ---------------------------------------------------------------- a section
+
+def _rewrite(fc, rows):
+    """Replace a curve's keys: rows of (frame, value, left handle, right handle, its types, interpolation, easing)."""
+    pts = fc.keyframe_points
+    pts.clear()
+    pts.add(len(rows))
+    for k, (x, y, left, right, types, interpolation, easing) in zip(pts, sorted(rows, key=lambda r: r[0])):
+        k.co = (x, y)
+        k.interpolation, k.easing = interpolation, easing
+        k.handle_left_type = k.handle_right_type = 'FREE'
+        k.handle_left, k.handle_right = left, right
+        k.handle_left_type, k.handle_right_type = types
+    fc.update()
+
+
+def _rows(fc):
+    return [(k.co.x, k.co.y, tuple(k.handle_left), tuple(k.handle_right), (k.handle_left_type, k.handle_right_type),
+             k.interpolation, k.easing) for k in _keys(fc)]
+
+
+def retime(fcs, action, a, b, length):
+    """Make frames a..b last length frames. What comes after moves along; keys stay on whole frames."""
+    k, shift = length / (b - a), length - (b - a)
+
+    def at(x):
+        return x if x <= a else a + (x - a) * k if x <= b else x + shift
+    for fc in fcs:
+        done = {}
+        for x, y, left, right, types, ip, ease in _rows(fc):
+            to = at(x) if x <= a or x > b or abs(x - round(x)) > 0.01 else round(at(x))
+            grow = [(k if a < (x + s * 0.01) < b else 1.0) for s in (-1, 1)]
+            done[round(to, 2)] = (to, y, (to + (left[0] - x) * grow[0], left[1]), (to + (right[0] - x) * grow[1], right[1]), types, ip, ease)
+        _rewrite(fc, list(done.values()))   # (two keys squeezed onto one frame: the later one wins)
+    for m in action.pose_markers:
+        m.frame = round(at(m.frame))
+
+
+def reverse(fcs, a, b):
+    """Play frames a..b backwards."""
+    for fc in fcs:
+        rows = _rows(fc)
+        if not rows or rows[-1][0] < a or rows[0][0] > b:
+            continue
+        for f in (a, b):   # so the curve is the same outside
+            curves.split(fc, f)
+        rows = _rows(fc)
+        inside = [r for r in rows if a - 0.01 <= r[0] <= b + 0.01]
+        keep = [r for r in rows if not a - 0.01 <= r[0] <= b + 0.01]
+        turned = []
+        for i, (x, y, left, right, types, ip, ease) in enumerate(inside):
+            to = a + b - x
+            before = inside[i - 1] if i else None   # an interpolation belongs to the key it starts from
+            ip, ease = (before[5], {'EASE_IN': 'EASE_OUT', 'EASE_OUT': 'EASE_IN'}.get(before[6], before[6])) if before else inside[-1][5:]
+            turned.append((to, y, (a + b - right[0], right[1]), (a + b - left[0], left[1]), types[::-1], ip, ease))
+        _rewrite(fc, keep + turned)
+
+
+def shift(fcs, d):
+    """Move keys d frames, but not a curve's first and last, nor one onto another. -> how many"""
+    n = 0
+    for fc in fcs:
+        rows = _rows(fc)
+        taken = {round(r[0], 2) for r in rows}
+        for i in (range(len(rows) - 2, 0, -1) if d > 0 else range(1, len(rows) - 1)):
+            x, y, left, right, *rest = rows[i]
+            if round(x + d, 2) in taken or not rows[0][0] < x + d < rows[-1][0]:
+                continue
+            taken.discard(round(x, 2))
+            taken.add(round(x + d, 2))
+            rows[i] = (x + d, y, (left[0] + d, left[1]), (right[0] + d, right[1]), *rest)
+            n += 1
+        _rewrite(fc, rows)
+    return n
+
+
 # ---------------------------------------------------------------- operators
 
 class _KeysOp:
@@ -257,6 +334,73 @@ class RIGKIT_OT_keys_step(_KeysOp, bpy.types.Operator):
         return {'FINISHED'}
 
 
+class _SectionOp(_KeysOp):
+    """On every part of the rig, with the modes its controls are in."""
+    def section(self, context):
+        obj, p = rig_of(context), context.window_manager.rigkit_keys
+        a, b = section(obj, p)
+        if b - a < 1:
+            raise RuntimeError("The section has to end after it starts")
+        if is_stepped(obj):
+            raise RuntimeError("Go back to smooth first: stepped keys are made from your smooth ones")
+        return obj, a, b
+
+
+class RIGKIT_OT_keys_retime(_SectionOp, bpy.types.Operator):
+    """Make this section last as long as it says, and move what comes after along"""
+    bl_idname = "rig_kit.keys_retime"
+    bl_label = "Retime"
+
+    def execute(self, context):
+        try:
+            obj, a, b = self.section(context)
+        except RuntimeError as e:
+            self.report({'ERROR'}, str(e))
+            return {'CANCELLED'}
+        p = context.window_manager.rigkit_keys
+        new = p.length or b - a
+        retime(curves.fcurves(obj), obj.animation_data.action, a, b, new)
+        p.start, p.end, p.length = a, a + new, 0
+        self.report({'INFO'}, "%d frames → %d" % (b - a, new))
+        return {'FINISHED'}
+
+
+class RIGKIT_OT_keys_reverse(_SectionOp, bpy.types.Operator):
+    """Play this section backwards"""
+    bl_idname = "rig_kit.keys_reverse"
+    bl_label = "Reverse"
+
+    def execute(self, context):
+        try:
+            obj, a, b = self.section(context)
+        except RuntimeError as e:
+            self.report({'ERROR'}, str(e))
+            return {'CANCELLED'}
+        reverse(curves.bone_fcurves(obj), a, b)
+        self.report({'INFO'}, "Frames %d to %d play backwards" % (a, b))
+        return {'FINISHED'}
+
+
+class RIGKIT_OT_keys_shift(_KeysOp, bpy.types.Operator):
+    """Let the selected parts come a frame earlier or later than the rest. The first and last keys stay"""
+    bl_idname = "rig_kit.keys_shift"
+    bl_label = "Shift Keys"
+
+    by: bpy.props.IntProperty(default=1)
+
+    def execute(self, context):
+        obj = rig_of(context)
+        if not curves.selected_names(obj):
+            self.report({'ERROR'}, "Select the parts to shift first")
+            return {'CANCELLED'}
+        if is_stepped(obj):
+            self.report({'ERROR'}, "Go back to smooth first: stepped keys are made from your smooth ones")
+            return {'CANCELLED'}
+        n = shift(curves.bone_fcurves(obj, True), self.by)
+        self.report({'INFO'}, "%s by %d" % ("Later" if self.by > 0 else "Earlier", abs(self.by)) if n else "No room to shift")
+        return {'FINISHED'}
+
+
 class RIGKIT_OT_keys_fps(bpy.types.Operator):
     """Change the frame rate and move every key with it, so the animation plays the same"""
     bl_idname = "rig_kit.keys_fps"
@@ -292,6 +436,9 @@ class RigKitKeys(bpy.types.PropertyGroup):
                                   description="Pull keys towards their neighbours. Makes poses smaller")
     overshoot: bpy.props.BoolProperty(name="Fix overshoot", default=True, description="Clamp curves that bulge past their keys")
     optimize: bpy.props.BoolProperty(name="Remove spare keys", default=True)
+    start: bpy.props.IntProperty(name="From", default=0)
+    end: bpy.props.IntProperty(name="To", default=0, description="The same as From: the whole animation")
+    length: bpy.props.IntProperty(name="New length", default=0, min=0, description="0: as long as it is")
     every: bpy.props.IntProperty(name="Every", default=2, min=1, max=24, update=_restep, description="Frames a pose holds")
     keep: bpy.props.BoolProperty(name="Keep my key poses", default=True, update=_restep)
 
@@ -311,7 +458,35 @@ def _flip(name):
     return run
 
 
-KEYS_PAGES = (('SMOOTH', "Smooth"), ('TIMING', "Timing"))
+def section(obj, p):
+    """The frames to work on: what was set, or the whole animation."""
+    if p.end > p.start:
+        return p.start, p.end
+    span = curves.key_range(curves.bone_fcurves(obj)) or (0, 0)
+    return math.floor(span[0]), math.ceil(span[1])
+
+
+def _mark(which):
+    """Start or end the section on this frame."""
+    def run():
+        p, f, obj = bpy.context.window_manager.rigkit_keys, bpy.context.scene.frame_current, rig_of(bpy.context)
+        a, b = section(obj, p)
+        if which == "start":
+            a, b = f, b if b > f else f + 1
+        else:
+            a, b = a if a < f else f - 1, f
+        p.start, p.end, p.length = a, b, 0
+    return run
+
+
+def _longer(d):
+    p, obj = bpy.context.window_manager.rigkit_keys, rig_of(bpy.context)
+    a, b = section(obj, p)
+    p.length = max(1, (p.length or b - a) + d)
+    hud.tag_redraw()
+
+
+KEYS_PAGES = (('SMOOTH', "Smooth"), ('TIMING', "Timing"), ('SECTION', "Section"))
 
 
 def _picture(obj, pb, scene):
@@ -367,6 +542,23 @@ def build(B, context):
         B.buttons([("keys:smooth", "Smooth keys", ("op", "rig_kit.keys_smooth", {}), {"style": "primary"} if ok else no)])
         B.note(_said["smooth"])
         return
+    if wm.rigkit_keys_page == 'SECTION':
+        a, b = section(obj, p) if ok else (0, 0)
+        no = {} if ok else {"disabled": True}
+        B.block("Section", 200.0)
+        B.pair("Frames", "%d to %d" % (a, b) if ok else "none")
+        B.buttons([("keys:start", "Start here", _mark("start"), no), ("keys:end", "End here", _mark("end"), no)], cols=2)
+        B.buttons([("keys:all", "Whole animation", lambda: (setattr(p, "start", 0), setattr(p, "end", 0), setattr(p, "length", 0)), no)])
+        B.block("Its timing", 220.0)
+        B.steppers([("keys:length", "Length", "%d frames" % (p.length or b - a), _longer if ok else (lambda d: None))])
+        B.buttons([("keys:retime", "Retime", ("op", "rig_kit.keys_retime", {}),
+                    {"style": "primary"} if ok and p.length not in (0, b - a) else {"disabled": True})])
+        B.buttons([("keys:reverse", "Play it backwards", ("op", "rig_kit.keys_reverse", {}), no)])
+        B.block("Shift selected parts", 190.0)
+        B.buttons([("keys:shift:%d" % d, label, ("op", "rig_kit.keys_shift", {"by": d}), no)
+                   for d, label in ((-1, "1 earlier"), (1, "1 later"), (-2, "2 earlier"), (2, "2 later"))], cols=2)
+        B.note("Arms a frame or two behind the body give a hit its drag.")
+        return
     B.block("Add keys", 240.0)
     B.segmented(*scope)
     B.buttons([("keys:between", "Between keys", ("op", "rig_kit.keys_split", {"here": False}), no),
@@ -405,7 +597,8 @@ class RIGKIT_PT_keys(bpy.types.Panel):
         row.operator("rig_kit.keys_split", text="On this frame").here = True
 
 
-CLASSES = (RigKitKeys, RIGKIT_OT_keys_smooth, RIGKIT_OT_keys_split, RIGKIT_OT_keys_step, RIGKIT_OT_keys_fps, RIGKIT_PT_keys)
+CLASSES = (RigKitKeys, RIGKIT_OT_keys_smooth, RIGKIT_OT_keys_split, RIGKIT_OT_keys_step, RIGKIT_OT_keys_fps,
+           RIGKIT_OT_keys_retime, RIGKIT_OT_keys_reverse, RIGKIT_OT_keys_shift, RIGKIT_PT_keys)
 
 
 def register():

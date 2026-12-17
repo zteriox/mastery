@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Library: saved clips to paste on any rig, and reference video that plays at real speed.
+"""Library: saved clips to paste on any rig, rig presets (rigs.py), and reference video that plays at real speed.
 
 A clip is a .json of a rig's curves (the format of Draco's Roblox Blender Link add-on, 2026-12-15).
 Curves go by bone name: one saved from a rig with controls also lands on a plain rig, and the other way round,
@@ -18,7 +18,7 @@ import urllib.parse
 import bpy
 from bpy_extras.io_utils import ImportHelper
 
-from . import controls, curves, dock_icons, hud, switching
+from . import controls, curves, dock_icons, hud, rigs, switching
 from .controls import CTRL, rig_of
 
 INTERP = ("CONSTANT", "LINEAR", "BEZIER")
@@ -31,7 +31,7 @@ IDEAS = ("sword slash combo", "punch combo", "kick combo", "spinning kick", "kat
 
 
 def folder(kind):
-    """kind: "clips" or "references". The add-on's preference, or Documents/Mastery/<Kind>."""
+    """kind: "clips", "rigs" or "references". The add-on's preference, or Documents/Mastery/<Kind>."""
     addon = bpy.context.preferences.addons.get(__package__)
     path = getattr(addon.preferences, kind + "_dir", "") if addon is not None else ""
     if path:
@@ -363,7 +363,7 @@ class RIGKIT_OT_library_folder(bpy.types.Operator):
     kind: bpy.props.StringProperty(default="clips")
 
     def execute(self, context):
-        bpy.ops.wm.path_open(filepath=folder("references" if self.kind == "references" else "clips"))
+        bpy.ops.wm.path_open(filepath=folder(self.kind if self.kind in ("references", "rigs") else "clips"))
         return {'FINISHED'}
 
 
@@ -433,9 +433,9 @@ def _pick(path):
 
 def build(B, context):
     wm = context.window_manager
-    B.pages("lib:page", (('CLIPS', "Clips"), ('REF', "Reference")), wm.rigkit_library,
+    B.pages("lib:page", (('CLIPS', "Clips"), ('RIGS', "Rigs"), ('REF', "Reference")), wm.rigkit_library,
             lambda v: setattr(wm, "rigkit_library", v))
-    (_build_clips if wm.rigkit_library == 'CLIPS' else _build_reference)(B, context)
+    {'CLIPS': _build_clips, 'RIGS': rigs.build_page, 'REF': _build_reference}[wm.rigkit_library](B, context)
 
 
 def _build_clips(B, context):
@@ -482,7 +482,7 @@ CLASSES = (RIGKIT_OT_clip_save, RIGKIT_OT_clip_paste, RIGKIT_OT_clip_delete, RIG
            RIGKIT_OT_reference_add, RIGKIT_OT_reference_shuffle, RIGKIT_OT_reference_search)
 
 _WM_PROPS = {
-    "rigkit_library": lambda: bpy.props.EnumProperty(items=[('CLIPS', "Clips", ""), ('REF', "Reference", "")]),
+    "rigkit_library": lambda: bpy.props.EnumProperty(items=[('CLIPS', "Clips", ""), ('RIGS', "Rigs", ""), ('REF', "Reference", "")]),
     "rigkit_paste": lambda: bpy.props.EnumProperty(items=[(k, v, "") for k, v in PASTE]),
     "rigkit_paste_fps": lambda: bpy.props.BoolProperty(default=True),
 }

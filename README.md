@@ -9,7 +9,7 @@
 
 Mastery is two parts that work together:
 
-- **The Blender add-on:** a dock of nine tools over the 3D view, for posing, animating and sending rigs to Roblox.
+- **The Blender add-on:** a dock of eleven tools over the 3D view, for posing, animating and sending rigs to Roblox.
 - **The Studio plugin:** the same kind of dock inside Roblox Studio. It takes animations from Blender, plays them on your rig and saves them.
 
 Each part also works on its own. You need Blender 5.0 or newer.
@@ -59,14 +59,16 @@ No connection? **Copy to clipboard** and **Save .rbxanim** get the animation acr
 
 | Tool | What it does |
 |---|---|
-| **Rig** | Puts animation controls on a Roblox rig and switches limbs between FK and IK without changing the motion. It checks every frame, and undoes the switch if something moved. |
+| **Rig** | Puts animation controls on a Roblox rig and switches limbs between FK and IK without changing the motion. It checks every frame, and undoes the switch if something moved. R6 rigs with leg IK of their own get FK too. |
 | **Bones** | Groups bones into collections you can show, hide and select. |
 | **Pivot** | Gives a bone extra points to turn around: heel, toe, sword tip, a corner. |
 | **Parent** | Changes what a bone or object follows partway through an animation, like a sword going from back to hand. |
+| **Pose** | Mirrors a pose or a whole animation, makes in-betweens, and slides arms out of the body. |
 | **Paths** | Draws the path a bone travels. Drag its keys and handles right in the view. |
 | **Onion** | Shows see-through ghosts of the poses around the current frame, and pins poses to compare. |
-| **Keys** | Smooths curves, splits keys, makes stepped animation, and changes the frame rate without changing the timing. |
-| **Library** | Saves clips to paste on other rigs, and plays reference videos at real speed. |
+| **Keys** | Smooths curves, splits keys, makes stepped animation, and changes the frame rate without changing the timing. Makes a section longer, shorter or backwards. |
+| **Library** | Saves clips to paste on other rigs, saves whole rigs to add to any scene, and plays reference videos at real speed. |
+| **Check** | Plays an R6 animation and lists what looks off: arms in the body, sliding feet, jolts. Click one to go there. |
 | **Roblox** | Brings rigs in, sends animations out, and links to Studio. |
 
 Drag the dock by an empty edge to move it. It stands up when it's near the left or right side. Hold a corner of an open card to make it narrower: its parts stack up into one tall column. **Reset HUD** in the N sidebar puts everything back. The colour is in the **Mastery** tab of the N sidebar.
@@ -113,6 +115,7 @@ Mastery is made by **zter**, and it's built on other people's work. Thank you!
 - **[Blender rig exporter / animation importer](https://devforum.roblox.com/t/blender-rig-exporteranimation-importer/34729)** by Den_S
 - **[Dynamic Parent 2.1](https://github.com/romanvolodin/dynamic_parent)** by Roman Volodin
 - **Roblox Blender Link 1.0.0** by Draco
+- **Pose, Check and Keys > Section** by Josh
 - **[Roblox FBX Exporter 2.0.0](https://discord.gg/U64fzRyHF8)** by JOLLYShiginiii, with help from Boof
 - **[Eclipse Animator](https://www.roblox.com/communities/116752232/Seventh-Eclipse)** by riftkuro
 - **[puff, from zlib](https://github.com/madler/zlib/tree/master/contrib/puff)** by Mark Adler

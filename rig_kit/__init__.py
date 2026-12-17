@@ -3,8 +3,8 @@
 
 One package, one module per feature, sharing one viewport HUD (hud.py). Feature modules register their own panel
 on the HUD's dock, in three groups: posing (Rig Controls, Bone Collections, Pivot (was Bone Pivot Presets 1.3),
-Dynamic Parent (rewritten from Dynamic Parent 2.1)), animating (Motion Paths (Motion Path Pro 3.2's engine), Onion
-Skin, Keys, Library) and Roblox (RBXMonkey 3.0.1 by Cautioned, in rig_kit/roblox). Rig Controls, Keys and Library
+Dynamic Parent (rewritten from Dynamic Parent 2.1), Pose), animating (Motion Paths (Motion Path Pro 3.2's engine), Onion
+Skin, Keys, Library, Check) and Roblox (RBXMonkey 3.0.1 by Cautioned, in rig_kit/roblox). Rig Controls, Keys and Library
 follow the Roblox Blender Link add-on.
 Ids still say rig_kit / RigKit: saved files, keymaps and welds made before the new name hold on to them.
 GPL-3 because parts are adapted from GPL-3 add-ons (Motion Path Pro, Dynamic Parent, RBXMonkey).
@@ -13,10 +13,10 @@ Everyone whose work is in here, and where: credits.py.
 bl_info = {
     "name": "Mastery",
     "author": "zter",
-    "version": (0, 13, 7),
+    "version": (0, 15, 0),
     "blender": (5, 0, 0),
     "location": "3D Viewport > HUD (bottom), Sidebar > Mastery",
-    "description": "Animation tools for Roblox rigs in one HUD: FK / IK controls, bone collections, pivots, dynamic parents, motion paths, onion skin, key tools, a clip library, reference video, Roblox import / export and Studio sync",
+    "description": "Animation tools for Roblox rigs in one HUD: FK / IK controls, bone collections, pivots, dynamic parents, pose tools, motion paths, onion skin, key tools, animation checks, a clip library, rig presets, reference video, Roblox import / export and Studio sync",
     "category": "Animation",
 }
 
@@ -36,18 +36,23 @@ if "hud" in locals():
     onion = importlib.reload(onion)
     curves = importlib.reload(curves)
     leg_ik = importlib.reload(leg_ik)
+    fk_handles = importlib.reload(fk_handles)
     switching = importlib.reload(switching)
     controls = importlib.reload(controls)
+    body = importlib.reload(body)
+    posing = importlib.reload(posing)
+    check = importlib.reload(check)
     keys = importlib.reload(keys)
+    rigs = importlib.reload(rigs)
     library = importlib.reload(library)
     roblox_fbx = importlib.reload(roblox_fbx)
     roblox_hud = importlib.reload(roblox_hud)
 else:
-    from . import logo, dock_icons, shared, hud, bones, pivot, parent, path_curves, path_ghosts, path_handles, paths, onion, curves, leg_ik, switching, controls, keys, library, roblox_fbx, roblox_hud
+    from . import logo, dock_icons, shared, hud, bones, pivot, parent, path_curves, path_ghosts, path_handles, paths, onion, curves, leg_ik, fk_handles, switching, controls, body, posing, check, keys, rigs, library, roblox_fbx, roblox_hud
 
 import bpy
 
-MODULES = (logo, hud, controls, bones, pivot, parent, paths, onion, keys, library, roblox_fbx, roblox_hud)
+MODULES = (logo, hud, controls, bones, pivot, parent, posing, paths, onion, keys, rigs, library, check, roblox_fbx, roblox_hud)
 
 
 class RigKitPreferences(bpy.types.AddonPreferences):
@@ -67,6 +72,8 @@ class RigKitPreferences(bpy.types.AddonPreferences):
 
     clips_dir: bpy.props.StringProperty(name="Clips Folder", subtype='DIR_PATH', default="",
                                         description="Where the Library saves clips. Empty: Documents/Mastery/Clips")
+    rigs_dir: bpy.props.StringProperty(name="Rigs Folder", subtype='DIR_PATH', default="",
+                                       description="Where the Library saves rig presets. Empty: Documents/Mastery/Rigs")
     references_dir: bpy.props.StringProperty(name="References Folder", subtype='DIR_PATH', default="",
                                              description="Videos the Library's Shuffle picks from. Empty: Documents/Mastery/References")
 
@@ -84,6 +91,7 @@ class RigKitPreferences(bpy.types.AddonPreferences):
         box = self.layout.box()
         box.label(text="Library", icon='ASSET_MANAGER')
         box.prop(self, "clips_dir")
+        box.prop(self, "rigs_dir")
         box.prop(self, "references_dir")
         box = self.layout.box()
         box.label(text="Pivot", icon='PIVOT_CURSOR')

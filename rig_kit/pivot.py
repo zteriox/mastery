@@ -308,6 +308,13 @@ def _upgrade_state(scene):
         st.cursor_placed = True
 
 
+def own_cursor(scene):
+    """Where the user's 3D cursor is, also while it is lent to a bone's pivot."""
+    st = scene.bone_pivots
+    lent = st.cursor_placed and (scene.cursor.location - Vector(st.cursor_at)).length < 1e-5
+    return Vector(st.saved_cursor) if lent else scene.cursor.location.copy()
+
+
 def _give_back_cursor(scene):
     """Put the user's 3D cursor back where it was, unless they moved it themselves since."""
     st = scene.bone_pivots
