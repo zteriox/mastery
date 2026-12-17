@@ -12,6 +12,8 @@ How it works (read before changing it):
   (wm.rigkit_hud_side) is decided while it is dragged (Interaction._side): by the mouse near an edge, or by the dock
   itself being pushed against one. It then swings round as one piece about the spot that is held (_swing, _pose): a
   spring, so it starts and stops softly and can be turned back halfway.
+- A card's corners resize it (wm.rigkit_card_w, Interaction._resize): narrower, its blocks go on more lines, down to one
+  tall column. Its blocks and its frame glide to their new places (_glide), on the same spring as the dock.
 - Colours are THEMES; apply_theme() copies one into C, which everything draws from.
 The 2D-gizmo pattern and the rounded-box SDF shader are adapted from Motion Path Pro's HUD (Hamdi Amer, GPL-3).
 """
@@ -94,6 +96,8 @@ REST = 18.0                                  # the gap between the dock and the 
 NEAR = 90.0                                  # a drag this close to an edge of the view turns the dock to lie along it
 PUSH = 24.0                                  # …and so does pushing the dock itself this far against the edge,
 REACH = 0.28                                 # with the mouse no further from it than this part of the view
+MIN_W = 180.0                                # the narrowest a card is asked to be; its widest block decides
+GRIP = 18.0                                  # a card's corners: hold one to make the card wider or narrower
 CORNER = 60.0                                # in a corner, how much nearer one edge must be than the other to win
 GROUPS = (50, 70)                            # orders where the dock starts a new group: posing | animating | Roblox
 STATUS = {"fn": None}                        # fn(context) -> (what is being edited, Studio: "on" / "waiting" / "off" or None)
@@ -253,14 +257,20 @@ class Builder:
         self.w = self.cur = 0.0
         self.page = None       # (key, opts, current, action), drawn in the card's title row
         self.foot = []         # (text, colour) lines under the blocks
+        self.max_w = None      # the widest a list may be, in a card made narrower by its corner
+        self.fill = (0.0, 0.0)  # one tall column: (its width, how far the blocks have been drawn out to it, 0..1)
 
     # ---- structure
     def block(self, title="", w=200.0):
         self.end()
+        w = self._filled(w)
         self.w, self.cur = w * self.s, (LABEL_H - GAP) * self.s
         self.open = {"i0": len(self.L.items), "z0": len(self.L.zones), "w": self.w}
         if title:
             self.L.add("label", None, 0.0, -17.0 * self.s, self.w, 16.0 * self.s, text=title)
+
+    def _filled(self, w):
+        return w + max(0.0, self.fill[0] - w) * self.fill[1]
 
     def end(self):
         if self.open is not None:
@@ -359,10 +369,14 @@ class Builder:
         """A block of its own: up to cols columns of three rows. rows: dicts text, note (at the right), on, muted,
         pick (action), eye (bool or None), eye_action. Scrolls by offset (rows), a column at a time."""
         s = self.s
+        if self.max_w is not None and cols > 1 and len(rows) > 3 and cols * w + (cols - 1) * GAP + 26.0 > self.max_w:
+            cols = 1
         n, room = len(rows), 3 * cols
         used = min(cols, max(1, -(-n // 3)))
         scroll = n > room
         offset = max(0, min(offset, -(-(n - room) // 3) * 3)) if scroll else 0
+        if used == 1 and rows:
+            w = max(w, self._filled(w + (26.0 if scroll else 0.0)) - (26.0 if scroll else 0.0))
         self.block(title, used * w + (used - 1) * GAP + (26.0 if scroll else 0.0))
         if not rows:
             self.text(empty)
@@ -469,6 +483,26 @@ SWUNG, STILL = 5.4 / SPRING, 9.0 / SPRING             # it is as good as there (
 _SWING = {"region": 0, "start": -1e9, "hold": (0.0, 0.0), "off": (0.0,) * 4, "vel": (0.0,) * 4}
 MOVES = not bpy.app.background   # nothing is animated without a window
 _LEAN = {}   # region pointer -> [the side the open tile leaves the dock on (1 up / right, -1 down / left), off, vel, start]
+
+
+_GLIDE = {}   # region pointer -> {"sig": what the card shows, name: [where it belongs, off, vel, start]}
+_SIZING = {"region": 0}   # the view whose card is held by a corner: its width keeps to the mouse
+
+
+def _glide(st, name, to, held=False):
+    """Where a part of the card is drawn on its way to `to`; held: it is there at once."""
+    if st is None:
+        return to
+    now, g = time.perf_counter(), st.get(name)
+    if g is None or held:
+        st[name] = [to, 0.0, 0.0, -1e9]
+        return to
+    off, vel = _spring(g[1], g[2], now - g[3])
+    if abs(g[0] - to) > 0.001:
+        off += g[0] - to
+        st[name] = [to, off, vel, now]
+        _animate(STILL)
+    return to + off
 
 
 def _eased(start, length):
@@ -641,8 +675,9 @@ def build_layout(context, area=None, region=None):
         beside = (r - edge - (x + dw) if side == 'L' else x - l - edge) - gap
         room = max(beside, min(room, 420.0 * s))
     p = panel(wm.rigkit_tab)
-    card = _build_card(L, p, context, room) if p is not None and not swinging else None   # none while the dock turns
     up_room, down_room = t - (y + dh), y - b
+    tall = (t - b if side else max(up_room, down_room) - gap) - 2.0 * edge
+    card = _build_card(L, p, context, room, tall, _ptr(region)) if p is not None and not swinging else None   # none while the dock turns
     if not side:   # upward, unless there is no room there and more below
         high = card["h"] + gap if card is not None else 0.0
         if (_LEAN.get(_ptr(region)) or (1,))[0] < 0:
@@ -735,20 +770,44 @@ def _carry(items, at, pose, lean):
         it.d["turn"] = axes
 
 
-def _build_card(L, p, context, room):
-    """The open tool's card around (0, 0) = its top-left corner. Blocks that don't fit in room go on the next line."""
-    s = L.s
+def _flow(blocks, inner, s):
+    """The blocks on lines no wider than inner: [(blocks, their width)], and how high they are together."""
+    lines, line, lw = [], [], 0.0
+    for bl in blocks:
+        if line and lw + BLOCK_GAP * s + bl["w"] > inner + 0.5:
+            lines.append((line, lw))
+            line, lw = [], 0.0
+        lw += bl["w"] + (BLOCK_GAP * s if line else 0.0)
+        line.append(bl)
+    if line:
+        lines.append((line, lw))
+    return lines, sum(max(bl["h"] for bl in line) for line, _ in lines) + 14.0 * s * max(0, len(lines) - 1)
+
+
+def _build_card(L, p, context, room, tall, key):
+    """The open tool's card around (0, 0) = its top-left corner. Blocks that don't fit in room, or in the width it was
+    given by a corner, go on the next line. tall: how high it may get that way. key: the region, for what glides."""
+    s, wm = L.s, context.window_manager
+    inner, sizing = room - 2.0 * PAD_X * s, _SIZING["region"] == key and key != 0
+    set_w = wm.rigkit_card_w * s
     i0, z0 = len(L.items), len(L.zones)
     L.add("notch", None, 0.0, 0.0, 20.0 * s, 20.0 * s)
     frame = L.add("frame", None, 0.0, 0.0, 0.0, 0.0)
-    B = Builder(L)
-    try:
-        p["build"](B, context)
-    except Exception:
-        traceback.print_exc()
-        B.block("", 420.0)
-        B.text("This panel hit an error; see the system console.", "text")
-    B.end()
+
+    def fill_blocks(fill=(0.0, 0.0)):
+        B = Builder(L)
+        B.max_w, B.fill = min(inner, set_w) / s if set_w else None, fill
+        try:
+            p["build"](B, context)
+        except Exception:
+            traceback.print_exc()
+            B.block("", 420.0)
+            B.text("This panel hit an error; see the system console.", "text")
+        B.end()
+        return B
+
+    i1, z1 = len(L.items), len(L.zones)
+    B = fill_blocks()
 
     # what the title row holds: the name, the on/off switch, the pages; at the right what is being edited, and Studio
     hs = None
@@ -772,40 +831,65 @@ def _build_card(L, p, context, room):
     what_w, link_w = text_w(what, FS * s), text_w(link, FS * s)
     side = (what_w + 18.0 * s if what else 0.0) + (link_w + 16.0 * s if link else 0.0)
 
-    inner = room - 2.0 * PAD_X * s
-    lines, line, lw = [], [], 0.0
-    for bl in B.blocks:
-        if line and lw + BLOCK_GAP * s + bl["w"] > inner:
-            lines.append((line, lw))
-            line, lw = [], 0.0
-        lw += bl["w"] + (BLOCK_GAP * s if line else 0.0)
-        line.append(bl)
-    if line:
-        lines.append((line, lw))
-    w = min(inner, max([CARD_MIN * s, head + 30.0 * s + side] + [lw for _, lw in lines]))
+    narrow = max([bl["w"] for bl in B.blocks] + [title_w + (52.0 * s if hs is not None else 0.0)])
+    if B.page is not None:
+        narrow = max(narrow, head)
+    one_line = sum(bl["w"] for bl in B.blocks) + BLOCK_GAP * s * max(0, len(B.blocks) - 1)
+    if set_w:   # as narrow as it was made, but never narrower than its widest block, nor higher than the view
+        fit_w = max(narrow, min(inner, set_w))
+        foot_h = 14.0 * s + 20.0 * s * sum(len(wrap(text, FS * s, fit_w)) for text, _ in B.foot) if B.foot else 0.0
+        over = (PAD_T + TITLE_H + PAD_B) * s + foot_h
+        while fit_w < inner and _flow(B.blocks, fit_w, s)[1] + over > tall:
+            fit_w = min(inner, fit_w + 10.0 * s)
+        lines, _ = _flow(B.blocks, fit_w, s)
+        w = fit_w if sizing else min(inner, max([narrow, min(fit_w, head + 30.0 * s + side)] + [lw for _, lw in lines]))
+    else:
+        lines, _ = _flow(B.blocks, inner, s)
+        w = min(inner, max([CARD_MIN * s, head + 30.0 * s + side] + [lw for _, lw in lines]))
+    frame.d.update(least=narrow / s, most=max(CARD_MIN, one_line / s, (head + 30.0 * s + side) / s))
     if head + 30.0 * s + side > w:
         what = link = ""
 
-    y = -(PAD_T + TITLE_H) * s
+    # what glides: the width, the height and each block, as long as the card shows the same blocks
+    st = None
+    if MOVES:
+        sig = (p["id"], B.page[2] if B.page is not None else None, s, len(B.blocks))
+        st = _GLIDE.get(key)
+        if st is None or st["sig"] != sig:
+            st = _GLIDE[key] = {"sig": sig}
+    w = _glide(st, "w", w, sizing)
+    column = _glide(st, "column", 1.0 if set_w and len(lines) == len(B.blocks) > 1 else 0.0)
+    natural = [bl["w"] for bl in B.blocks]   # where they go is worked out from these: it must not move while they stretch
+    if column > 0.001:   # the same blocks again, drawn out to the column's width
+        del L.items[i1:], L.zones[z1:]
+        B, n = fill_blocks((w / s, min(1.0, column))), 0
+        for k, (line, _) in enumerate(lines):
+            lines[k] = (B.blocks[n:n + len(line)], 0.0)
+            n += len(line)
+    y, n0 = -(PAD_T + TITLE_H) * s, 0
     for n, (line, _) in enumerate(lines):
         y -= 14.0 * s if n else 0.0
         x = PAD_X * s
         for bl in line:
+            i = B.blocks.index(bl)
+            bx, by = _glide(st, "x%d" % i, x), _glide(st, "y%d" % i, y)
             for it in L.items[bl["i0"]:bl["i1"]]:
-                it.x += x
-                it.y += y
+                it.x += bx
+                it.y += by
             for i in range(bl["z0"], bl["z1"]):
-                key, zx, zy, zw, zh = L.zones[i]
-                L.zones[i] = (key, zx + x, zy + y, zw, zh)
-            x += bl["w"] + BLOCK_GAP * s
+                k, zx, zy, zw, zh = L.zones[i]
+                L.zones[i] = (k, zx + bx, zy + by, zw, zh)
+            x += natural[n0] + BLOCK_GAP * s
+            n0 += 1
         y -= max(bl["h"] for bl in line)
     if B.foot:
-        y -= 14.0 * s
+        y = _glide(st, "foot", y - 14.0 * s)
         for text, color in B.foot:
             for part in wrap(text, FS * s, w):
                 y -= 20.0 * s
                 L.add("text", None, PAD_X * s, y, w, 20.0 * s, text=part, color=color)
-    frame.w, frame.h = w + 2.0 * PAD_X * s, -y + PAD_B * s
+    h = _glide(st, "h", -y + PAD_B * s)
+    frame.w, frame.h = w + 2.0 * PAD_X * s, h
     frame.y = -frame.h
 
     ty = -(PAD_T + ROW) * s
@@ -827,6 +911,11 @@ def _build_card(L, p, context, room):
         x -= 18.0 * s
     if what:
         L.add("text", None, x - what_w, ty, what_w + 1.0, ROW * s, text=what, color="soft")
+    g = GRIP * s
+    for right in (False, True):
+        for top in (False, True):
+            L.add("grip", "size:" + "lr"[right] + "bt"[top], frame.w - g if right else 0.0, -g if top else -frame.h, g, g,
+                  right=right, top=top)
     return {"w": frame.w, "h": frame.h, "items": L.items[i0:], "zones": L.zones[z0:]}
 
 
@@ -1043,6 +1132,19 @@ def _d_frame(P, L, it, hot, down):
         P.box(n.x + 1.5, it.y + it.h - 1.5 if L.down else it.y - 0.5, n.w - 3.0, 2.0, 0.0, C["bg"])
 
 
+def _d_grip(P, L, it, hot, down):
+    """A corner of the card: a small bow along it, seen when the mouse is there; the two right ones are always there, faintly."""
+    st = _state(it, hot, down)
+    if st == "idle" and not it.d["right"]:
+        return
+    s, r = L.s, 7.0 * L.s
+    sx, sy = 1 if it.d["right"] else -1, 1 if it.d["top"] else -1
+    cx = it.x + (it.w - 5.0 * s - r if sx > 0 else 5.0 * s + r)
+    cy = it.y + (it.h - 5.0 * s - r if sy > 0 else 5.0 * s + r)
+    P.poly([(cx + sx * r * math.cos(a * math.pi / 12), cy + sy * r * math.sin(a * math.pi / 12)) for a in range(7)],
+           C["faint"] if st == "idle" else C["accent"], (1.5 if st == "idle" else 2.5) * s)
+
+
 def _d_dock(P, L, it, hot, down):
     s, turn = L.s, it.d.get("turn")
     P.box(it.x, it.y - 3.0 * s, it.w, it.h, it.d["r"], C["shadow"], soft=10.0 * s, turn=turn)
@@ -1243,7 +1345,7 @@ def _d_step(P, L, it, hot, down):
         P.poly([(cx, cy - r), (cx, cy + r)], col, 1.5 * s)
 
 
-_DRAW = {"frame": _d_frame, "dock": _d_dock, "split": _d_split, "tab": _d_tab, "title": _d_title, "label": _d_label,
+_DRAW = {"frame": _d_frame, "grip": _d_grip, "dock": _d_dock, "split": _d_split, "tab": _d_tab, "title": _d_title, "label": _d_label,
          "text": _d_text, "led": _d_led, "button": _d_button, "tile": _d_tile, "limb": _d_limb, "curve": _d_curve,
          "row": _d_row, "eye": _d_eye, "scroll": _d_scroll, "pair": _d_pair, "switch": _d_switch, "seg_bg": _d_seg_bg,
          "seg": _d_seg, "stepper": _d_stepper, "step": _d_step}   # the notch is drawn by its frame; move_head only clicks
@@ -1331,9 +1433,10 @@ class Interaction:
         self.active = None
         self.over = False
         self.drag = None
+        self.size = None   # a corner of the card is held
 
     def down_key(self):
-        return self.active if self.active is not None and (self.drag is not None or self.over) else None
+        return self.active if self.active is not None and (self.drag is not None or self.size is not None or self.over) else None
 
     def press(self, context, event):
         L = build_layout(context)
@@ -1344,10 +1447,28 @@ class Interaction:
         key = hit[1]
         MODS.update(shift=event.shift, ctrl=event.ctrl)
         self.active, self.over, self.drag = key, True, None
+        self.size = None
         if key == "move":
             self.drag = self._grab(context, L, mx, my)
+        elif key.startswith("size:"):
+            self.size = self._hold(context, L, key, mx)
         tag_redraw()
         return {'RUNNING_MODAL'}
+
+    @staticmethod
+    def _hold(context, L, key, mx):
+        """What resizing remembers. A card in the middle over its dock grows on both sides, so its corner goes half as
+        far as its width."""
+        f = next(it for it in L.items if it.kind == "frame")
+        both = not context.window_manager.rigkit_hud_side and abs(f.x + f.w * 0.5 - L.dock[0] - L.dock[2] * 0.5) < 1.0
+        _SIZING["region"] = _DRAGGED["region"] = _ptr(context.region)
+        return {"was": context.window_manager.rigkit_card_w, "w": f.w / L.s - 2.0 * PAD_X, "mx": mx, "s": L.s,
+                "way": (1.0 if key[5] == "r" else -1.0) * (2.0 if both else 1.0), "least": f.d["least"], "most": f.d["most"]}
+
+    def _resize(self, context, d, mx):
+        w = d["w"] + (mx - d["mx"]) * d["way"] / d["s"]
+        # as wide as the card gets by itself: back to that, for every tool
+        context.window_manager.rigkit_card_w = 0.0 if w >= d["most"] else max(MIN_W, w)
 
     @staticmethod
     def _walls(context, s, mx, my):
@@ -1457,6 +1578,8 @@ class Interaction:
         d = self.drag
         if d is not None:
             self._drag_to(context, d, mx, my)
+        elif self.size is not None:
+            self._resize(context, self.size, mx)
         else:
             hit = build_layout(context).hit(mx, my)
             over = hit is not None and hit[1] == self.active
@@ -1466,9 +1589,15 @@ class Interaction:
         return {'RUNNING_MODAL'}
 
     def release(self, context, cancel):
-        key, d, over = self.active, self.drag, self.over
-        self.active, self.drag, self.over = None, None, False
-        if d is not None:
+        key, d, over, size = self.active, self.drag, self.over, self.size
+        self.active, self.drag, self.over, self.size = None, None, False, None
+        if size is not None:
+            if cancel:
+                context.window_manager.rigkit_card_w = size["was"]
+            _SIZING["region"] = _DRAGGED["region"] = 0
+            _keep_card_w(context)
+            _animate(STILL)
+        elif d is not None:
             if cancel:
                 wm = context.window_manager
 
@@ -1514,6 +1643,14 @@ def _store_position(context, dock, s):
     else:
         wm.rigkit_hud_x = (x + w * 0.5 - (l + r) * 0.5) / s
         wm.rigkit_hud_y = (y - b) / s - REST
+
+
+def _keep_card_w(context):
+    """The card's width is kept in the preferences, so it is the same next time."""
+    pr, w = prefs(), context.window_manager.rigkit_card_w
+    if pr is not None and abs(pr.hud_card_w - w) > 0.5:
+        pr.hud_card_w = w
+        context.preferences.is_dirty = True
 
 
 def _clamp_position(context):
@@ -1632,7 +1769,7 @@ class RIGKIT_GGT_hud(bpy.types.GizmoGroup):
 # ---------------------------------------------------------------- the sidebar tab: the way back if the HUD is hidden
 
 class RIGKIT_OT_hud_reset(bpy.types.Operator):
-    """Put the HUD back at the bottom of the view, at normal size"""
+    """Put the HUD back at the bottom of the view, at normal size, with its cards at their own width"""
     bl_idname = "rig_kit.hud_reset"
     bl_label = "Reset HUD"
 
@@ -1641,7 +1778,9 @@ class RIGKIT_OT_hud_reset(bpy.types.Operator):
         wm.rigkit_hud_side = ""
         wm.rigkit_hud_x = wm.rigkit_hud_y = 0.0
         wm.rigkit_hud_scale = 1.0
+        wm.rigkit_card_w = 0.0
         wm.rigkit_hud_show = True
+        _keep_card_w(context)
         tag_redraw()
         return {'FINISHED'}
 
@@ -1694,6 +1833,8 @@ PROPS = {
     "rigkit_hud_x": lambda: bpy.props.FloatProperty(default=0.0, options={'SKIP_SAVE'}),
     "rigkit_hud_y": lambda: bpy.props.FloatProperty(default=0.0, options={'SKIP_SAVE'}),
     "rigkit_hud_side": lambda: bpy.props.StringProperty(default="", options={'SKIP_SAVE'}),   # "", "L" or "R"
+    # how wide the cards are made by a corner, inside their padding; 0: as wide as they like
+    "rigkit_card_w": lambda: bpy.props.FloatProperty(name="Card Width", default=0.0, min=0.0, options={'SKIP_SAVE'}, update=_on_redraw),
     "rigkit_tab": lambda: bpy.props.StringProperty(default="", update=_on_redraw),
 }
 
@@ -1705,6 +1846,8 @@ def register():
         bpy.utils.register_class(c)
     pr = prefs()
     apply_theme(pr.hud_theme if pr is not None else 'GRAY')
+    if pr is not None:
+        bpy.context.window_manager.rigkit_card_w = pr.hud_card_w
 
 
 def unregister():
@@ -1719,6 +1862,7 @@ def unregister():
     if bpy.app.timers.is_registered(_anim_tick):
         bpy.app.timers.unregister(_anim_tick)
     _LEAN.clear()
-    _DRAGGED["region"] = 0
+    _GLIDE.clear()
+    _DRAGGED["region"] = _SIZING["region"] = 0
     _GPU.shader = _GPU.batch = None
     _GPU.failed = False

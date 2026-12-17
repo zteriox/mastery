@@ -69,7 +69,7 @@ No connection? **Copy to clipboard** and **Save .rbxanim** get the animation acr
 | **Library** | Saves clips to paste on other rigs, and plays reference videos at real speed. |
 | **Roblox** | Brings rigs in, sends animations out, and links to Studio. |
 
-Drag the dock by an empty edge to move it. It stands up when it's near the left or right side. The colour is in the **Mastery** tab of the N sidebar.
+Drag the dock by an empty edge to move it. It stands up when it's near the left or right side. Hold a corner of an open card to make it narrower: its parts stack up into one tall column. **Reset HUD** in the N sidebar puts everything back. The colour is in the **Mastery** tab of the N sidebar.
 
 ### In Roblox Studio
 
