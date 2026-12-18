@@ -9,7 +9,7 @@ How it works (read before changing it):
 - Feature modules add their panel with add_panel(); the dock shows the registered panels in order. A panel's
   build(B, context) fills blocks, three rows high, that sit side by side: cards grow across the view, not down it.
 - The dock lies along the bottom or top of the view, and stands up beside the left or right one: which it is
-  (wm.rigkit_hud_side) is decided while it is dragged (Interaction._side): by the mouse near an edge, or by the dock
+  (wm.rigkit_hud_side; kept in the preferences with its place) is decided while it is dragged (Interaction._side): by the mouse near an edge, or by the dock
   itself being pushed against one. It then swings round as one piece about the spot that is held (_swing, _pose): a
   spring, so it starts and stops softly and can be turned back halfway.
 - A card's corners resize it (wm.rigkit_card_w, Interaction._resize): narrower, its blocks go on more lines, down to one
@@ -91,8 +91,8 @@ R_CARD, R_DOCK, R_BTN = 12.0, 15.0, 6.0
 ROW, GAP, LABEL_H, BLOCK_GAP = 30.0, 8.0, 26.0, 30.0   # a widget row, between rows, a block's title, between blocks
 TALL = 3 * ROW + 2 * GAP                     # what fills a block: mode tiles, the figure, the curve
 PAD_X, PAD_T, PAD_B, TITLE_H, CARD_MIN = 20.0, 16.0, 20.0, 44.0, 520.0   # the card; CARD_MIN is inside its padding
-DOCK_H, SLOT, SLOT_H, SLOT_GAP, SPLIT = 58.0, 42.0, 42.0, 3.0, 14.0
-OPEN_W, OPEN_H, RISE, CARD_GAP = 50.0, 50.0, 9.0, 18.0  # the open tool's tile, how far it leaves the dock, dock to card
+DOCK_H, SLOT, SLOT_H, SLOT_GAP, SPLIT = 68.0, 44.0, 52.0, 3.0, 14.0   # a tile: its icon over its name
+OPEN_W, OPEN_H, RISE, CARD_GAP = 52.0, 60.0, 9.0, 18.0  # the open tool's tile, how far it leaves the dock, dock to card
 REST = 18.0                                  # the gap between the dock and the edge it belongs to
 NEAR = 90.0                                  # a drag this close to an edge of the view turns the dock to lie along it
 PUSH = 24.0                                  # …and so does pushing the dock itself this far against the edge,
@@ -481,8 +481,11 @@ def hud_visible(context):
     return True
 
 
-_ANIM = {"start": -1.0, "card": -1.0, "until": 0.0}   # when the open tool last changed (its tile rises), when its
-ANIM_TIME, CARD_TIME = 0.18, 0.22                     # card slides and fades in, and when everything is still again
+# when the open tool last changed (its tile rises, its card slides and fades in), when its card went back into it, and
+# when everything is still again
+_ANIM = {"start": -1.0, "card": -1.0, "close": -1.0, "until": 0.0}
+ANIM_TIME, CARD_TIME, CLOSE_TIME = 0.24, 0.28, 0.22
+_LAST = {}   # region pointer -> the last layout with a card: drawn while that card goes back into its tool
 SPRING = 20.0                                         # how quickly the dock swings (1 / s); no overshoot at any value
 SWUNG, STILL = 5.4 / SPRING, 9.0 / SPRING             # it is as good as there (3% left: the card comes), and really there
 # the swing in one region: what is left of the way for (turn, scale, x, y of the held spot) and how fast that changes,
@@ -513,8 +516,9 @@ def _glide(st, name, to, held=False):
 
 
 def _eased(start, length):
+    """Fast at first, slowing softly to a stop."""
     k = max(0.0, min(1.0, (time.perf_counter() - start) / length))
-    return 1.0 - (1.0 - k) ** 3
+    return 1.0 - (1.0 - k) ** 4
 
 
 def _anim(what="start"):
@@ -550,7 +554,10 @@ def _animate(seconds):
 def _set_tab(wm, pid):
     wm.rigkit_tab = "" if wm.rigkit_tab == pid else pid
     if MOVES:
-        _ANIM["start"] = _ANIM["card"] = time.perf_counter()
+        now = time.perf_counter()
+        _ANIM["start"] = _ANIM["card"] = now
+        _ANIM["close"] = now if not wm.rigkit_tab else -1.0
+        _ANIM["was"] = "tab:" + pid if not wm.rigkit_tab else None
         _LEAN.clear()
         _animate(CARD_TIME)
 
@@ -1085,13 +1092,13 @@ class Painter:
             coords.append(coords[0])
         batch_for_shader(sh, 'LINE_STRIP', {"pos": coords}).draw(sh)
 
-    def image(self, tex, x, y, w, h):
+    def image(self, tex, x, y, w, h, col=None):
         x, y = x + self.ox, y + self.oy
         gpu.state.blend_set('ALPHA')
         sh = gpu.shader.from_builtin('IMAGE_COLOR')
         sh.bind()
         sh.uniform_sampler("image", tex)
-        sh.uniform_float("color", (1.0, 1.0, 1.0, self.alpha))
+        sh.uniform_float("color", self._faded(col) if col is not None else (1.0, 1.0, 1.0, self.alpha))
         batch_for_shader(sh, 'TRI_FAN', {"pos": ((x, y), (x + w, y), (x + w, y + h), (x, y + h)),
                                          "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))}).draw(sh)
 
@@ -1113,17 +1120,64 @@ class Painter:
         self.text(round(tx), round(ty), text, s, col)
 
 
+_ICONS = {}   # (strokes, pixels wide, high, line width) -> a white texture of the icon, its edges smoothed
+
+
+def _raster(strokes, w, h, k, width):
+    """The icon as coverage: each pixel is how far inside the strokes it is, from its distance to the nearest stroke,
+    so lines have round ends and joins and soft edges at any size, like a vector icon."""
+    import numpy as np
+    segs = []
+    for st in strokes:
+        if st and st[0] == "circle":
+            _, cx, cy, rr = st
+            pts = [(cx + rr * math.cos(a * math.pi / 48), cy + rr * math.sin(a * math.pi / 48)) for a in range(97)]
+        else:
+            pts = st
+        segs += [(a, b) for a, b in zip(pts, pts[1:])]
+    if not segs:
+        return None
+    s = np.array(segs, dtype=np.float32) * k   # n x 2 x 2, pixels, y down
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float32) + 0.5
+    px, py = xs.reshape(-1, 1), ys.reshape(-1, 1)
+    ax, ay, bx, by = s[:, 0, 0], s[:, 0, 1], s[:, 1, 0], s[:, 1, 1]
+    dx, dy = bx - ax, by - ay
+    ll = np.maximum(dx * dx + dy * dy, 1e-9)
+    u = np.clip(((px - ax) * dx + (py - ay) * dy) / ll, 0.0, 1.0)
+    d = np.sqrt((px - ax - u * dx) ** 2 + (py - ay - u * dy) ** 2).min(axis=1)
+    cover = np.clip(width * 0.5 - d + 0.5, 0.0, 1.0).reshape(h, w)[::-1]   # rows from the bottom, as Blender has them
+    rgba = np.ones((h, w, 4), dtype=np.float32)
+    rgba[..., 3] = cover
+    return gpu.types.GPUTexture((w, h), format='RGBA16F', data=gpu.types.Buffer('FLOAT', w * h * 4, rgba.ravel()))
+
+
 def _icon(P, x, y, size, strokes, col, width, box=(24.0, 24.0)):
     """Strokes in a box (y down) drawn size wide, with (x, y) the bottom-left corner."""
     k = size / box[0]
-    top = y + box[1] * k
-    for st in strokes:
-        if st and st[0] == "circle":
-            _, cx, cy, r = st
-            P.poly([(x + (cx + r * math.cos(a * math.pi / 8)) * k, top - (cy + r * math.sin(a * math.pi / 8)) * k)
-                    for a in range(17)], col, width)
-        else:
-            P.poly([(x + px * k, top - py * k) for px, py in st], col, width)
+    w, h = int(math.ceil(box[0] * k)) + 2, int(math.ceil(box[1] * k)) + 2
+    key = (id(strokes), w, h, round(width, 2), round(k, 3))
+    tex = _ICONS.get(key, False)
+    if tex is False:
+        try:
+            tex = _raster(strokes, w, h, k, width)
+        except Exception:
+            traceback.print_exc()
+            tex = None
+        if len(_ICONS) > 600:
+            _ICONS.clear()
+        _ICONS[key] = tex
+    if tex is None:   # drawn as lines, as before
+        top = y + box[1] * k
+        for st in strokes:
+            if st and st[0] == "circle":
+                _, cx, cy, rr = st
+                P.poly([(x + (cx + rr * math.cos(a * math.pi / 24)) * k, top - (cy + rr * math.sin(a * math.pi / 24)) * k)
+                        for a in range(49)], col, width)
+            else:
+                P.poly([(x + px * k, top - py * k) for px, py in st], col, width)
+        return
+    # on whole pixels, so the edges stay crisp; the picture has a pixel of room round it
+    P.image(tex, round(x) - 1.0, round(y + box[1] * k) - h + 1.0, w, h, col)
 
 
 def _state(it, hot, down):
@@ -1174,6 +1228,14 @@ def _d_split(P, L, it, hot, down):
 
 def _d_tab(P, L, it, hot, down):
     k, st, turn = it.d["k"], _state(it, hot, down), it.d.get("turn")   # its icon stays upright while the dock turns
+    left = 1.0 - _eased(_ANIM["start"], ANIM_TIME)
+    if not it.d["on"] and left > 0.0 and it.key == _ANIM.get("was"):   # the tool just closed: its tile settles back
+        P.shift(L.way, -left * RISE * k)
+        a = P.alpha
+        P.alpha = a * left
+        P.box(it.x, it.y, it.w, it.h, 10.0 * k, C["accent"], turn=turn)
+        P.alpha = a
+        P.shift(L.way, -left * RISE * k)
     if it.d["on"]:
         P.shift(L.way, -(1.0 - _anim()) * RISE * k)
         P.box(it.x, it.y, it.w, it.h, 10.0 * k, C["accent_hot"] if st != "idle" else C["accent"], turn=turn)
@@ -1183,25 +1245,12 @@ def _d_tab(P, L, it, hot, down):
             P.shift(L.way, 3.0 * k)
             P.box(it.x, it.y, it.w, it.h, 10.0 * k, _fill(st), turn=turn)
         size, col, width = 24.0 * k, C["text"] if st != "idle" else C["soft"], 1.7 * k
-    _icon(P, it.x + (it.w - size) * 0.5, it.y + (it.h - size) * 0.5, size, it.d["icon"], col, width)
+    _icon(P, it.x + (it.w - size) * 0.5, it.y + (it.h - size) * 0.5 + 7.0 * k, size, it.d["icon"], col, width)
+    fs = 10.5 * k   # its name, under the icon
+    name = fit(it.d["text"], fs, it.w - 4.0 * k)
+    P.text(round(it.x + (it.w - text_w(name, fs)) * 0.5), round(it.y + 8.0 * k), name, fs,
+           C["on"] if it.d["on"] else col)
     P.shift()
-
-
-def _tip(P, L, it):
-    """The hovered tool's name, beside the dock."""
-    s, k = L.s, it.d["k"]
-    fs = FS * s
-    w, h = text_w(it.d["text"], fs) + 20.0 * s, 27.0 * s
-    if L.way[0]:
-        x = it.x + it.w + 14.0 * k if L.way[0] > 0 else it.x - 14.0 * k - w
-        y = it.y + (it.h - h) * 0.5
-    else:
-        x, y = it.x + (it.w - w) * 0.5, it.y + it.h + 14.0 * k
-        if L.down or y + h > L.vh - 4.0:
-            y = it.y - 14.0 * k - h
-    x = max(4.0, min(x, L.vw - w - 4.0))
-    P.box(x, y, w, h, 5.0 * s, C["well"], C["line"], 1.0)
-    P.text(round(x + 10.0 * s), round(y + (h - cap_h(fs)) * 0.5), it.d["text"], fs, C["text"])
 
 
 def _d_title(P, L, it, hot, down):
@@ -1407,8 +1456,20 @@ _DRAW = {"frame": _d_frame, "grip": _d_grip, "dock": _d_dock, "split": _d_split,
          "seg": _d_seg, "stepper": _d_stepper, "step": _d_step}   # the notch is drawn by its frame; move_head only clicks
 
 
-def draw_layout(L, hot=None, down=None):
+def draw_layout(L, hot=None, down=None, gone=None):
+    """gone: the layout of a card that is going back into its tool."""
     P = Painter()
+    if gone is not None and gone.card < len(gone.items):
+        c = max(0.0, min(1.0, (time.perf_counter() - _ANIM["close"]) / CLOSE_TIME))
+        k = c * c * (3.0 - 2.0 * c)   # starts and ends softly
+        for it in gone.items[gone.card:]:
+            fn = _DRAW.get(it.kind)
+            if fn is not None:
+                P.shift(gone.way, -k * 8.0 * gone.s)
+                P.alpha = 1.0 - k
+                fn(P, gone, it, None, None)
+        P.shift()
+        P.alpha = 1.0
     come = _anim("card")
     slide = -(1.0 - come) * 10.0 * L.s
     for i, it in enumerate(L.items):
@@ -1418,10 +1479,7 @@ def draw_layout(L, hot=None, down=None):
             P.alpha = come if i >= L.card else 1.0
             fn(P, L, it, hot, down)
     P.shift()
-    P.alpha = 1.0
-    tab = L.item(hot) if hot and hot.startswith("tab:") else None
-    if tab is not None and not tab.d["on"]:
-        _tip(P, L, tab)
+    P.alpha = 1.0   # no tip by the tool: its name is on its tile
     gpu.state.blend_set('NONE')
 
 
@@ -1664,6 +1722,7 @@ class Interaction:
 
                 _swing(context, back)
             _clamp_position(context)
+            _keep_card_w(context)
             _DRAGGED["region"] = 0   # the other views catch up
         elif not cancel and over and key not in (None, "bg", "move"):
             action = build_layout(context).actions.get(key)
@@ -1704,10 +1763,13 @@ def _store_position(context, dock, s):
 
 
 def _keep_card_w(context):
-    """The card's width is kept in the preferences, so it is the same next time."""
-    pr, w = prefs(), context.window_manager.rigkit_card_w
-    if pr is not None and abs(pr.hud_card_w - w) > 0.5:
-        pr.hud_card_w = w
+    """The card's width and the dock's place are kept in the preferences, so they are the same next time."""
+    pr, wm = prefs(), context.window_manager
+    if pr is None:
+        return
+    now = (wm.rigkit_card_w, wm.rigkit_hud_x, wm.rigkit_hud_y, wm.rigkit_hud_side)
+    if any(abs(a - b) > 0.5 for a, b in zip(now[:3], (pr.hud_card_w, pr.hud_x, pr.hud_y))) or now[3] != pr.hud_side:
+        pr.hud_card_w, pr.hud_x, pr.hud_y, pr.hud_side = now
         context.preferences.is_dirty = True
 
 
@@ -1728,8 +1790,14 @@ def _draw_hud():
     try:
         if not hud_visible(context):
             return
-        hot, down = _HOVER.get(context.region.as_pointer(), (None, None))
-        draw_layout(build_layout(context), hot, down)
+        key = context.region.as_pointer()
+        hot, down = _HOVER.get(key, (None, None))
+        L, gone = build_layout(context), None
+        if L.card < len(L.items):
+            _LAST[key] = L
+        elif time.perf_counter() - _ANIM["close"] < CLOSE_TIME:
+            gone = _LAST.get(key)
+        draw_layout(L, hot, down, gone)
     except Exception as e:
         print("Mastery HUD: drawing error:", e)
 
@@ -1904,8 +1972,17 @@ def register():
         bpy.utils.register_class(c)
     pr = prefs()
     apply_theme(pr.hud_theme if pr is not None else 'GRAY')
+    _kept()
+
+
+def _kept():
+    """The card width and the dock's place from last time."""
+    pr = prefs()
     if pr is not None:
-        bpy.context.window_manager.rigkit_card_w = pr.hud_card_w
+        wm = bpy.context.window_manager
+        wm.rigkit_card_w = pr.hud_card_w
+        wm.rigkit_hud_x, wm.rigkit_hud_y = pr.hud_x, pr.hud_y
+        wm.rigkit_hud_side = pr.hud_side if pr.hud_side in ("", "L", "R") else ""
 
 
 def unregister():
@@ -1921,6 +1998,8 @@ def unregister():
         bpy.app.timers.unregister(_anim_tick)
     _LEAN.clear()
     _GLIDE.clear()
+    _LAST.clear()
+    _ICONS.clear()
     _DRAGGED["region"] = _SIZING["region"] = 0
     _GPU.shader = _GPU.batch = None
     _GPU.failed = False

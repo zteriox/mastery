@@ -79,7 +79,22 @@ local function freeName(parent: Instance, base: string): string
 	return name
 end
 
--- Put a copy on the ground in front of the camera, facing it, beside any rig that already stands there.
+-- Which way a spawned rig looks: the side of the ground's grid that is nearest to the camera, never at a slant.
+-- grid: the ground part's turn (the Baseplate's lines), or the world's.
+function Avatar.facing(toward: Vector3, grid: CFrame?): Vector3
+	local r = (grid or CFrame.identity).Rotation
+	local best, dot = Vector3.zAxis, -math.huge
+	for _, axis in ipairs({ r.LookVector, -r.LookVector, r.RightVector, -r.RightVector }) do
+		local flat = Vector3.new(axis.X, 0, axis.Z)
+		if flat.Magnitude > 0.5 and flat.Unit:Dot(toward) > dot then
+			best, dot = flat.Unit, flat.Unit:Dot(toward)
+		end
+	end
+	return best
+end
+
+-- Put a copy on the ground in front of the camera, facing the camera along the ground's grid, beside any rig that
+-- already stands there.
 function Avatar.spawn(template: Model): Model
 	local m = template:Clone()
 	m.Name = freeName(workspace, m.Name)
@@ -102,7 +117,8 @@ function Avatar.spawn(template: Model): Model
 	local at = cam.CFrame.Position + look * 12
 	for _ = 1, 12 do
 		local hit = workspace:Raycast(Vector3.new(at.X, cam.CFrame.Y + 50, at.Z), Vector3.new(0, -1000, 0), ground)
-		m:PivotTo(CFrame.lookAt(Vector3.zero, back) + at)
+		local floor = hit and hit.Instance:IsA("BasePart") and not hit.Instance:IsA("Terrain") and (hit.Instance :: BasePart).CFrame
+		m:PivotTo(CFrame.lookAt(Vector3.zero, Avatar.facing(back, floor or nil)) + at)
 		local box, size = m:GetBoundingBox()
 		m:PivotTo(m:GetPivot() + Vector3.new(0, (if hit then hit.Position.Y else 0) + size.Y / 2 - box.Y, 0))
 		if #rigs == 0 or #workspace:GetPartBoundsInBox(m:GetBoundingBox(), size, others) == 0 then

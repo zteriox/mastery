@@ -6,7 +6,7 @@ from math import cos, hypot, radians, sin
 
 
 def arc(cx, cy, r, a0, a1):
-    n = max(3, int(abs(a1 - a0) / 15))
+    n = max(6, int(abs(a1 - a0) / 5))
     return [(cx + r * cos(radians(a0 + (a1 - a0) * i / n)), cy + r * sin(radians(a0 + (a1 - a0) * i / n)))
             for i in range(n + 1)]
 
@@ -22,7 +22,7 @@ def rounded(pts, r, closed=False):
         la, lb = hypot(ax - x, ay - y), hypot(bx - x, by - y)
         d = min(r, la / 2, lb / 2)
         sx, sy, ex, ey = x + (ax - x) * d / la, y + (ay - y) * d / la, x + (bx - x) * d / lb, y + (by - y) * d / lb
-        for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+        for t in (i / 8 for i in range(9)):
             a, b, c = (1 - t) ** 2, 2 * t * (1 - t), t * t
             out.append((a * sx + b * x + c * ex, a * sy + b * y + c * ey))
     return out + out[:2] if closed else out   # a little past the start, so the join closes

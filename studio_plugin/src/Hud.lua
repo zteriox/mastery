@@ -4,6 +4,9 @@
 -- by the mouse near an edge or by the dock itself being pushed against one. It then swings round as one piece about the
 -- spot that is held (_swing, _pose): a spring, so it starts and stops softly and can be turned back halfway.
 -- A card is blocks three rows high that sit side by side and go on the next line when the view is narrow.
+-- Any corner of a card resizes it (_size), as in Blender: narrower, its blocks go on more lines, down to one tall column
+-- whose blocks stretch to its width; they glide there. One width for every tool (CardW); pulled out all the way, the
+-- card finds its own width again.
 
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
@@ -15,8 +18,8 @@ local Hud = {}
 Hud.__index = Hud
 
 -- the sizes of rig_kit/hud.py
-local DOCK_H, SLOT, SLOT_H, SLOT_GAP, SPLIT = 62, 48, 46, 5, 18
-local OPEN_W, OPEN_H, RISE, CARD_GAP = 60, 54, 9, 18
+local DOCK_H, SLOT, SLOT_H, SLOT_GAP, SPLIT = 74, 48, 58, 5, 18 -- a tile: its icon over its name
+local OPEN_W, OPEN_H, RISE, CARD_GAP = 60, 66, 9, 18
 local PAD_X, PAD_T, PAD_B, TITLE_H, CARD_MIN = 20, 16, 20, 44, 520
 local LABEL_H, BLOCK_GAP, LINE_GAP = 26, 30, 14
 local REST = 18 -- the gap between the dock and the edge it belongs to
@@ -26,8 +29,10 @@ local REACH = 0.28 -- with the mouse no further from it than this part of the vi
 local CORNER = 60 -- in a corner, how much nearer one edge must be than the other to win
 local SPRING = 20 -- how quickly the dock swings (1 / s); no overshoot at any value
 local SWUNG, STILL = 5.4 / SPRING, 9 / SPRING -- as good as there (3% left: the card comes), and really there
-local CARD_TIME = 0.22
-local QUICK = TweenInfo.new(0.18, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out)
+local CARD_TIME, CLOSE_TIME = 0.28, 0.22 -- a card fades and slides in from its tool, and back to it when it closes
+local FADE_M = 16 -- room round the card in its fade, for its notch
+local GRIP, MIN_W = 18, 180 -- a card's corner that resizes it; the narrowest a card is asked to be
+local QUICK = TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out) -- tiles rise and settle softly
 
 type Box = { x: number, y: number, w: number, h: number }
 type Place = { box: Box, k: number, long: number, turn: number }
@@ -65,6 +70,9 @@ function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) ->
 	self.dragging = false
 	self.noteText, self.noteBad = "", false
 	self.onOpen = nil :: ((string) -> ())?
+	self.cardW = tonumber(setting("CardW", 0)) or 0 -- how wide a corner made the cards (inside); 0: their own width
+	self.sizing = nil :: any -- a corner being held
+	self.glide = false -- the next layout moves the blocks smoothly
 
 	local root = holder(gui, "Root")
 	root.Size = UDim2.fromScale(1, 1)
@@ -87,9 +95,19 @@ function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) ->
 	self.dockScale = Instance.new("UIScale") -- narrow views get a smaller dock
 	self.dockScale.Parent = dock
 
-	local card = holder(root, "Card")
+	local fade = Instance.new("CanvasGroup") -- the card fades in and out as one
+	fade.Name = "Fade"
+	fade.BackgroundTransparency = 1
+	fade.BorderSizePixel = 0
+	fade.Visible = false
+	fade.Parent = root
+	self.fade = fade
+	local card = holder(fade, "Card")
+	card.Position = UDim2.fromOffset(FADE_M, FADE_M)
 	card.Visible = false
 	self.card = card
+	self.closingAt = nil :: number? -- when the open card began to go
+	self.shownId = "" -- the tool whose card shows, also while it goes
 	local notch = Instance.new("Frame")
 	notch.BackgroundColor3 = C.bg
 	notch.BorderSizePixel = 0
@@ -111,6 +129,12 @@ function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) ->
 	UI.stroke(face, C.line)
 	face.Parent = card
 	self.face = face
+	self.grips = {}
+	for _, right in ipairs({ false, true }) do
+		for _, top in ipairs({ false, true }) do
+			self:_grip(right, top)
+		end
+	end
 	local patch = Instance.new("Frame") -- opens the card's edge where the notch joins it
 	patch.BackgroundColor3 = C.bg
 	patch.BorderSizePixel = 0
@@ -209,6 +233,107 @@ function Hud:_plate(parent: GuiObject, corner: number, color: Color3): Frame
 	UI.corner(f, corner)
 	f.Parent = parent
 	return f
+end
+
+-- A corner of the card: a small bow along it, seen when the mouse is there; the two right ones are always there, faintly.
+function Hud:_grip(right: boolean, top: boolean)
+	local g = Instance.new("TextButton")
+	g.Name = "Grip"
+	g.Text = ""
+	g.AutoButtonColor = false
+	g.BackgroundTransparency = 1
+	g.Size = UDim2.fromOffset(GRIP, GRIP)
+	g.AnchorPoint = Vector2.new(if right then 1 else 0, if top then 0 else 1)
+	g.ZIndex = 6
+	g.Parent = self.card
+	local pic = holder(g, "Bow")
+	pic.Size = UDim2.fromScale(1, 1)
+	local sx, sy, r = if right then 1 else -1, if top then -1 else 1, 7
+	local cx, cy = if right then GRIP - 5 - r else 5 + r, if top then 5 + r else GRIP - 5 - r
+	local pts = {}
+	for i = 0, 6 do
+		local a = i / 12 * math.pi
+		table.insert(pts, { cx + sx * r * math.cos(a), cy + sy * r * math.sin(a) })
+	end
+	local paint = UI.icon(pic, { pts }, C.dim, 1.5, GRIP)
+	local item = { button = g, right = right, top = top, paint = paint, pic = pic, hot = false }
+	local function show()
+		local held = self.sizing and self.sizing.grip == item
+		pic.Visible = right or item.hot or held
+		paint(if item.hot or held then C.accent else C.line)
+		for _, p in ipairs(pic:GetChildren()) do
+			if p:IsA("Path2D") then
+				p.Thickness = if item.hot or held then 2.5 else 1.5
+			end
+		end
+	end
+	item.show = show
+	show()
+	g.MouseEnter:Connect(function()
+		item.hot = true
+		show()
+	end)
+	g.MouseLeave:Connect(function()
+		item.hot = false
+		show()
+	end)
+	g.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			self:_size(item, input)
+		end
+	end)
+	table.insert(self.grips, item)
+end
+
+-- Hold a corner: the card's width keeps to the mouse. A card in the middle over its dock grows on both sides, so its
+-- corner goes half as far as its width.
+function Hud:_size(grip: any, input: InputObject)
+	local mx = self:_mouse(input.Position)
+	local cw = self.card.Size.X.Offset
+	local middle = self.side == "" and math.abs(self.fade.Position.X.Offset + FADE_M + cw / 2 - (self.dockAt.x + self.dockAt.w / 2)) < 2
+	local d = { grip = grip, was = self.cardW, w = cw - 2 * PAD_X, mx = mx, most = self.cardMost or CARD_MIN,
+		way = (if grip.right then 1 else -1) * (if middle then 2 else 1) }
+	self.sizing = d
+	for _, g in ipairs(self.grips) do
+		g.show()
+	end
+	local sheet = Instance.new("TextButton")
+	sheet.Text = ""
+	sheet.AutoButtonColor = false
+	sheet.BackgroundTransparency = 1
+	sheet.Size = UDim2.fromScale(1, 1)
+	sheet.ZIndex = 20
+	sheet.Parent = self.root
+	sheet.InputChanged:Connect(function(moved)
+		if moved.UserInputType == Enum.UserInputType.MouseMovement then
+			local w = d.w + (self:_mouse(moved.Position) - d.mx) * d.way
+			self.cardW = if w >= d.most then 0 else math.max(MIN_W, w) -- out all the way: its own width, for every tool
+			self.glide = true
+			self:layout()
+		end
+	end)
+	local function stop()
+		if sheet.Parent then
+			sheet:Destroy()
+			self.sizing = nil
+			for _, g in ipairs(self.grips) do
+				g.show()
+			end
+			self.save("CardW", self.cardW)
+			self.glide = true
+			self:layout()
+		end
+	end
+	sheet.InputEnded:Connect(function(up)
+		if up.UserInputType == Enum.UserInputType.MouseButton1 then
+			stop()
+		end
+	end)
+	input.Changed:Connect(function()
+		if input.UserInputState == Enum.UserInputState.End then
+			stop()
+		end
+	end)
 end
 
 -- Drag the HUD by the dock or the top of the card. A sheet over the whole view follows the mouse meanwhile.
@@ -482,7 +607,7 @@ function Hud:_run(seconds: number)
 		return
 	end
 	self.running = true
-	task.spawn(function()
+	task.defer(function() -- after the caller has started its glides, or this frame would put them there at once
 		while self.gui.Parent do
 			local sw = self.swing
 			if sw and not sw.card and os.clock() - sw.start >= SWUNG then
@@ -523,6 +648,8 @@ end
 
 function Hud:reset()
 	self.x, self.y, self.side = 0, 0, ""
+	self.cardW = 0
+	self.save("CardW", 0)
 	self:setSize(1)
 	self:layout()
 	self:_settle()
@@ -548,17 +675,29 @@ function Hud:tool(id: string, name: string, icon: any, group: number)
 	plate.BackgroundTransparency = 1
 	local pic = holder(b, "Icon")
 	pic.AnchorPoint = Vector2.new(0.5, 0.5)
-	pic.Position = UDim2.fromScale(0.5, 0.5)
+	pic.Position = UDim2.new(0.5, 0, 0.5, -7)
 	pic.Size = UDim2.fromOffset(24, 24)
 	pic.ZIndex = 2
 	local paint = UI.icon(pic, icon, C.btnText, 1.7)
 	local big = holder(b, "BigIcon")
 	big.AnchorPoint = Vector2.new(0.5, 0.5)
-	big.Position = UDim2.fromScale(0.5, 0.5)
+	big.Position = UDim2.new(0.5, 0, 0.5, -7)
 	big.Size = UDim2.fromOffset(27, 27)
 	big.ZIndex = 2
 	big.Visible = false
 	UI.icon(big, icon, C.mainText, 2)
+	local label = Instance.new("TextLabel") -- its name, always there
+	label.Name = "Label"
+	label.BackgroundTransparency = 1
+	label.FontFace = UI.FONT
+	label.TextSize = 11
+	label.Text = name
+	label.TextColor3 = C.btnText
+	label.AnchorPoint = Vector2.new(0.5, 1)
+	label.Position = UDim2.new(0.5, 0, 1, -7)
+	label.Size = UDim2.new(1, 0, 0, 12)
+	label.ZIndex = 2
+	label.Parent = b
 	local content = holder(self.face, id)
 	content.Size = UDim2.fromScale(1, 1)
 	content.Visible = false
@@ -568,7 +707,7 @@ function Hud:tool(id: string, name: string, icon: any, group: number)
 		self:queue() -- hidden text measures nothing, so a card is laid out again once it shows
 	end)
 	local t: any = tool
-	t.button, t.plate, t.pic, t.big, t.paint, t.content, t.hot = b, plate, pic, big, paint, content, false
+	t.button, t.plate, t.pic, t.big, t.paint, t.content, t.hot, t.label = b, plate, pic, big, paint, content, false, label
 	table.insert(self.tools, t)
 	b.MouseEnter:Connect(function()
 		t.hot = true
@@ -690,17 +829,35 @@ function Hud:queue()
 	end
 end
 
-local moving = setmetatable({}, { __mode = "k" }) :: { [GuiObject]: Tween }
+local moving = setmetatable({}, { __mode = "k" }) :: { [GuiObject]: { tween: Tween, goal: { [string]: any } } }
+
+local function same(a: { [string]: any }, b: { [string]: any }): boolean
+	for k, v in pairs(a) do
+		if b[k] ~= v then
+			return false
+		end
+	end
+	for k in pairs(b) do
+		if a[k] == nil then
+			return false
+		end
+	end
+	return true
+end
 
 local function go(inst: GuiObject, quick: boolean, goal: { [string]: any })
 	local old = moving[inst]
 	if old then
-		old:Cancel() -- or it would go on pulling to where this was meant to be before
+		local state = old.tween.PlaybackState
+		if (state == Enum.PlaybackState.Playing or state == Enum.PlaybackState.Begin) and same(old.goal, goal) then
+			return -- already on its way there: a redraw in the meantime leaves it gliding
+		end
+		old.tween:Cancel() -- or it would go on pulling to where this was meant to be before
 		moving[inst] = nil
 	end
 	if quick then
 		local tween = TweenService:Create(inst, QUICK, goal)
-		moving[inst] = tween
+		moving[inst] = { tween = tween, goal = goal }
 		tween:Play()
 	else
 		for k, v in pairs(goal) do
@@ -715,7 +872,6 @@ end
 function Hud:_tiles(quick: boolean, turn: number?, lean: number?)
 	local at, group = 10, nil
 	local tipped = false
-	local k = self.dockScale.Scale
 	for i, t in ipairs(self.tools) do
 		if group and t.group ~= group then
 			at += SPLIT
@@ -736,21 +892,18 @@ function Hud:_tiles(quick: boolean, turn: number?, lean: number?)
 			box = { x = along, y = if self.down then out else far, w = size, h = deep }
 		end
 		t.plate.Rotation = (turn or 0) * 90
-		t.plate.BackgroundColor3 = if on then C.main else C.btn
-		t.plate.BackgroundTransparency = if on or (t.hot and not self.dragging) then 0 else 1
+		-- its face fades from one look to the next, so a tool that closes settles back softly
+		go(t.plate, quick and not turn, { BackgroundColor3 = if on then C.main else C.btn,
+			BackgroundTransparency = if on or (t.hot and not self.dragging) then 0 else 1 })
 		t.button.ZIndex = if on then 3 else 2
 		t.pic.Visible, t.big.Visible = not on, on
 		t.paint(if t.hot and not self.dragging then C.text else C.btnText)
+		go(t.label, quick and not turn, { TextColor3 = if on then C.mainText elseif t.hot and not self.dragging then C.text else C.btnText })
 		go(t.button, quick and not turn, { Position = UDim2.fromOffset(box.x, box.y), Size = UDim2.fromOffset(box.w, box.h) })
 		t.centre = at + SLOT / 2
-		if t.hot and not on and not self.dragging then
-			tipped = true
-			self.tip.Text = t.name
-			self:_beside(self.tip, t.centre * k, 6 * k)
-		end
 		at += SLOT + (if i < #self.tools then SLOT_GAP else 0)
 	end
-	self.tip.Visible = tipped
+	self.tip.Visible = tipped -- the names are on the tiles now
 end
 
 -- Put the dock, its tiles and its card where they are right now. quick: the open tool or the hovered one just changed.
@@ -793,9 +946,31 @@ function Hud:_draw(quick: boolean)
 	end
 	local card = self.cardAt
 	if card then
-		local left = 10 * (1 - math.clamp((now - self.cardStart) / CARD_TIME, 0, 1)) ^ 3
-		self.card.Position = UDim2.fromOffset(card.x - card.away.X * left + pose.x - b.x - b.w / 2,
-			card.y - card.away.Y * left + pose.y - b.y - b.h / 2)
+		local left, gone
+		if self.closingAt then -- going back into its tool, faster as it goes
+			local c = math.clamp((now - self.closingAt) / CLOSE_TIME, 0, 1)
+			local e = c * c * (3 - 2 * c) -- starts and ends softly
+			left, gone = 8 * e, e
+			if c >= 1 then
+				self:_hideCard()
+				return
+			end
+		else -- coming out of it, slowing softly to a stop
+			local e = 1 - (1 - math.clamp((now - self.cardStart) / CARD_TIME, 0, 1)) ^ 4
+			left, gone = 14 * (1 - e), 1 - e
+		end
+		self.fade.GroupTransparency = gone
+		self.fade.Position = UDim2.fromOffset(card.x - card.away.X * left + pose.x - b.x - b.w / 2 - FADE_M,
+			card.y - card.away.Y * left + pose.y - b.y - b.h / 2 - FADE_M)
+	end
+end
+
+function Hud:_hideCard()
+	self.closingAt = nil
+	self.fade.Visible, self.card.Visible = false, false
+	self.cardAt = nil
+	for _, t in ipairs(self.tools) do
+		t.content.Visible = t.id == self.openId and self.openId ~= ""
 	end
 end
 
@@ -833,14 +1008,24 @@ function Hud:layout(quick: boolean?)
 
 	local open: any = nil
 	for _, t in ipairs(self.tools) do
-		t.content.Visible = t.id == self.openId
 		if t.id == self.openId then
 			open = t
 		end
 	end
-	if not open or (self.swing and not self.swing.card) then -- no card while the dock turns
-		self.card.Visible = false
-		self.cardAt = nil
+	-- a card closed by its tool goes back into it; while the dock turns there is none
+	local closing = not open and not self.swing and self.cardAt ~= nil and (self.closingAt ~= nil or (quick == true and self.card.Visible))
+	for _, t in ipairs(self.tools) do
+		t.content.Visible = if closing then t.id == self.shownId else t == open
+	end
+	if not open or (self.swing and not self.swing.card) then
+		if closing then
+			if not self.closingAt then
+				self.closingAt = os.clock()
+				self:_run(CLOSE_TIME + 0.05)
+			end
+		else
+			self:_hideCard()
+		end
 		self.down = dock.y < vh / 2
 		self:_draw(quick == true)
 		self:_beside(self.toast, (if standing then dock.h else dock.w) / 2, 14)
@@ -854,23 +1039,35 @@ function Hud:layout(quick: boolean?)
 		room = math.max(beside, math.min(room, 420))
 	end
 	local inner = room - 2 * PAD_X
-	local lines: { any } = { { blocks = {}, w = 0, h = 0 } }
+	local shown: { Block } = {}
 	for _, b in ipairs(open.blocks) do
 		local on = b.shown and (b.page == nil or b.page == open.page)
 		b.frame.Visible = on
 		if on then
+			table.insert(shown, b)
+		end
+	end
+	local function flow(limit: number): { any }
+		local out: { any } = { { blocks = {}, w = 0, h = 0 } }
+		for _, b in ipairs(shown) do
 			local w = math.min(b.width, inner)
-			local line = lines[#lines]
-			if #line.blocks > 0 and line.w + BLOCK_GAP + w > inner then
+			local line = out[#out]
+			if #line.blocks > 0 and line.w + BLOCK_GAP + w > limit + 0.5 then
 				line = { blocks = {}, w = 0, h = 0 }
-				table.insert(lines, line)
+				table.insert(out, line)
 			end
-			local h = LABEL_H + b.body.AbsoluteSize.Y / s
-			b.frame.Size = UDim2.fromOffset(w, h)
 			line.w += w + (if #line.blocks > 0 then BLOCK_GAP else 0)
-			line.h = math.max(line.h, h)
+			line.h = math.max(line.h, LABEL_H + b.body.AbsoluteSize.Y / s)
 			table.insert(line.blocks, b)
 		end
+		return out
+	end
+	local function high(ls: { any }): number
+		local h = 0
+		for i, line in ipairs(ls) do
+			h += line.h + (if i > 1 then LINE_GAP else 0)
+		end
+		return h
 	end
 
 	-- the title row
@@ -889,11 +1086,38 @@ function Hud:layout(quick: boolean?)
 	end
 	local linkW, whatW = self.link.TextBounds.X / s, math.min(self.what.TextBounds.X / s, 220)
 	local side = linkW + 16 + (if whatW > 0 then whatW + 18 else 0)
-	local w = math.max(CARD_MIN, head + 30 + side)
-	for _, line in ipairs(lines) do
-		w = math.max(w, line.w)
+	local narrow, oneLine = head, 0
+	for i, b in ipairs(shown) do
+		narrow = math.max(narrow, math.min(b.width, inner))
+		oneLine += math.min(b.width, inner) + (if i > 1 then BLOCK_GAP else 0)
 	end
-	w = math.min(w, inner)
+	self.cardMost = math.max(CARD_MIN, oneLine, head + 30 + side)
+	local lines: { any }
+	local w
+	if self.cardW > 0 then -- as narrow as a corner made it, but never narrower than its widest block, nor higher than the view
+		local fit = math.max(narrow, math.min(inner, self.cardW))
+		local tall = (if standing then vh else math.max(dock.y, vh - dock.y - dock.h) - CARD_GAP) - 2 * edge - PAD_T - TITLE_H - PAD_B
+		lines = flow(fit)
+		while fit < inner and high(lines) > tall do
+			fit = math.min(inner, fit + 10)
+			lines = flow(fit)
+		end
+		w = fit
+		if not self.sizing then
+			w = math.min(inner, math.max(narrow, math.min(fit, head + 30 + side)))
+			for _, line in ipairs(lines) do
+				w = math.max(w, line.w)
+			end
+		end
+	else
+		lines = flow(inner)
+		w = math.max(CARD_MIN, head + 30 + side)
+		for _, line in ipairs(lines) do
+			w = math.max(w, line.w)
+		end
+		w = math.min(w, inner)
+	end
+	local column = self.cardW > 0 and #lines == #shown and #shown > 1 -- one block a line: they reach across the card
 	local roomy = head + 30 + side <= w
 	self.what.TextTransparency = if roomy then 0 else 1
 	self.link.TextTransparency = if roomy then 0 else 1
@@ -904,6 +1128,8 @@ function Hud:layout(quick: boolean?)
 	self.what.Size = UDim2.fromOffset(220, UI.ROW)
 	self.what.Position = UDim2.fromOffset(PAD_X + w - linkW - 16 - 18 - 220, PAD_T)
 
+	local glide = self.glide and not quick
+	self.glide = false
 	local y = PAD_T + TITLE_H
 	for i, line in ipairs(lines) do
 		if i > 1 then
@@ -911,8 +1137,10 @@ function Hud:layout(quick: boolean?)
 		end
 		local x = PAD_X
 		for _, b in ipairs(line.blocks) do
-			b.frame.Position = UDim2.fromOffset(x, y)
-			x += b.frame.Size.X.Offset + BLOCK_GAP
+			local bw = if column then w else math.min(b.width, inner)
+			local h = LABEL_H + b.body.AbsoluteSize.Y / s
+			go(b.frame, glide, { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(bw, h) })
+			x += bw + BLOCK_GAP
 		end
 		y += line.h
 	end
@@ -949,12 +1177,20 @@ function Hud:layout(quick: boolean?)
 	end
 	x0, y0 = within(x0, cw, vw), within(y0, ch, vh)
 	self.card.Size = UDim2.fromOffset(cw, ch)
+	self.fade.Size = UDim2.fromOffset(cw + 2 * FADE_M, ch + 2 * FADE_M)
+	if self.closingAt or self.shownId ~= open.id then
+		quick = true -- comes in again
+	end
+	self.closingAt, self.shownId = nil, open.id
+	for _, g in ipairs(self.grips) do
+		g.button.Position = UDim2.fromOffset(if g.right then cw else 0, if g.top then 0 else ch)
+	end
 	self.cardAt = { x = x0, y = y0, away = away }
 	if quick then
 		self.cardStart = os.clock()
 		self:_run(CARD_TIME)
 	end
-	self.card.Visible = true
+	self.card.Visible, self.fade.Visible = true, true
 	self:_draw(quick == true)
 	if standing then
 		local nx, ny = if left then 0 else cw, math.clamp(dock.y + centre * k - y0, 24, ch - 24)

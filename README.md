@@ -63,7 +63,7 @@ No connection? **Copy to clipboard** and **Save .rbxanim** get the animation acr
 | **Bones** | Groups bones into collections you can show, hide and select. |
 | **Pivot** | Gives a bone extra points to turn around: heel, toe, sword tip, a corner. |
 | **Parent** | Changes what a bone or object follows partway through an animation, like a sword going from back to hand. |
-| **Pose** | Mirrors a pose or a whole animation, makes in-betweens, and slides arms out of the body. |
+| **Pose** | Resets a pose to rest (Alt+R and Alt+G in one), mirrors a pose or a whole animation, makes in-betweens, and slides arms out of the body. |
 | **Paths** | Draws the path a bone travels. Drag its keys and handles right in the view. |
 | **Onion** | Shows see-through ghosts of the poses around the current frame, and pins poses to compare. |
 | **Keys** | Smooths curves, splits keys, makes stepped animation, and changes the frame rate without changing the timing. Makes a section longer, shorter or backwards. |
@@ -71,19 +71,22 @@ No connection? **Copy to clipboard** and **Save .rbxanim** get the animation acr
 | **Check** | Plays an R6 animation and lists what looks off: arms in the body, sliding feet, jolts. Click one to go there. |
 | **Roblox** | Brings rigs in, sends animations out, and links to Studio. |
 
-Drag the dock by an empty edge to move it. It stands up when it's near the left or right side. Hold a corner of an open card to make it narrower: its parts stack up into one tall column. **Reset HUD** in the N sidebar puts everything back. The colour is in the **Mastery** tab of the N sidebar.
+Drag the dock by an empty edge to move it. It stands up when it's near the left or right side, and stays where you leave it, also after a restart. Hold a corner of an open card to make it narrower: its parts stack up into one tall column. **Reset HUD** in the N sidebar puts everything back. The colour is in the **Mastery** tab of the N sidebar.
 
 ### In Roblox Studio
 
 | Tool | What it does |
 |---|---|
 | **Sync** | Takes animations from Blender, once or live, and sends Studio animations back. |
-| **Play** | Plays an animation on the rig: scrub, reverse, loop, change the speed. |
+| **Play** | Plays an animation on the rig: scrub, reverse, loop, change the speed. Click the empty background to stop and put the rig back at rest. |
 | **Save** | Saves the animation on the rig, with only the bones you want. |
 | **Sword** | Puts a weapon in the hand with the right grip, or welds it to any part. |
 | **Rig** | Sends a rig to Blender, and welds a character made of loose pieces onto an R6 rig. |
+| **Joints** | Shows a rig's joints on the model. Move or turn them, on both sides at once, join parts, bend one to try it, and find what is wrong with a rig. |
 | **Avatar** | Loads a Roblox user's avatar, or a plain rig, to animate. |
 | **Setup** | Colour, size, port and credits. |
+
+Studio's dock works like Blender's: drag it anywhere, and hold a corner of an open card to resize it.
 
 ## How it works
 

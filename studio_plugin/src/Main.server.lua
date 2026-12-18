@@ -6,6 +6,7 @@
 --       publish it, open a .rbxanim or pasted text.
 -- Rig:  send the rig to Blender (or export it as .rbxm), add joints made in Blender, auto-weld a character, put a
 --       sword or prop in a hand.
+-- Joints: the rig's joints in the view: move, turn, mirror, join parts, what is wrong with it.
 -- Avatar: load a Roblox user's avatar or a plain rig, spawn it, put it in a ViewportFrame, send it to Blender.
 -- Speaks the same protocol as RBXMonkey's Blender add-on (Mastery's Roblox server is built on it).
 -- Everyone whose work this is built on: Credits.lua.
@@ -28,6 +29,7 @@ local WeldPopup = require(script.WeldPopup)
 local Dress = require(script.Dress)
 local Sword = require(script.Sword)
 local AvatarTab = require(script.AvatarTab)
+local JointsTool = require(script.JointsTool)
 local Credits = require(script.Credits)
 
 UI.setTheme(tostring(plugin:GetSetting("RigKit_Theme") or "Gray"))
@@ -111,6 +113,7 @@ local playTool = hud:tool("play", "Play", Icons.play, 1)
 local saveTool = hud:tool("save", "Save", Icons.save, 1)
 local swordTool = hud:tool("sword", "Sword", Icons.sword, 2)
 local rigTool = hud:tool("rig", "Rig", Icons.rig, 2)
+local jointsAt = #hud.tools + 1 -- the Joints tool goes here, once what it needs is there
 local avatarTool = hud:tool("avatar", "Avatar", Icons.avatar, 2)
 local setupTool = hud:tool("setup", "Setup", Icons.setup, 3)
 
@@ -235,6 +238,19 @@ Selection.SelectionChanged:Connect(function()
 		end
 	end
 end)
+
+-- The Joints tool sits beside Rig on the dock; it is made here because it needs the rig functions above.
+local joints = JointsTool.new(hud, {
+	plugin = plugin, gui = gui, say = say, record = record, setting = setting, save = save,
+	model = function()
+		return state.model
+	end,
+	still = function()
+		preview:stop()
+	end,
+	changed = reloadRig,
+})
+table.insert(hud.tools, jointsAt, table.remove(hud.tools) :: any)
 
 local function needRig(): boolean
 	if not state.rig then
@@ -1609,6 +1625,7 @@ end
 
 local function shown()
 	toggle:SetActive(gui.Enabled)
+	joints.open(gui.Enabled and hud.openId == "joints")
 	if gui.Enabled then
 		if conn.connected then
 			pollBlender()
@@ -1631,6 +1648,7 @@ toggle.Click:Connect(function()
 	shown()
 end)
 hud.onOpen = function(id)
+	joints.open(id == "joints" and gui.Enabled)
 	if id == "avatar" and libraryShown then
 		libraryShown()
 	end
@@ -1642,6 +1660,7 @@ end
 plugin.Unloading:Connect(function()
 	conn:stopLive()
 	preview:stop()
+	joints.close()
 	gui:Destroy()
 end)
 

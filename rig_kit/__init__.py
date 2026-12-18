@@ -13,7 +13,7 @@ Everyone whose work is in here, and where: credits.py.
 bl_info = {
     "name": "Mastery",
     "author": "zter",
-    "version": (0, 15, 0),
+    "version": (0, 16, 0),
     "blender": (5, 0, 0),
     "location": "3D Viewport > HUD (bottom), Sidebar > Mastery",
     "description": "Animation tools for Roblox rigs in one HUD: FK / IK controls, bone collections, pivots, dynamic parents, pose tools, motion paths, onion skin, key tools, animation checks, a clip library, rig presets, reference video, Roblox import / export and Studio sync",
@@ -69,6 +69,9 @@ class RigKitPreferences(bpy.types.AddonPreferences):
     hud_theme: bpy.props.EnumProperty(name="HUD Colour", items=hud.THEME_ITEMS, default='GRAY',
                                       update=lambda self, context: hud.apply_theme(self.hud_theme))
     hud_card_w: bpy.props.FloatProperty(default=0.0, min=0.0, options={'HIDDEN'})   # how wide a corner made the cards (hud.py)
+    hud_x: bpy.props.FloatProperty(default=0.0, options={'HIDDEN'})   # where the dock was left (hud.py), for next time
+    hud_y: bpy.props.FloatProperty(default=0.0, options={'HIDDEN'})
+    hud_side: bpy.props.StringProperty(default="", options={'HIDDEN'})
 
     clips_dir: bpy.props.StringProperty(name="Clips Folder", subtype='DIR_PATH', default="",
                                         description="Where the Library saves clips. Empty: Documents/Mastery/Clips")

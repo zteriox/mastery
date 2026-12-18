@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Pose: mirror a pose or a whole clip, an in-between of the keys around a frame, and arms that slide out of the body.
+"""Pose: back to the rest pose (Alt+R and Alt+G in one), mirror a pose or a whole clip, an in-between of the keys around a frame, and arms that slide out of the body.
 
 Which of these a Roblox animator misses comes from Josh's R6 animation editor; the code is new.
 A mirrored control gets its partner's motion, flipped over the middle of the rig and seen from the rig's master, so it
@@ -93,6 +93,18 @@ def _scope(obj, only_selected):
     if not out:
         raise RuntimeError("Select the controls first, or use the whole body")
     return out
+
+
+def reset_pose(obj, only_selected=False):
+    """Turns and moves back to rest, as Alt+R and Alt+G do: the whole body, or the selected controls."""
+    names = _scope(obj, only_selected)
+    for n in names:
+        pb = obj.pose.bones[n]
+        pb.location = (0.0, 0.0, 0.0)
+        pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+        pb.rotation_euler = (0.0, 0.0, 0.0)
+        pb.rotation_axis_angle = (0.0, 0.0, 1.0, 0.0)
+    return len(names)
 
 
 # ---------------------------------------------------------------- keys
@@ -339,6 +351,16 @@ class RIGKIT_OT_pose_mirror(_PoseOp, bpy.types.Operator):
         return "Mirrored %d controls" % mirror_pose(obj, context.window_manager.rigkit_pose_selected)
 
 
+class RIGKIT_OT_pose_reset(_PoseOp, bpy.types.Operator):
+    """Back to the rest pose: turns and moves cleared, as Alt+R and Alt+G do. Nothing is keyed"""
+    bl_idname = "rig_kit.pose_reset"
+    bl_label = "Reset Pose"
+
+    def go(self, context, obj):
+        n = reset_pose(obj, context.window_manager.rigkit_pose_selected)
+        return "Reset %d controls to the rest pose" % n
+
+
 class RIGKIT_OT_pose_between(_PoseOp, bpy.types.Operator):
     """A pose between the key before this frame and the one after"""
     bl_idname = "rig_kit.pose_between"
@@ -384,6 +406,9 @@ def build(B, context):
     B.block("Mirror", 190.0)
     B.buttons([("pose:mirror", "Mirror this pose", ("op", "rig_kit.pose_mirror", {}), {"style": "primary"}),
                ("pose:mirror_clip", "Mirror the animation", ("op", "rig_kit.pose_mirror", {"clip": True}), has)])
+    B.block("Reset", 160.0)
+    B.buttons([("pose:reset", "Reset pose", ("op", "rig_kit.pose_reset", {}), {"style": "primary"})])
+    B.text("Alt+R and Alt+G in one", color="dim")
     B.block("In-between", 220.0)
     B.buttons([("pose:mid:%d" % (a * 100), label, ("op", "rig_kit.pose_between", {"amount": a}), has) for a, label in AMOUNTS], cols=3)
     B.segmented("pose:scope", ((False, "Whole body"), (True, "Selected")), wm.rigkit_pose_selected,
@@ -401,7 +426,7 @@ def _deeper(d):
     hud.tag_redraw()
 
 
-CLASSES = (RIGKIT_OT_pose_mirror, RIGKIT_OT_pose_between, RIGKIT_OT_pose_clear_arms)
+CLASSES = (RIGKIT_OT_pose_mirror, RIGKIT_OT_pose_reset, RIGKIT_OT_pose_between, RIGKIT_OT_pose_clear_arms)
 _WM_PROPS = {"rigkit_pose_selected": lambda: bpy.props.BoolProperty(default=False),
              "rigkit_pose_deep": lambda: bpy.props.IntProperty(default=5, min=0, max=50)}
 
