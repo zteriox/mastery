@@ -552,6 +552,137 @@ def switch(obj, values, whole_clip, limit=LIMIT):
     return worst
 
 
+# ---------------------------------------------------------------- seams: a switch frame the limb jumps on
+
+# studs: a limb further than this from where the mode before would have put it jumps. Above what a switch may leave
+# (LIMIT; an R15 knee's solver leaves ~0.05), well under what shows (zter's cutscene: 0.21 after a torso turn).
+SEAM = 0.08
+
+
+def _changes(obj, prop):
+    """The frames a mode prop's keys change it on: [(frame, on from there)]."""
+    channelbag = curves.channelbag(obj)
+    fcurve = channelbag.fcurves.find(_path(prop)) if channelbag is not None else None
+    if fcurve is None:
+        return []
+    found, last = [], None
+    for frame, value in sorted((key.co.x, key.co.y > 0.5) for key in fcurve.keyframe_points):
+        if last is not None and value != last:
+            found.append((round(frame), value))
+        last = value
+    return found
+
+
+class _mode_held:
+    """A mode prop held at one value, whatever its keys say; its keys and value come back as they were."""
+    def __init__(self, obj, prop, value):
+        self.obj, self.prop, self.value = obj, prop, float(value)
+
+    def __enter__(self):
+        channelbag = curves.channelbag(self.obj)
+        self.fcurve = channelbag.fcurves.find(_path(self.prop)) if channelbag is not None else None
+        self.muted, self.was = self.fcurve is not None and self.fcurve.mute, self.obj[self.prop]
+        if self.fcurve is not None:
+            self.fcurve.mute = True
+        self.obj[self.prop] = self.value
+        self.obj.update_tag()
+
+    def __exit__(self, *_):
+        if self.fcurve is not None:
+            self.fcurve.mute = self.muted
+        self.obj[self.prop] = self.was
+        self.obj.update_tag()
+
+
+def unkeyed(obj):
+    """Whether a keyed channel of the rig is not what its keys say right now: a pose not keyed yet, which playing
+    another frame would throw away."""
+    frame = bpy.context.scene.frame_current
+    for fcurve in curves.fcurves(obj):
+        if fcurve.mute or not len(fcurve.keyframe_points):
+            continue
+        try:
+            value = obj.path_resolve(fcurve.data_path)
+        except ValueError:
+            continue
+        if hasattr(value, "__len__"):
+            if fcurve.array_index >= len(value):
+                continue
+            value = value[fcurve.array_index]
+        if isinstance(value, (int, float)) and abs(value - fcurve.evaluate(frame)) > 1e-4:
+            return True
+    return False
+
+
+def seams(obj):
+    """The switch frames a limb jumps on: its new mode there is not where the old one would have carried it, as when
+    the torso or a control was changed after the switch. Plays frames, so only call it with nothing unkeyed.
+    -> [(tag, frame, now IK, studs)]"""
+    scene, now, found = bpy.context.scene, bpy.context.scene.frame_current, []
+    if curves.channelbag(obj) is None:
+        return found
+    from .controls import stud
+    stud_size = stud(obj)
+    try:
+        for tag in limbs_of(obj):
+            prop = "rk_ik_" + tag
+            for frame, to_ik in _changes(obj, prop):
+                scene.frame_set(frame)
+                new = look(obj, [tag])[tag]
+                with _mode_held(obj, prop, not to_ik):
+                    scene.frame_set(frame)
+                    old = look(obj, [tag])[tag]
+                distance = off(obj, old, new, stud_size)
+                if distance > SEAM:
+                    found.append((tag, frame, to_ik, distance))
+    finally:
+        scene.frame_set(now)
+    return found
+
+
+def match(obj, tag, frame, limit=LIMIT):
+    """Make a limb carry on from the mode before a switch frame: the new mode's keys, from there to the next switch,
+    made again from the pose the old mode gives. -> how far the limb is from that pose afterwards, in studs.
+    Raises SwitchError, with everything as it was, if that is too far."""
+    from .controls import set_mode, stud
+    scene, now, prop = bpy.context.scene, bpy.context.scene.frame_current, "rk_ik_" + tag
+    set_mode(obj, 'POSE')
+    to_ik, stud_size = mode_at(obj, prop, frame), stud(obj)
+    later = [at for at, _ in _changes(obj, prop) if at > frame]
+    span = curves.key_range(curves.bone_fcurves(obj))
+    run = list(range(frame, later[0] if later else max(frame, math.ceil(span[1]) if span else frame) + 1))
+    was = {}
+    with _mode_held(obj, prop, not to_ik):
+        for at in run:
+            scene.frame_set(at)
+            was[at] = look(obj, [tag])
+    anim = obj.animation_data
+    action, slot = anim.action, anim.action_slot_handle
+    backup = action.copy()
+    try:
+        channelbag = curves.channelbag(obj)
+        hold = {at for at in _frames_of(channelbag, {name for mode_ik in (True, False) for name in controls_for(obj, tag, mode_ik) if "-Hip-" not in name}) if frame <= at <= run[-1]}
+        _fill(obj, channelbag, tag, to_ik, run, was, hold, stud_size)
+        worst = 0.0
+        for at in run:
+            scene.frame_set(at)
+            worst = max(worst, off(obj, was[at][tag], look(obj, [tag])[tag], stud_size))
+        if worst > limit:
+            raise SwitchError("Matching would leave the limb %.2f studs off, so nothing was changed" % worst)
+    except Exception:
+        name, fake = action.name, action.use_fake_user
+        action.user_remap(backup)
+        bpy.data.actions.remove(action)
+        backup.name, backup.use_fake_user = name, fake
+        anim.action = backup
+        anim.action_slot_handle = slot
+        scene.frame_set(now)
+        raise
+    bpy.data.actions.remove(backup)
+    scene.frame_set(now)
+    return worst
+
+
 class _other_action:
     """The rig on a copy of its action for a moment; the action and the modes come back as they were."""
     def __init__(self, obj):

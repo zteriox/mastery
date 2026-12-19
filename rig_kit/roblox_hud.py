@@ -162,6 +162,10 @@ def _build_anim(builder, context, disabled):
         ("rbx:copy", "Copy to clipboard", ("op", "object.rbxanims_bake", {}), {} if _can("object.rbxanims_bake") else disabled),
         ("rbx:file", "Save .rbxanim", ("op", "object.rbxanims_bake_file", {}), {} if _can("object.rbxanims_bake_file") else disabled),
     ])
+    from . import export_place
+    if export_place.master_of(armature) is not None if armature is not None else False:
+        builder.switch("rbx:in_place", "Export in place (master at 0,0,0)", export_place.is_on(armature),
+                       ("op", "rig_kit.export_in_place", {}))
     builder.block("FBX", 180.0)
     builder.buttons([
         ("rbx:fbx", "Export rig + animation", ("op", "rig_kit.fbx_export", {"animation": True}), {} if armature is not None else disabled),

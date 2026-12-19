@@ -18,6 +18,7 @@ armature object itself.
 import base64
 import json
 import math
+import contextlib
 import os
 
 import bpy
@@ -317,7 +318,9 @@ def export_fbx(context, armature, filepath, animation=True):
     if prev_mode != 'OBJECT':
         bpy.ops.object.mode_set(mode='OBJECT')
     try:
-        with ExportCopy(context, armature) as export_copy:
+        from .export_place import at_origin
+        with at_origin(armature, range(first_frame, last_frame + 1)) if animation else contextlib.nullcontext(), \
+                ExportCopy(context, armature) as export_copy:
             for obj in context.selected_objects:
                 obj.select_set(False)
             for obj in export_copy.objects:

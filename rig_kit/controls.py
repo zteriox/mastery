@@ -1590,6 +1590,130 @@ def _mode_tiles(builder, obj, title, on, mode=None):
     return has_ik
 
 
+# ---------------------------------------------------------------- jumps at a switch frame
+
+_jumps_found = {}   # rig name: (its keys when looked at, [(tag, frame, now IK, studs)])
+
+
+def _keys_now(obj):
+    """Something that changes whenever any key of the rig does."""
+    anim = obj.animation_data
+    if anim is None or anim.action is None:
+        return None
+    sums = [anim.action.name, anim.action_slot_handle]
+    for fcurve in curves.fcurves(obj):
+        points = fcurve.keyframe_points
+        values = [0.0] * (2 * len(points))
+        total = 0.0
+        for field in ("co", "handle_left", "handle_right"):
+            points.foreach_get(field, values)
+            total += sum(values)
+        sums.append((fcurve.data_path, fcurve.array_index, fcurve.mute, len(points), round(total, 5)))
+    return hash(tuple(sums))
+
+
+def _look_for_jumps():
+    """In a quiet moment after the keys or the frame change, with the Rig card open: playing other frames throws a
+    pose that isn't keyed away, so not while one is, and not while you drag or play."""
+    wm = bpy.context.window_manager
+    if getattr(wm, "rigkit_tab", "") != "rig":   # only the Rig card shows them: it looks again when it opens
+        _jumps_found.clear()
+        return None
+    if any(getattr(window, "modal_operators", ()) for window in wm.windows):
+        return 0.5
+    if any(window.screen is not None and window.screen.is_animation_playing for window in wm.windows):
+        return 1.0
+    obj = bpy.context.view_layer.objects.active if bpy.context.view_layer else None
+    if obj is None or obj.type != 'ARMATURE' or not has_controls(obj) or obj.mode == 'EDIT' or obj.library is not None:
+        return None
+    keys = _keys_now(obj)
+    if keys is None:
+        _jumps_found.pop(obj.name, None)
+        return None
+    if _jumps_found.get(obj.name, (None,))[0] == keys or switching.unkeyed(obj):
+        return None
+    try:
+        found = switching.seams(obj)
+    except Exception:   # never in the way of animating
+        import traceback
+        traceback.print_exc()
+        return None
+    _jumps_found[obj.name] = (keys, found)
+    hud.tag_redraw()
+    return None
+
+
+@persistent
+def _look_soon(*_args):
+    if not bpy.app.timers.is_registered(_look_for_jumps):
+        bpy.app.timers.register(_look_for_jumps, first_interval=0.3)
+
+
+@persistent
+def _on_load_jumps(*_args):
+    _jumps_found.clear()
+
+
+_WORDS = {"L_leg": "left leg", "R_leg": "right leg", "L_arm": "left arm", "R_arm": "right arm"}
+
+
+def _limbs_said(tags):
+    if set(tags) == {"L_leg", "R_leg"}:
+        return "The legs"
+    if set(tags) == {"L_arm", "R_arm"}:
+        return "The arms"
+    words = [_WORDS.get(tag, tag) for tag in tags]
+    return (", ".join(words[:-1]) + " and " + words[-1] if len(words) > 1 else words[0]).capitalize()
+
+
+def _jumps(builder, obj):
+    """A switch frame a limb jumps on, as after turning the torso in FK on it: what the mode before would have kept,
+    with a button that makes the new mode carry on from it."""
+    if obj.name not in _jumps_found:
+        _look_soon()
+    found = _jumps_found.get(obj.name, (None, []))[1]
+    if not found:
+        return
+    by_frame = {}
+    for tag, frame, to_ik, studs in found:
+        by_frame.setdefault((frame, to_ik), []).append((tag, studs))
+    builder.block("Jumps at a switch", 300.0)
+    for (frame, to_ik), limbs in sorted(by_frame.items())[:3]:
+        new, old = ("IK", "FK") if to_ik else ("FK", "IK")
+        tags = [tag for tag, _ in limbs]
+        builder.text("%s jump%s on %d (%.2f studs): %s there doesn't carry on from the %s before it." % (
+            _limbs_said(tags), "" if len(tags) > 1 else "s", frame, max(studs for _, studs in limbs), new, old), color="warn")
+        builder.buttons([("ctl:match:%d" % frame, "Match %s to the %s" % (new, old),
+                          ("op", "rig_kit.controls_match", {"limbs": ",".join(tags), "frame": frame}), {})])
+    if len(by_frame) > 3:
+        builder.text("And %d more switch frames." % (len(by_frame) - 3))
+
+
+class RIGKIT_OT_controls_match(_ControlsOp, bpy.types.Operator):
+    """Make these limbs carry on from the mode before this switch, so they don't jump: their keys from here to the
+    next switch are made again from where that mode would have kept them"""
+    bl_idname = "rig_kit.controls_match"
+    bl_label = "Match at Switch"
+
+    limbs: bpy.props.StringProperty()
+    frame: bpy.props.IntProperty()
+
+    def execute(self, context):
+        obj = rig_of(context)
+        tags = [tag for tag in self.limbs.split(",") if tag in switching.limbs_of(obj)]
+        try:
+            for tag in tags:
+                switching.match(obj, tag, self.frame)
+        except SwitchError as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
+        _jumps_found.pop(obj.name, None)
+        _look_soon()
+        self.report({'INFO'}, "%s carry on from frame %d now" % (_limbs_said(tags), self.frame) if len(tags) > 1 else
+                    "%s carries on from frame %d now" % (_limbs_said(tags), self.frame))
+        return {'FINISHED'}
+
+
 def _this_rig(builder, context, obj):
     """What goes for any rig: a bone for its weapon, and the way back."""
     from . import roblox_hud
@@ -1667,6 +1791,7 @@ def build_panel(builder, context):
             builder.block("IK per limb", 96.0)
             builder.figure({tag: ("ctl:" + tag, ("op", "rig_kit.controls_limb", {"limb": tag}),
                             obj.get("rk_ik_" + tag, 0.0) > 0.5) for tag in limbs})
+        _jumps(builder, obj)
         _options(builder, context, obj)
     elif own_controls(obj):
         _mode_tiles(builder, obj, "Animate the legs with", True)
@@ -1685,7 +1810,9 @@ def build_panel(builder, context):
 
 CLASSES = (RIGKIT_OT_controls_add, RIGKIT_OT_controls_mode, RIGKIT_OT_controls_limb, RIGKIT_OT_controls_follow,
            RIGKIT_OT_controls_head, RIGKIT_OT_controls_option, RIGKIT_OT_controls_remove,
-           RIGKIT_OT_prop_add)
+           RIGKIT_OT_prop_add, RIGKIT_OT_controls_match)
+_JUMP_HANDLERS = ((bpy.app.handlers.frame_change_post, _look_soon), (bpy.app.handlers.depsgraph_update_post, _look_soon),
+                  (bpy.app.handlers.load_post, _on_load_jumps))
 
 
 def register():
@@ -1698,9 +1825,17 @@ def register():
     if _rename_old_rigs not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_rename_old_rigs)
     bpy.app.timers.register(_rename_old_rigs, first_interval=0.0)   # the file that is open now
+    for handlers, handler in _JUMP_HANDLERS:
+        if handler not in handlers:
+            handlers.append(handler)
 
 
 def unregister():
+    for handlers, handler in _JUMP_HANDLERS:
+        if handler in handlers:
+            handlers.remove(handler)
+    if bpy.app.timers.is_registered(_look_for_jumps):
+        bpy.app.timers.unregister(_look_for_jumps)
     if _rename_old_rigs in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_rename_old_rigs)
     hud.remove_panel("rig")

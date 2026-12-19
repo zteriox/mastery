@@ -1242,6 +1242,18 @@ def serialize(
     ao: "bpy.types.Object",
     target_bone_rest: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    """Main serialization entry point; with Mastery's Export in place on, the rig is read as if its master stood at
+    the origin."""
+    from ...export_place import at_origin
+
+    with at_origin(ao):
+        return _serialize(ao, target_bone_rest)
+
+
+def _serialize(
+    ao: "bpy.types.Object",
+    target_bone_rest: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """Main serialization entry point: analyze -> plan -> sample -> emit."""
     ctx = bpy.context
 
