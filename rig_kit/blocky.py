@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Blocky look: an R6 rig's own body parts made sharp-edged blocks, like Roblox's old parts.
 
-A Cast modifier (cuboid, all the way) on each body-part mesh (Torso, arms, legs) pulls its rounded edges out to a box.
-The meshes stay the rig's own, with their clothes, textures and materials; turning the look off takes the modifier off
-again. The head keeps its shape (its face), and hair, hats and other accessories don't change. Exports leave the
+A Geometry Nodes modifier (SHARPEN) on each body-part mesh (Torso, arms, legs) snaps every coordinate that lies on a
+rounded edge out to the mesh's own bounding box: the flat faces stay exactly where they are, with their UVs, the bevels
+fold into sharp edges, and the part keeps its size and place to the last digit (a Cast modifier pulls towards the
+object's origin, which on Roblox rigs is the rig's centre, not the part's: it shrank and moved them). Roblox's R6 part
+meshes are boxes with a 0.065-stud bevel; EDGE (a share of the part's thinnest side) reaches past that and stays well
+inside the part. Turning the look off takes the modifier off again. The head keeps its shape (its face), and hair, hats and other accessories don't change. Exports leave the
 modifier out: what goes to Roblox is the rig as it is.
 """
 import re
@@ -13,6 +16,8 @@ import bpy
 from . import body, controls
 
 MOD = "Mastery Blocky"           # the modifier's name: how it is found again
+SHARPEN = "Mastery Blocky Edges"  # its node group, made once per file
+EDGE = 0.15                      # of the part's thinnest side: how far in from its box a coordinate is still an edge
 OLD_BLOCK, OLD_HIDDEN = "rigkit_blocky", "rk_blocky_hidden"   # 0.17.1-0.17.2: coloured blocks over hidden meshes
 PARTS = ("Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg")
 
@@ -57,15 +62,64 @@ def is_on(obj, scene=None):
     return bool(_old_blocks(obj)) or any(MOD in mesh.modifiers for mesh in _part_meshes(obj, scene or bpy.context.scene))
 
 
+def _sharpen_group():
+    """position -> on each axis, the box's side when within the Edge input of it, else where it was."""
+    group = bpy.data.node_groups.get(SHARPEN)
+    if group is not None:
+        return group
+    group = bpy.data.node_groups.new(SHARPEN, 'GeometryNodeTree')
+    group.interface.new_socket("Geometry", in_out='INPUT', socket_type='NodeSocketGeometry')
+    edge_socket = group.interface.new_socket("Edge", in_out='INPUT', socket_type='NodeSocketFloat')
+    edge_socket.min_value, edge_socket.default_value = 0.0, 0.1
+    group.interface.new_socket("Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    nodes, links = group.nodes, group.links
+    given, result = nodes.new('NodeGroupInput'), nodes.new('NodeGroupOutput')
+    bounds, position = nodes.new('GeometryNodeBoundBox'), nodes.new('GeometryNodeInputPosition')
+    links.new(given.outputs["Geometry"], bounds.inputs["Geometry"])
+    split = {name: nodes.new('ShaderNodeSeparateXYZ') for name in ("pos", "min", "max")}
+    links.new(position.outputs["Position"], split["pos"].inputs[0])
+    links.new(bounds.outputs["Min"], split["min"].inputs[0])
+    links.new(bounds.outputs["Max"], split["max"].inputs[0])
+    joined = nodes.new('ShaderNodeCombineXYZ')
+
+    def node(kind, **settings):
+        made = nodes.new(kind)
+        for key, value in settings.items():
+            setattr(made, key, value)
+        return made
+    for axis in range(3):
+        here, low, high = (split[name].outputs[axis] for name in ("pos", "min", "max"))
+        near_low = node('ShaderNodeMath', operation='SUBTRACT')        # here - low < edge
+        links.new(here, near_low.inputs[0]); links.new(low, near_low.inputs[1])
+        is_low = node('FunctionNodeCompare', data_type='FLOAT', operation='LESS_THAN')
+        links.new(near_low.outputs[0], is_low.inputs[0]); links.new(given.outputs["Edge"], is_low.inputs[1])
+        near_high = node('ShaderNodeMath', operation='SUBTRACT')       # high - here < edge
+        links.new(high, near_high.inputs[0]); links.new(here, near_high.inputs[1])
+        is_high = node('FunctionNodeCompare', data_type='FLOAT', operation='LESS_THAN')
+        links.new(near_high.outputs[0], is_high.inputs[0]); links.new(given.outputs["Edge"], is_high.inputs[1])
+        to_low = node('GeometryNodeSwitch', input_type='FLOAT')
+        links.new(is_low.outputs[0], to_low.inputs["Switch"]); links.new(here, to_low.inputs["False"]); links.new(low, to_low.inputs["True"])
+        to_high = node('GeometryNodeSwitch', input_type='FLOAT')
+        links.new(is_high.outputs[0], to_high.inputs["Switch"]); links.new(to_low.outputs[0], to_high.inputs["False"]); links.new(high, to_high.inputs["True"])
+        links.new(to_high.outputs[0], joined.inputs[axis])
+    moved = nodes.new('GeometryNodeSetPosition')
+    links.new(given.outputs["Geometry"], moved.inputs["Geometry"])
+    links.new(joined.outputs[0], moved.inputs["Position"])
+    links.new(moved.outputs["Geometry"], result.inputs["Geometry"])
+    return group
+
+
 def blocky_on(obj, context):
     """-> how many meshes got blocky"""
     made = 0
     for mesh in _part_meshes(obj, context.scene):
-        if MOD in mesh.modifiers:
+        if MOD in mesh.modifiers or not len(mesh.data.vertices):
             continue
-        cast = mesh.modifiers.new(MOD, 'CAST')
-        cast.cast_type, cast.factor, cast.use_radius_as_size = 'CUBOID', 1.0, False
-        cast.use_x = cast.use_y = cast.use_z = True
+        modifier = mesh.modifiers.new(MOD, 'NODES')
+        modifier.node_group = _sharpen_group()
+        sides = [max(v.co[axis] for v in mesh.data.vertices) - min(v.co[axis] for v in mesh.data.vertices) for axis in range(3)]
+        edge = next(item for item in modifier.node_group.interface.items_tree if getattr(item, "name", "") == "Edge" and item.in_out == 'INPUT')
+        modifier[edge.identifier] = EDGE * min(side for side in sides if side > 1e-6)
         made += 1
     return made
 
@@ -85,7 +139,7 @@ def strip(obj):
 
 
 class RIGKIT_OT_blocky(bpy.types.Operator):
-    """Make the rig's own body parts sharp-edged blocks, clothes and all. Again: back to their own shape"""
+    """Make the rig's own body parts sharp-edged blocks, clothes and all, keeping their size and place. Again: back to their own shape"""
     bl_idname = "rig_kit.blocky"
     bl_label = "Blocky Look"
     bl_options = {'REGISTER', 'UNDO'}
