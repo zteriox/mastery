@@ -222,6 +222,8 @@ class ExportCopy:
     def _copy(self, obj):
         copy = obj.copy()
         copy.data = obj.data.copy()
+        from .blocky import strip
+        strip(copy)   # the Blocky look is only for posing
         self.datas.append(copy.data)
         self.context.scene.collection.objects.link(copy)
         self.objects.append(copy)
