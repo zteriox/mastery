@@ -3,6 +3,7 @@
 -- ViewportFrame.
 
 local Players = game:GetService("Players")
+local Blocky = require(script.Parent.Blocky)
 local StarterGui = game:GetService("StarterGui")
 
 local Avatar = {}
@@ -56,12 +57,19 @@ function Avatar.make(username: string, kind: string, opts: Options): Model
 	end)
 	assert(ok, "Roblox could not build the rig: " .. tostring(model))
 	model.Name = if username ~= "" then username else kind .. " Rig"
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None -- no name over a rig you animate
+	end
 	for _, descendant in ipairs(model:GetDescendants()) do
 		if descendant:IsA("BasePart") then
 			descendant.Locked = false -- they come locked, so nothing in Studio can click them
 		elseif descendant:IsA("BaseScript") then
 			descendant.Enabled = false
 		end
+	end
+	if opts.blocky and kind == "R6" then
+		Blocky.apply(model) -- Roblox rounds an R6 body's edges; Blender's Blocky look doesn't
 	end
 	local root = model:FindFirstChild("HumanoidRootPart")
 	if root and root:IsA("BasePart") then

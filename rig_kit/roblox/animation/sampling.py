@@ -28,6 +28,43 @@ from .scale import (
 )
 
 
+# A Roblox rig's joints: each part and the part its Motor6D hangs it from (Part0).
+ROBLOX_PARENTS = {
+    "Torso": "HumanoidRootPart", "Head": "Torso", "Left Arm": "Torso", "Right Arm": "Torso", "Left Leg": "Torso",
+    "Right Leg": "Torso",
+    "LowerTorso": "HumanoidRootPart", "UpperTorso": "LowerTorso", "LeftUpperArm": "UpperTorso", "LeftLowerArm": "LeftUpperArm",
+    "LeftHand": "LeftLowerArm", "RightUpperArm": "UpperTorso", "RightLowerArm": "RightUpperArm", "RightHand": "RightLowerArm",
+    "LeftUpperLeg": "LowerTorso", "LeftLowerLeg": "LeftUpperLeg", "LeftFoot": "LeftLowerLeg", "RightUpperLeg": "LowerTorso",
+    "RightLowerLeg": "RightUpperLeg", "RightFoot": "RightLowerLeg",
+}
+
+
+def _has_motor(bone) -> bool:
+    return "transform" in bone and "transform1" in bone and "nicetransform" in bone
+
+
+def motor_parent(pose_bone) -> str:
+    """The part a joint's pose is relative to in Roblox, for a bone that has no parent in Blender (or was taken off
+    it): its Part0. A rig whose legs were unparented by hand to follow a master (zter's cutscene rigs: Child Of on the
+    master) still has its hips on the Torso in Roblox; without this the legs went out in rig space and flew off as
+    soon as the torso moved. -> "" for a real root"""
+    bone = pose_bone.bone
+    if bone.get("worldspace_bone"):
+        return bone.get("worldspace_original_parent", "")
+    if pose_bone.parent is not None or not _has_motor(bone):
+        return ""
+    pose_bones = pose_bone.id_data.pose.bones
+    standard = ROBLOX_PARENTS.get(pose_bone.name)
+    if standard and standard in pose_bones and _has_motor(pose_bones[standard].bone):
+        return standard
+    for constraint in pose_bone.constraints:   # a weapon's handle: the arm it is held by
+        if constraint.type == 'CHILD_OF' and not constraint.mute and constraint.influence > 0 \
+                and getattr(constraint, "target", None) == pose_bone.id_data and constraint.subtarget in pose_bones \
+                and _has_motor(pose_bones[constraint.subtarget].bone):
+            return constraint.subtarget
+    return ""
+
+
 def serialize_animation_state(
     ao: "bpy.types.Object",
     back_trans_cached: Optional[Matrix] = None,
@@ -67,10 +104,9 @@ def serialize_animation_state(
     for bone in pose_bones:
         if is_face_control_bone(bone):
             continue
-        if bone.bone.get("worldspace_bone"):
-            original_parent = bone.bone.get("worldspace_original_parent", "")
-            if original_parent:
-                worldspace_bones[bone.name] = original_parent
+        original_parent = motor_parent(bone)
+        if original_parent:
+            worldspace_bones[bone.name] = original_parent
 
     for bone in pose_bones:
         if is_face_control_bone(bone):

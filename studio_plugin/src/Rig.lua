@@ -541,6 +541,48 @@ function Rig.eclipseEditing(gui: Instance): boolean
 	return false
 end
 
+-- A rig as if no one had touched it: every animation on it stopped, every joint at rest, and the C0s Eclipse moved
+-- back. -> whether anything was off
+function Rig.untouched(model: Model): boolean
+	local changed = false
+	for _, descendant in ipairs(model:GetDescendants()) do
+		if descendant:IsA("Animator") then
+			for _, track in ipairs(descendant:GetPlayingAnimationTracks()) do
+				track:Stop(0)
+				changed = true
+			end
+			pcall(function()
+				descendant:StepAnimations(0) -- in Edit, a stopped track lets go only on the next step
+			end)
+		end
+	end
+	for joint, c0 in pairs(Rig.leftPosed(model)) do
+		joint.C0 = c0
+		changed = true
+	end
+	for _, descendant in ipairs(model:GetDescendants()) do
+		if descendant:IsA("Motor6D") or descendant:IsA("Bone") or descendant:IsA("AnimationConstraint") then
+			local joint = descendant :: any
+			if joint.Transform ~= CFrame.identity then
+				joint.Transform = CFrame.identity
+				changed = true
+			end
+		end
+	end
+	return changed
+end
+
+-- Every rig in a place: what has a Humanoid or an AnimationController.
+function Rig.allIn(root: Instance): { Model }
+	local found = {}
+	for _, descendant in ipairs(root:GetDescendants()) do
+		if (descendant:IsA("Humanoid") or descendant:IsA("AnimationController")) and descendant.Parent and descendant.Parent:IsA("Model") then
+			table.insert(found, descendant.Parent :: Model)
+		end
+	end
+	return found
+end
+
 -- Put every joint back at rest (after a preview).
 function Rig:rest()
 	for _, descendant in ipairs(self.model:GetDescendants()) do

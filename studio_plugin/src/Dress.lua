@@ -384,6 +384,7 @@ function Dress.buildRig(name: string, frame: CFrame): Model
 	end
 	local humanoid = Instance.new("Humanoid")
 	humanoid.RigType = Enum.HumanoidRigType.R6
+	humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
 	humanoid.Parent = model
 	Instance.new("Animator").Parent = humanoid
 	model.PrimaryPart = root

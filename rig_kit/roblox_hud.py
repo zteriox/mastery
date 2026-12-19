@@ -120,11 +120,8 @@ def build(builder, context):
     builder.block("Studio link", 190.0)
     builder.switch("rbx:link", "Connect", link != "off", _toggle_link)
     builder.pair("Studio", {"off": "off", "waiting": "waiting · port %d" % _server_port(context), "connected": "connected"}[link])
-    active = context.active_object
-    if active is not None and active.type == 'ARMATURE' and (rig is None or active.name != rig.name):
-        builder.buttons([("rbx:use_rig", "Use " + active.name, _use_rig(active.name), {})])
-    else:
-        builder.pair("Rig", "%s · %s" % (rig.name, rig_kind(rig)) if rig is not None else "none")
+    builder.buttons([("rbx:pick_rig", "Rig: %s · %s  ▾" % (rig.name, rig_kind(rig)) if rig is not None else "Pick a rig  ▾",
+                      ("op", "rig_kit.pick_export_rig", {}), {})])
     (_build_rig if wm.rigkit_rbx_page == 'RIG' else _build_anim)(builder, context, disabled)
 
 
@@ -206,6 +203,41 @@ _WM_PROPS = {
 
 # ---------------------------------------------------------------- operators
 
+def export_rigs(scene):
+    """The rigs an animation can go out from: every armature in the scene, the selected ones first, then R6 and R15."""
+    found = [obj for obj in scene.objects if obj.type == 'ARMATURE']
+    return sorted(found, key=lambda obj: (not obj.select_get(), rig_kind(obj) not in ("R6", "R15"), obj.name))
+
+
+_rig_items = []   # Blender keeps only pointers to an enum's strings: they have to live as long as the menu
+
+
+def _rig_enum(_self, context):
+    _rig_items[:] = [(obj.name, "%s  ·  %s" % (obj.name, rig_kind(obj)), "", 'ARMATURE_DATA', i)
+                     for i, obj in enumerate(export_rigs(context.scene))]
+    return _rig_items or [("", "No rig in this scene", "", 'ERROR', 0)]
+
+
+class RIGKIT_OT_pick_export_rig(bpy.types.Operator):
+    """Pick the rig whose animation goes to Roblox: Save to Studio, Copy, .rbxanim and FBX use it"""
+    bl_idname = "rig_kit.pick_export_rig"
+    bl_label = "Rig to Export"
+    bl_property = "rig"
+
+    rig: bpy.props.EnumProperty(name="Rig", items=_rig_enum)
+
+    def invoke(self, context, event):
+        context.window_manager.invoke_search_popup(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        if not self.rig or self.rig not in context.scene.objects:
+            return {'CANCELLED'}
+        _use_rig(self.rig)()
+        self.report({'INFO'}, "Animations go out from %s" % self.rig)
+        return {'FINISHED'}
+
+
 class RIGKIT_OT_studio_save(bpy.types.Operator):
     """Save this rig's animation in Studio, on the rig selected there"""
     bl_idname = "rig_kit.studio_save"
@@ -282,7 +314,7 @@ class RIGKIT_OT_new_rig(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (RIGKIT_OT_studio_save, RIGKIT_OT_studio_joints, RIGKIT_OT_new_rig)
+CLASSES = (RIGKIT_OT_studio_save, RIGKIT_OT_studio_joints, RIGKIT_OT_new_rig, RIGKIT_OT_pick_export_rig)
 
 
 def standalone_on():

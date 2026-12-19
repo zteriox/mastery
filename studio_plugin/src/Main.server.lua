@@ -512,6 +512,9 @@ local resetting = 0
 local function resetPose()
 	preview:stop()
 	local model = state.model
+	if model and model.Parent then
+		Rig.untouched(model)
+	end
 	if not model or not model.Parent or not next(Rig.leftPosed(model)) then
 		return
 	end
@@ -537,23 +540,56 @@ local function resetPose()
 end
 UI.button(playRow, "Stop, reset pose", resetPose)
 
--- So does a click on the empty background of the 3D view: the sky, the terrain, the Baseplate or anything locked, but
--- not the rig, not a drag (a selection box, the camera), and not the dock or another plugin's buttons. While an
--- animation is open in Eclipse such a click is how you let go of a bone there, so its pose stays.
+-- So does a click on the empty background of the 3D view (the sky, the terrain, the Baseplate or anything locked; not
+-- a rig, not a drag of a selection box or the camera, not Mastery's dock): every rig in the place stops and stands as
+-- if nothing had touched it, at once. Studio's own Select tool marks such a click as taken, so that doesn't count;
+-- what is under the mouse does. While an animation is open in Eclipse that click is how you let go of a bone there,
+-- so its pose stays.
 local pressed = nil :: { at: Vector3, selected: Instance? }?
+-- Whether a GUI under the mouse takes the click: a button or a panel that shows (in a ScreenGui that is on, every
+-- ancestor visible), not a layer over the whole view (some plugins keep an opaque one in a ScreenGui that is off).
+local function takesClick(object: GuiObject, view: Vector2): boolean
+	if not (object:IsA("GuiButton") or object.BackgroundTransparency < 1) then
+		return false
+	end
+	if object.AbsoluteSize.X >= view.X * 0.9 and object.AbsoluteSize.Y >= view.Y * 0.9 then
+		return false
+	end
+	local inst: Instance? = object
+	while inst and not inst:IsA("LayerCollector") do
+		if inst:IsA("GuiObject") and not inst.Visible then
+			return false
+		end
+		inst = inst.Parent
+	end
+	return inst ~= nil and (inst :: LayerCollector).Enabled
+end
 local function isBackground(screenAt: Vector3): boolean
+	local view = workspace.CurrentCamera.ViewportSize
+	for _, object in ipairs(CoreGui:GetGuiObjectsAtPosition(screenAt.X, screenAt.Y)) do
+		if takesClick(object, view) then
+			return false -- the dock, a card, another plugin's buttons
+		end
+	end
 	local ray = workspace.CurrentCamera:ViewportPointToRay(screenAt.X, screenAt.Y)
 	local hit = workspace:Raycast(ray.Origin, ray.Direction * 10000)
 	if not hit then
 		return true
 	end
 	local part = hit.Instance :: BasePart
-	return (part:IsA("Terrain") or part.Name == "Baseplate" or part.Locked)
-		and not (state.model and part:IsDescendantOf(state.model))
+	if not (part:IsA("Terrain") or part.Name == "Baseplate" or part.Locked) then
+		return false
+	end
+	for _, rig in ipairs(Rig.allIn(workspace)) do
+		if part:IsDescendantOf(rig) then
+			return false
+		end
+	end
+	return true
 end
-UserInputService.InputBegan:Connect(function(input, taken)
+UserInputService.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
-		pressed = if taken or not state.model then nil else { at = input.Position, selected = Selection:Get()[1] }
+		pressed = { at = input.Position, selected = Selection:Get()[1] }
 	end
 end)
 UserInputService.InputEnded:Connect(function(input)
@@ -562,21 +598,20 @@ UserInputService.InputEnded:Connect(function(input)
 		return
 	end
 	pressed = nil
-	if (input.Position - from.at).Magnitude > 5 or not isBackground(from.at) then
+	if (input.Position - from.at).Magnitude > 5 or not isBackground(from.at) or Rig.eclipseEditing(CoreGui) then
 		return
 	end
-	task.wait(0.05) -- Studio changes the selection after this
-	local now = Selection:Get()[1]
-	if now and now ~= from.selected and now.Name ~= "Baseplate" then
-		return -- it picked something a ray can't hit
-	end
-	local model = state.model
-	if preview.track then
-		preview:stop()
-	end
-	if model and gui.Enabled and next(Rig.leftPosed(model)) and not Rig.eclipseEditing(CoreGui) then
-		resetPose()
-	end
+	preview:stop()
+	record("reset pose", function() -- a C0 Eclipse left comes back with Ctrl+Z
+		for _, rig in ipairs(Rig.allIn(workspace)) do
+			Rig.untouched(rig)
+		end
+	end)
+	task.defer(function() -- once more after this frame: another plugin may still have drawn its pose
+		for _, rig in ipairs(Rig.allIn(workspace)) do
+			Rig.untouched(rig)
+		end
+	end)
 end)
 
 ------------------------------------------------------------------------------------------------ Save
