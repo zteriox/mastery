@@ -32,7 +32,7 @@ function Tool.new(hud: any, deps: Deps)
 	local C = UI.C
 	local tool = hud:tool("joints", "Joints", Icons.joints, 2)
 	local model: Model? = nil
-	local cur: Joints.Joint? = nil
+	local current: Joints.Joint? = nil
 	local picked: { BasePart } = {}
 	local both, bring = deps.setting("JointBoth", true) :: boolean, false
 	local stiff = false
@@ -83,36 +83,36 @@ function Tool.new(hud: any, deps: Deps)
 	local function read()
 		view.model = model
 		view.joints = if model then Joints.all(model) else {}
-		if cur then
-			cur = if cur.inst.Parent and model and cur.inst:IsDescendantOf(model) then Joints.of(cur.inst) else nil
+		if current then
+			current = if current.inst.Parent and model and current.inst:IsDescendantOf(model) then Joints.of(current.inst) else nil
 		end
-		view.cur = cur
-		view.mate = if cur and model and both then Joints.partner(model, cur) else nil
-		view.parts = if cur then {} else picked
+		view.cur = current
+		view.mate = if current and model and both then Joints.partner(model, current) else nil
+		view.parts = if current then {} else picked
 	end
 
 	-- A change to the picked joint (and its other side), as one undo step.
 	local function change(name: string, at: (Joints.Joint) -> CFrame, carry: boolean): boolean
-		local j, m = cur, model
-		if not j or not m then
+		local joint, rig = current, model
+		if not joint or not rig then
 			return false
 		end
-		if not Joints.editable(j) then
+		if not Joints.editable(joint) then
 			deps.say("A skinned rig's bones can't be moved here: that would bend its mesh.", true)
 			return false
 		end
 		deps.still()
 		local mate = view.mate :: Joints.Joint?
-		local centre = Joints.centre(m)
-		first[j.inst] = first[j.inst] or Joints.save(j)
+		local centre = Joints.centre(rig)
+		first[joint.inst] = first[joint.inst] or Joints.save(joint)
 		if mate then
 			first[mate.inst] = first[mate.inst] or Joints.save(mate)
-			twins[j.inst], twins[mate.inst] = mate.inst, j.inst
+			twins[joint.inst], twins[mate.inst] = mate.inst, joint.inst
 		end
 		return deps.record(name, function()
-			local was = Joints.where(j)
-			local to = at(j)
-			Joints.place(j, to, carry)
+			local was = Joints.where(joint)
+			local to = at(joint)
+			Joints.place(joint, to, carry)
 			if mate and centre then
 				Joints.place(mate, Joints.mirrored(centre, was, to, Joints.where(mate)), carry)
 			end
@@ -123,58 +123,58 @@ function Tool.new(hud: any, deps: Deps)
 		if not inst or Rig.isPluginGui(inst) then
 			return nil
 		end
-		local m = Rig.modelOf(inst)
-		if m then
-			return m
+		local rig = Rig.modelOf(inst)
+		if rig then
+			return rig
 		end
-		m = if inst:IsA("Model") then inst :: Model else inst:FindFirstAncestorWhichIsA("Model")
-		return if m and not m:IsA("WorldRoot") then m else nil
+		rig = if inst:IsA("Model") then inst :: Model else inst:FindFirstAncestorWhichIsA("Model")
+		return if rig and not rig:IsA("WorldRoot") then rig else nil
 	end
 
 	-- Take over what is selected in Studio.
 	local function follow()
 		local list = Selection:Get()
-		local j: Joints.Joint? = nil
+		local joint: Joints.Joint? = nil
 		local parts: { BasePart } = {}
 		local where: Instance? = nil
-		for _, s in ipairs(list) do
-			if not Rig.isPluginGui(s) then
-				where = where or s
-				j = j or Joints.of(s)
-				if s:IsA("BasePart") and not s:IsA("Terrain") then
-					table.insert(parts, s)
+		for _, item in ipairs(list) do
+			if not Rig.isPluginGui(item) then
+				where = where or item
+				joint = joint or Joints.of(item)
+				if item:IsA("BasePart") and not item:IsA("Terrain") then
+					table.insert(parts, item)
 				end
 			end
 		end
-		local m = modelFor(where)
-		if #parts == 1 and not j and m then -- one part: its joint is what there is to change
-			j = Joints.holding(m, parts[1])
+		local rig = modelFor(where)
+		if #parts == 1 and not joint and rig then -- one part: its joint is what there is to change
+			joint = Joints.holding(rig, parts[1])
 		end
-		if (cur and cur.inst) ~= (j and j.inst) or #parts ~= #picked then
+		if (current and current.inst) ~= (joint and joint.inst) or #parts ~= #picked then
 			calm()
 			deps.say("") -- what was said was about something else
 		end
-		model = m or (if #parts > 0 then nil elseif model and model.Parent then model else deps.model())
-		cur, picked = j, if j then {} else parts
+		model = rig or (if #parts > 0 then nil elseif model and model.Parent then model else deps.model())
+		current, picked = joint, if joint then {} else parts
 		refresh()
 	end
 
 	local function warnAnims()
-		local m = model
-		local n = if m then #Rig.saved(m) else 0
-		if n > 0 and cur and Joints.editable(cur) and cur.kind ~= "weld" then
-			deps.say(string.format("%s has %d saved animation%s. Moving its joints changes how %s looks.", (m :: Model).Name, n,
-				if n == 1 then "" else "s", if n == 1 then "it" else "they") , false)
+		local rig = model
+		local count = if rig then #Rig.saved(rig) else 0
+		if count > 0 and current and Joints.editable(current) and current.kind ~= "weld" then
+			deps.say(string.format("%s has %d saved animation%s. Moving its joints changes how %s looks.", (rig :: Model).Name, count,
+				if count == 1 then "" else "s", if count == 1 then "it" else "they") , false)
 		end
 	end
 
 	view = JointView.new(deps.gui, C, {
-		onJoint = function(j)
-			if j then
-				choose({ j.inst })
+		onJoint = function(joint)
+			if joint then
+				choose({ joint.inst })
 				calm()
 				deps.say("")
-				cur, picked = j, {}
+				current, picked = joint, {}
 				refresh()
 				warnAnims()
 			end
@@ -182,11 +182,11 @@ function Tool.new(hud: any, deps: Deps)
 		onPart = function(part, more)
 			local list: { Instance } = {}
 			if more then
-				for _, p in ipairs(picked) do
-					table.insert(list, p)
+				for _, pickedPart in ipairs(picked) do
+					table.insert(list, pickedPart)
 				end
-				if cur and cur.p1:IsA("BasePart") and #picked == 0 then
-					table.insert(list, cur.p1) -- the part clicked first showed its joint
+				if current and current.p1:IsA("BasePart") and #picked == 0 then
+					table.insert(list, current.p1) -- the part clicked first showed its joint
 				end
 			end
 			if part and (not more or not table.find(list, part)) then
@@ -202,44 +202,44 @@ function Tool.new(hud: any, deps: Deps)
 		end,
 		onSpot = function(at)
 			view.wait = ""
-			if change("joint to a spot", function(j)
-				return CFrame.new(at) * Joints.where(j).Rotation
+			if change("joint to a spot", function(joint)
+				return CFrame.new(at) * Joints.where(joint).Rotation
 			end, bring) then
-				deps.say((cur :: Joints.Joint).p1.Name .. " turns there now.")
+				deps.say((current :: Joints.Joint).p1.Name .. " turns there now.")
 			end
 			refresh()
 		end,
 		onHolder = function(part)
 			view.wait = ""
-			local j, m = cur, model
-			if j and m then
+			local joint, rig = current, model
+			if joint and rig then
 				deps.still()
-				first[j.inst] = first[j.inst] or Joints.save(j)
-				if deps.record("hold " .. j.p1.Name .. " by " .. part.Name, function()
-					Joints.holdBy(m, j, part)
+				first[joint.inst] = first[joint.inst] or Joints.save(joint)
+				if deps.record("hold " .. joint.p1.Name .. " by " .. part.Name, function()
+					Joints.holdBy(rig, joint, part)
 				end) then
 					deps.changed()
-					deps.say(part.Name .. " holds " .. j.p1.Name .. " now.")
+					deps.say(part.Name .. " holds " .. joint.p1.Name .. " now.")
 				end
 			end
 			refresh()
 		end,
 		onDrag = function(to, done)
-			local j, m = cur, model
-			if not j or not m then
+			local joint, rig = current, model
+			if not joint or not rig then
 				return
 			end
-			local d = view.held
-			if not d then -- the first move: what to come back to
+			local held = view.held
+			if not held then -- the first move: what to come back to
 				deps.still()
-				d = { a = Joints.save(j), b = if view.mate then Joints.save(view.mate) else nil }
-				view.held = d
+				held = { a = Joints.save(joint), b = if view.mate then Joints.save(view.mate) else nil }
+				view.held = held
 			end
-			Joints.restore(j, d.a)
-			if view.mate and d.b then
-				Joints.restore(view.mate, d.b)
+			Joints.restore(joint, held.a)
+			if view.mate and held.b then
+				Joints.restore(view.mate, held.b)
 			end
-			local from = Joints.where(j)
+			local from = Joints.where(joint)
 			if done then
 				view.held = nil
 				if not from:FuzzyEq(to, 1e-4) then
@@ -250,14 +250,14 @@ function Tool.new(hud: any, deps: Deps)
 				refresh()
 			else
 				local ok = pcall(function() -- only shown: letting go makes it one undo step
-					Joints.place(j, to, bring)
-					local centre = Joints.centre(m)
+					Joints.place(joint, to, bring)
+					local centre = Joints.centre(rig)
 					if view.mate and centre then
 						Joints.place(view.mate, Joints.mirrored(centre, from, to, Joints.where(view.mate)), bring)
 					end
 				end)
 				if not ok then
-					Joints.restore(j, d.a)
+					Joints.restore(joint, held.a)
 				end
 			end
 		end,
@@ -274,68 +274,68 @@ function Tool.new(hud: any, deps: Deps)
 		deps.say("Click the part that should hold it. Esc to leave it.")
 	end)
 	removeBtn = UI.button(holdSec, "Remove", function()
-		local j = cur
-		if not j then
+		local joint = current
+		if not joint then
 			return
 		end
 		calm()
 		deps.still()
 		if deps.record("remove joint", function()
-			j.inst.Parent = nil
+			joint.inst.Parent = nil
 		end) then
-			cur = nil
-			choose(if j.p1:IsA("BasePart") then { j.p1 } else {})
+			current = nil
+			choose(if joint.p1:IsA("BasePart") then { joint.p1 } else {})
 			deps.changed()
-			deps.say(j.p1.Name .. " is loose now. Ctrl+Z puts the joint back.")
+			deps.say(joint.p1.Name .. " is loose now. Ctrl+Z puts the joint back.")
 			follow()
 		end
 	end)
 
 	local function spot(id: string)
 		calm()
-		if change("joint to the " .. id, function(j)
-			return Joints.spot(j, id)
+		if change("joint to the " .. id, function(joint)
+			return Joints.spot(joint, id)
 		end, bring) then
-			deps.say(string.format("%s turns at its %s now.", (cur :: Joints.Joint).p1.Name, id))
+			deps.say(string.format("%s turns at its %s now.", (current :: Joints.Joint).p1.Name, id))
 		end
 		refresh()
 	end
-	local a, b = UI.row(placeSec, 2), UI.row(placeSec, 2)
-	UI.button(a, "Top", function()
+	local topRow, bottomRow = UI.row(placeSec, 2), UI.row(placeSec, 2)
+	UI.button(topRow, "Top", function()
 		spot("top")
 	end)
-	UI.button(a, "Middle", function()
+	UI.button(topRow, "Middle", function()
 		spot("middle")
 	end)
-	UI.button(b, "Bottom", function()
+	UI.button(bottomRow, "Bottom", function()
 		spot("bottom")
 	end)
-	UI.button(b, "A spot", function()
+	UI.button(bottomRow, "A spot", function()
 		setTry(false)
 		view.wait = "spot"
 		deps.say("Click where it should turn. It catches corners, edges and middles.")
 	end)
 	undoBtn = UI.button(placeSec, "Undo my changes to it", function()
-		local j = cur
-		if not j then
+		local joint = current
+		if not joint then
 			return
 		end
 		calm()
 		deps.still()
-		local list = { j }
-		local twin = twins[j.inst] and Joints.of(twins[j.inst]) -- even when the two are held by different parts by now
+		local list = { joint }
+		local twin = twins[joint.inst] and Joints.of(twins[joint.inst]) -- even when the two are held by different parts by now
 		if both and twin and twin.inst.Parent then
 			table.insert(list, twin)
 		end
 		if deps.record("joint as it was", function()
-			for _, x in ipairs(list) do
-				if first[x.inst] then
-					Joints.restore(x, first[x.inst])
+			for _, changed in ipairs(list) do
+				if first[changed.inst] then
+					Joints.restore(changed, first[changed.inst])
 				end
 			end
 		end) then
-			for _, x in ipairs(list) do
-				first[x.inst] = nil
+			for _, changed in ipairs(list) do
+				first[changed.inst] = nil
 			end
 			deps.changed()
 			deps.say("As it was before you changed it.")
@@ -365,7 +365,7 @@ function Tool.new(hud: any, deps: Deps)
 			made, home = Joints.join(picked, chain, stiff)
 		end) then
 			model, picked = home, {}
-			cur = Joints.of(made[1])
+			current = Joints.of(made[1])
 			choose({ made[1] })
 			deps.changed()
 			deps.say(string.format("Joined %d part%s.%s", #made, if #made == 1 then "" else "s",
@@ -395,8 +395,8 @@ function Tool.new(hud: any, deps: Deps)
 
 	local rows: { GuiObject } = {}
 	local function showProblems()
-		for _, r in ipairs(rows) do
-			r:Destroy()
+		for _, oldRow in ipairs(rows) do
+			oldRow:Destroy()
 		end
 		rows = {}
 		local list = if model then Joints.problems(model) else {}
@@ -404,20 +404,20 @@ function Tool.new(hud: any, deps: Deps)
 		if #list == 0 then
 			table.insert(rows, UI.text(fixSec, if model then "Nothing found." else "Select a rig or a model.", { color = C.dim }))
 		end
-		for i, p in ipairs(list) do
+		for i, pickedPart in ipairs(list) do
 			if i > 5 then
 				table.insert(rows, UI.text(fixSec, "And " .. (#list - 5) .. " more.", { color = C.dim }))
 				break
 			end
-			local row = UI.item(fixSec, p.text, if p.fix then "Fix" else "Show", false, function()
-				if p.fix then
-					if deps.record("fix " .. p.text, p.fix) then
+			local row = UI.item(fixSec, pickedPart.text, if pickedPart.fix then "Fix" else "Show", false, function()
+				if pickedPart.fix then
+					if deps.record("fix " .. pickedPart.text, pickedPart.fix) then
 						deps.changed()
-						deps.say(p.fixed or "Fixed.")
+						deps.say(pickedPart.fixed or "Fixed.")
 					end
 					refresh()
 				else
-					choose(p.show)
+					choose(pickedPart.show)
 					follow()
 				end
 			end)
@@ -429,32 +429,32 @@ function Tool.new(hud: any, deps: Deps)
 	local lastList = ""
 	refresh = function()
 		read()
-		local j = cur
-		local joint, parts = j ~= nil, j == nil and #picked > 0
-		hud:show(holdBlock, joint)
-		hud:show(placeBlock, joint)
-		hud:show(workBlock, joint)
-		hud:show(joinBlock, parts)
-		hud:show(kindBlock, parts)
-		hud:show(rigBlock, not joint and not parts)
-		hud:show(fixBlock, not joint and not parts)
-		if j then
-			holdBlock.title.Text = string.format("%s, held by %s", j.p1.Name, j.p0.Name)
-			local can = Joints.editable(j)
-			removeBtn.Visible = can
-			holderBtn.Visible = can and j.kind ~= "constraint" -- newer R15 rigs keep their parts' order
-			hud:show(placeBlock, can)
-			local old = first[j.inst]
-			undoBtn.Visible = can and old ~= nil and not Joints.same(old, Joints.save(j))
-		elseif parts then
+		local joint = current
+		local hasJoint, hasParts = joint ~= nil, joint == nil and #picked > 0
+		hud:show(holdBlock, hasJoint)
+		hud:show(placeBlock, hasJoint)
+		hud:show(workBlock, hasJoint)
+		hud:show(joinBlock, hasParts)
+		hud:show(kindBlock, hasParts)
+		hud:show(rigBlock, not hasJoint and not hasParts)
+		hud:show(fixBlock, not hasJoint and not hasParts)
+		if joint then
+			holdBlock.title.Text = string.format("%s, held by %s", joint.p1.Name, joint.p0.Name)
+			local canEdit = Joints.editable(joint)
+			removeBtn.Visible = canEdit
+			holderBtn.Visible = canEdit and joint.kind ~= "constraint" -- newer R15 rigs keep their parts' order
+			hud:show(placeBlock, canEdit)
+			local before = first[joint.inst]
+			undoBtn.Visible = canEdit and before ~= nil and not Joints.same(before, Joints.save(joint))
+		elseif hasParts then
 			joinBlock.title.Text = if #picked > 1 then "Join " .. names(picked) else picked[1].Name
 			firstLine.Text = if #picked > 1 then picked[1].Name .. " holds the rest" else "Shift+click more to join"
 		else
-			local n = 0
-			for _, x in ipairs(view.joints) do
-				n += if x.kind ~= "weld" then 1 else 0
+			local count = 0
+			for _, changed in ipairs(view.joints) do
+				count += if changed.kind ~= "weld" then 1 else 0
 			end
-			rigLine.Text = if model then tostring(n) .. " on " .. model.Name else "none"
+			rigLine.Text = if model then tostring(count) .. " on " .. model.Name else "none"
 			showProblems()
 		end
 		lastList = tostring(#view.joints)
@@ -470,17 +470,17 @@ function Tool.new(hud: any, deps: Deps)
 				task.wait(0.4)
 				if isOpen and not view.drag then
 					if model and not model.Parent then
-						model, cur, picked = nil, nil, {}
+						model, current, picked = nil, nil, {}
 						refresh()
-					elseif model and tostring(#Joints.all(model)) ~= lastList or cur and not cur.inst.Parent then
+					elseif model and tostring(#Joints.all(model)) ~= lastList or current and not current.inst.Parent then
 						refresh()
 					end
 				end
 			end
 		end)
 	end
-	for _, e in ipairs({ History.OnUndo, History.OnRedo }) do
-		e:Connect(function()
+	for _, signal in ipairs({ History.OnUndo, History.OnRedo }) do
+		signal:Connect(function()
 			if isOpen then
 				refresh()
 			end
@@ -492,8 +492,8 @@ function Tool.new(hud: any, deps: Deps)
 		end
 	end)
 
-	local out = {}
-	function out.open(on: boolean)
+	local api = {}
+	function api.open(on: boolean)
 		if on == isOpen then
 			return
 		end
@@ -504,7 +504,7 @@ function Tool.new(hud: any, deps: Deps)
 			view:show(true)
 			follow()
 			watch()
-			if not cur and #picked == 0 then
+			if not current and #picked == 0 then
 				deps.say("Click a dot to change a joint, or parts to join them.")
 			end
 		else
@@ -513,12 +513,12 @@ function Tool.new(hud: any, deps: Deps)
 			deps.plugin:Deactivate()
 		end
 	end
-	function out.close()
+	function api.close()
 		view:stop()
 		view.folder:Destroy()
 	end
-	out.view = view
-	return out
+	api.view = view
+	return api
 end
 
 return Tool

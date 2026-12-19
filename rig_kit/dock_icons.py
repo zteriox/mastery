@@ -5,46 +5,46 @@ Corners are rounded here, because Blender draws a line's sharp corners with a ga
 from math import cos, hypot, radians, sin
 
 
-def arc(cx, cy, r, a0, a1):
-    n = max(6, int(abs(a1 - a0) / 5))
-    return [(cx + r * cos(radians(a0 + (a1 - a0) * i / n)), cy + r * sin(radians(a0 + (a1 - a0) * i / n)))
-            for i in range(n + 1)]
+def arc(middle_x, middle_y, radius, start_deg, end_deg):
+    steps = max(6, int(abs(end_deg - start_deg) / 5))
+    return [(middle_x + radius * cos(radians(start_deg + (end_deg - start_deg) * i / steps)), middle_y + radius * sin(radians(start_deg + (end_deg - start_deg) * i / steps)))
+            for i in range(steps + 1)]
 
 
-def rounded(pts, r, closed=False):
+def rounded(points, radius, closed=False):
     """A line with its corners rounded by r (less where a side is short)."""
-    n, out = len(pts), []
-    for i, (x, y) in enumerate(pts):
-        if not closed and i in (0, n - 1):
-            out.append((x, y))
+    count, line = len(points), []
+    for i, (x, y) in enumerate(points):
+        if not closed and i in (0, count - 1):
+            line.append((x, y))
             continue
-        (ax, ay), (bx, by) = pts[i - 1], pts[(i + 1) % n]
-        la, lb = hypot(ax - x, ay - y), hypot(bx - x, by - y)
-        d = min(r, la / 2, lb / 2)
-        sx, sy, ex, ey = x + (ax - x) * d / la, y + (ay - y) * d / la, x + (bx - x) * d / lb, y + (by - y) * d / lb
+        (before_x, before_y), (after_x, after_y) = points[i - 1], points[(i + 1) % count]
+        before_length, after_length = hypot(before_x - x, before_y - y), hypot(after_x - x, after_y - y)
+        cut = min(radius, before_length / 2, after_length / 2)
+        start_x, start_y, end_x, end_y = x + (before_x - x) * cut / before_length, y + (before_y - y) * cut / before_length, x + (after_x - x) * cut / after_length, y + (after_y - y) * cut / after_length
         for t in (i / 8 for i in range(9)):
-            a, b, c = (1 - t) ** 2, 2 * t * (1 - t), t * t
-            out.append((a * sx + b * x + c * ex, a * sy + b * y + c * ey))
-    return out + out[:2] if closed else out   # a little past the start, so the join closes
+            start_weight, corner_weight, end_weight = (1 - t) ** 2, 2 * t * (1 - t), t * t
+            line.append((start_weight * start_x + corner_weight * x + end_weight * end_x, start_weight * start_y + corner_weight * y + end_weight * end_y))
+    return line + line[:2] if closed else line   # a little past the start, so the join closes
 
 
-def box(x0, y0, x1, y1, r):
-    return rounded([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], r, True)
+def box(x0, y0, x1, y1, radius):
+    return rounded([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], radius, True)
 
 
-def turned(pts, deg):
+def turned(points, degrees):
     """Points around (0, 0), turned and moved to the middle of the icon."""
-    c, s = cos(radians(deg)), sin(radians(deg))
-    return [(12 + x * c - y * s, 12 + x * s + y * c) for x, y in pts]
+    cos_turn, sin_turn = cos(radians(degrees)), sin(radians(degrees))
+    return [(12 + x * cos_turn - y * sin_turn, 12 + x * sin_turn + y * cos_turn) for x, y in points]
 
 
-def curve(a, b, c, d):
-    out = []
+def curve(start, start_handle, end_handle, end):
+    points = []
     for i in range(13):
         t = i / 12
-        u = 1 - t
-        out.append(tuple(u ** 3 * a[k] + 3 * t * u * u * b[k] + 3 * t * t * u * c[k] + t ** 3 * d[k] for k in (0, 1)))
-    return out
+        rest = 1 - t
+        points.append(tuple(rest ** 3 * start[axis] + 3 * t * rest * rest * start_handle[axis] + 3 * t * t * rest * end_handle[axis] + t ** 3 * end[axis] for axis in (0, 1)))
+    return points
 
 
 def _bone():

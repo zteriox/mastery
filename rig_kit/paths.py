@@ -42,32 +42,32 @@ def _offset_channel(item, prop, delta):
     if not fcurves:
         return
     path = channel_path(item, prop)
-    for i, dv in enumerate(delta):
-        fc = fcurves.find(path, index=i)
-        if fc is None or not dv:
+    for i, change in enumerate(delta):
+        fcurve = fcurves.find(path, index=i)
+        if fcurve is None or not change:
             continue
-        for kp in fc.keyframe_points:
-            kp.co[1] += dv
-            kp.handle_left[1] += dv
-            kp.handle_right[1] += dv
-        fc.update()
+        for key in fcurve.keyframe_points:
+            key.co[1] += change
+            key.handle_left[1] += change
+            key.handle_right[1] += change
+        fcurve.update()
 
 
 def smart_offset_targets(context):
     """Selected bones (Pose Mode) or selected objects, and the active one."""
-    ob = context.active_object
-    if ob is None:
+    obj = context.active_object
+    if obj is None:
         return []
-    if ob.mode == 'POSE':
+    if obj.mode == 'POSE':
         items = list(context.selected_pose_bones or [])
-        apb = context.active_pose_bone
-        if apb is not None and apb not in items:
-            items.append(apb)
+        active_bone = context.active_pose_bone
+        if active_bone is not None and active_bone not in items:
+            items.append(active_bone)
         return items
-    if ob.mode == 'OBJECT':
+    if obj.mode == 'OBJECT':
         items = list(context.selected_objects or [])
-        if ob not in items:
-            items.append(ob)
+        if obj not in items:
+            items.append(obj)
         return items
     return []
 
@@ -76,39 +76,39 @@ def smart_offset(item, frame):
     """Offset every key of a transform channel by how far the bone / object was moved, turned or scaled by
     hand on this frame (its value minus what its keys give). Changing frames or editing keys never offsets.
     True if keys moved."""
-    ob = item.id_data
-    fcurves = get_id_fcurves(ob)
-    if not fcurves or curve._nla_active(ob):
+    obj = item.id_data
+    fcurves = get_id_fcurves(obj)
+    if not fcurves or curve._nla_active(obj):
         return False
-    ad = ob.animation_data
-    drivers = ad.drivers if ad is not None else None
+    anim = obj.animation_data
+    drivers = anim.drivers if anim is not None else None
     moved = False
     for prop in TRANSFORM_PROPS:
         path = channel_path(item, prop)
         value = getattr(item, prop)
         delta = []
         for i in range(len(value)):
-            fc = fcurves.find(path, index=i)
-            if (fc is None or fc.mute or not len(fc.keyframe_points)
+            fcurve = fcurves.find(path, index=i)
+            if (fcurve is None or fcurve.mute or not len(fcurve.keyframe_points)
                     or (drivers is not None and drivers.find(path, index=i) is not None)):
                 delta.append(0.0)
                 continue
-            d = value[i] - fc.evaluate(frame)
-            delta.append(d if abs(d) > 1e-5 * max(1.0, abs(value[i])) else 0.0)
+            offset = value[i] - fcurve.evaluate(frame)
+            delta.append(offset if abs(offset) > 1e-5 * max(1.0, abs(value[i])) else 0.0)
         if any(delta):
             _offset_channel(item, prop, delta)
             moved = True
     return moved
 
 
-def transform_fcurves(ob, bone=""):
+def transform_fcurves(obj, bone=""):
     """The F-Curves of a bone's / object's transform channels (like Blender's Available keying set)."""
-    fcurves = get_id_fcurves(ob)
+    fcurves = get_id_fcurves(obj)
     if not fcurves:
         return []
-    pre = 'pose.bones["%s"].' % bpy.utils.escape_identifier(bone) if bone else ""
-    paths = {pre + p for p in TRANSFORM_PROPS}
-    return [fc for fc in fcurves if fc.data_path in paths]
+    prefix = 'pose.bones["%s"].' % bpy.utils.escape_identifier(bone) if bone else ""
+    paths = {prefix + prop for prop in TRANSFORM_PROPS}
+    return [fcurve for fcurve in fcurves if fcurve.data_path in paths]
 
 
 def path_point_at_mouse(context, event, view):
@@ -120,48 +120,48 @@ def path_point_at_mouse(context, event, view):
         return None
     region, rv3d = view[1], view[2]
     mouse = Vector((event.mouse_x - region.x, event.mouse_y - region.y))
-    cur = context.scene.frame_current
+    now = context.scene.frame_current
     best, best_d = None, 8.0 * curve.ui_scale()
-    for ob, bone in curve.selection_targets(context):
+    for obj, bone in curve.selection_targets(context):
         try:
-            if not ob.visible_get():
+            if not obj.visible_get():
                 continue
         except Exception:
             continue
-        points = curve.get_path_points(ob, bone)
+        points = curve.get_path_points(obj, bone)
         if not points:
             continue
-        i0, i1, _start, _end = curve.display_range(wm, [f for f, _p in points], cur)
-        for frame, pos in points[i0:i1]:
-            co = view3d_utils.location_3d_to_region_2d(region, rv3d, pos)
-            if co is None:
+        first_index, end_index, _start, _end = curve.display_range(wm, [frame for frame, _position in points], now)
+        for frame, position in points[first_index:end_index]:
+            on_screen = view3d_utils.location_3d_to_region_2d(region, rv3d, position)
+            if on_screen is None:
                 continue
-            d = (co - mouse).length
-            if d < best_d:
-                best, best_d = (ob, bone, frame), d
+            distance = (on_screen - mouse).length
+            if distance < best_d:
+                best, best_d = (obj, bone, frame), distance
     return best
 
 
-def insert_keys_on_path(ob, bone, frame):
+def insert_keys_on_path(obj, bone, frame):
     """Key every transform channel of a bone / object on frame with its curve's value; the keys on that frame
     end up selected. Returns (new keys, channels)."""
-    fcs = transform_fcurves(ob, bone)
+    fcurve_list = transform_fcurves(obj, bone)
     added = 0
-    for fc in fcs:
-        kps = fc.keyframe_points
-        n = len(kps)
-        if n:
-            zeros = [False] * n
-            kps.foreach_set("select_control_point", zeros)
-            kps.foreach_set("select_left_handle", zeros)
-            kps.foreach_set("select_right_handle", zeros)
-        kp = next((k for k in kps if abs(k.co[0] - frame) < 0.5), None)
-        if kp is None:
-            kp = kps.insert(frame, fc.evaluate(frame), options={'FAST'})
+    for fcurve in fcurve_list:
+        keys = fcurve.keyframe_points
+        key_count = len(keys)
+        if key_count:
+            zeros = [False] * key_count
+            keys.foreach_set("select_control_point", zeros)
+            keys.foreach_set("select_left_handle", zeros)
+            keys.foreach_set("select_right_handle", zeros)
+        key = next((candidate for candidate in keys if abs(candidate.co[0] - frame) < 0.5), None)
+        if key is None:
+            key = keys.insert(frame, fcurve.evaluate(frame), options={'FAST'})
             added += 1
-        kp.select_control_point = kp.select_left_handle = kp.select_right_handle = True
-        fc.update()
-    return added, len(fcs)
+        key.select_control_point = key.select_left_handle = key.select_right_handle = True
+        fcurve.update()
+    return added, len(fcurve_list)
 
 
 def clear_native_paths(context, only_selected):
@@ -188,8 +188,8 @@ you animate"""
 
     @classmethod
     def poll(cls, context):
-        ob = context.active_object
-        return ob is not None and ob.mode in {'POSE', 'OBJECT'}
+        obj = context.active_object
+        return obj is not None and obj.mode in {'POSE', 'OBJECT'}
 
     def execute(self, context):
         targets = curve.selection_targets(context)
@@ -199,7 +199,7 @@ you animate"""
         curve.create_paths(context, targets)
         if context.window_manager.auto_update_active:
             curve.start_auto_update()
-        self.report({'INFO'}, "Motion path on %s" % handles.describe([(o.name, b) for o, b in targets]))
+        self.report({'INFO'}, "Motion path on %s" % handles.describe([(obj.name, bone) for obj, bone in targets]))
         return {'FINISHED'}
 
 
@@ -217,9 +217,9 @@ class RIGKIT_OT_path_clear(bpy.types.Operator):
         return "Delete every motion path" if props.all else cls.__doc__
 
     def execute(self, context):
-        n = curve.clear_paths(context, only_selected=not self.all)
+        cleared = curve.clear_paths(context, only_selected=not self.all)
         clear_native_paths(context, only_selected=not self.all)
-        self.report({'INFO'}, "Deleted %d motion path%s" % (n, "" if n == 1 else "s"))
+        self.report({'INFO'}, "Deleted %d motion path%s" % (cleared, "" if cleared == 1 else "s"))
         return {'FINISHED'}
 
 
@@ -302,22 +302,22 @@ class RIGKIT_OT_path_insert_run(bpy.types.Operator):
         hit = path_point_at_mouse(context, event, view)
         if hit is None:
             return {'PASS_THROUGH'}
-        ob, bone, frame = hit
+        obj, bone, frame = hit
         try:
-            added, channels = insert_keys_on_path(ob, bone, frame)
-        except Exception as e:
-            self.report({'WARNING'}, "Could not insert keys: %s" % e)
+            added, channels = insert_keys_on_path(obj, bone, frame)
+        except Exception as error:
+            self.report({'WARNING'}, "Could not insert keys: %s" % error)
             return {'RUNNING_MODAL'}
         if not channels:
-            self.report({'WARNING'}, "%s has no keyed transform channels" % (bone or ob.name))
+            self.report({'WARNING'}, "%s has no keyed transform channels" % (bone or obj.name))
             return {'RUNNING_MODAL'}
-        key = (ob.name, bone)
+        key = (obj.name, bone)
         if added:
             try:
                 bpy.ops.ed.undo_push(message="Insert Keys on Path")
             except Exception:
                 pass
-        curve.poll_changes({ob.name}, force=True)
+        curve.poll_changes({obj.name}, force=True)
         curve.update_paths(keys={key}, refine=False, bake_missing=False)
         curve.refresh_keys(key)
         if context.window_manager.direct_manipulation_active:
@@ -328,7 +328,7 @@ class RIGKIT_OT_path_insert_run(bpy.types.Operator):
     def execute(self, context):
         obj = context.active_object
         if obj is not None and obj.mode in {'POSE', 'OBJECT'}:
-            missing = [(o, b) for o, b in curve.selection_targets(context) if curve.find_path(o, b) is None]
+            missing = [(target_obj, bone) for target_obj, bone in curve.selection_targets(context) if curve.find_path(target_obj, bone) is None]
             if missing:
                 curve.create_paths(context, missing)
         context.window_manager.modal_handler_add(self)
@@ -466,54 +466,54 @@ def header(context):
     return {"on": context.window_manager.mpp_show_paths, "action": _toggle("mpp_show_paths")}
 
 
-def build(B, context):
+def build(builder, context):
     if _skipped:
-        B.text("The separate Motion Path Pro add-on is still on. Turn it off in Preferences > Add-ons, "
+        builder.text("The separate Motion Path Pro add-on is still on. Turn it off in Preferences > Add-ons, "
                "then turn Mastery off and on.", color="text")
         return
     wm = context.window_manager
-    no = {"disabled": True}
+    disabled = {"disabled": True}
     targets = curve.selection_targets(context)
-    keys = [(o.name, b) for o, b in targets]
-    with_path = [k for k, t in zip(keys, targets) if curve.find_path(*t) is not None]
+    keys = [(obj.name, bone) for obj, bone in targets]
+    with_path = [key for key, target in zip(keys, targets) if curve.find_path(*target) is not None]
     n_paths = len(curve.path_objects())
 
-    B.block("Path of " + hud.plain(handles.describe(keys).strip('"')) if keys else "Select a bone", 204.0)
-    make = ({"style": "primary"} if len(with_path) < len(keys) else {}) if keys else no
-    B.buttons([
+    builder.block("Path of " + hud.plain(handles.describe(keys).strip('"')) if keys else "Select a bone", 204.0)
+    make = ({"style": "primary"} if len(with_path) < len(keys) else {}) if keys else disabled
+    builder.buttons([
         ("path:make", "Make path", ("op", "rig_kit.path_make", {}), make),
-        ("path:update", "Update", ("op", "motion_path.curve_update", {}), {} if n_paths else no),
-        ("path:clear", "Clear", ("op", "rig_kit.path_clear", {"all": False}), {} if with_path else no),
-        ("path:clear_all", "Clear all", ("op", "rig_kit.path_clear", {"all": True}), {} if n_paths else no),
+        ("path:update", "Update", ("op", "motion_path.curve_update", {}), {} if n_paths else disabled),
+        ("path:clear", "Clear", ("op", "rig_kit.path_clear", {"all": False}), {} if with_path else disabled),
+        ("path:clear_all", "Clear all", ("op", "rig_kit.path_clear", {"all": True}), {} if n_paths else disabled),
     ], cols=2)
-    B.switch("path:live", "Update live", wm.auto_update_active, _toggle("auto_update_active"))
-    B.block("Editing", 194.0)
-    B.switch("path:edit", "Edit keys on path", wm.direct_manipulation_active,
+    builder.switch("path:live", "Update live", wm.auto_update_active, _toggle("auto_update_active"))
+    builder.block("Editing", 194.0)
+    builder.switch("path:edit", "Edit keys on path", wm.direct_manipulation_active,
              ("op", "motion_path.direct_manipulation_toggle", {}))
-    B.switch("path:insert", "Insert keys on click", wm.anim_deactivate_keyframe_operator,
+    builder.switch("path:insert", "Insert keys on click", wm.anim_deactivate_keyframe_operator,
              ("op", "rig_kit.path_insert", {}))
-    B.switch("path:offset", "Smart offset", wm.generic_offest_active, ("op", "rig_kit.path_offset", {}))
+    builder.switch("path:offset", "Smart offset", wm.generic_offest_active, ("op", "rig_kit.path_offset", {}))
     if wm.direct_manipulation_active:
-        B.block("Keys you can drag", 150.0)
-        B.buttons([
+        builder.block("Keys you can drag", 150.0)
+        builder.buttons([
             ("path:h_add", "Add selected", ("op", "motion_path.handles_add_selected", {}), {}),
             ("path:h_remove", "Remove selected", ("op", "motion_path.handles_remove_selected", {}), {}),
         ])
-    B.block("Handles", 310.0)
-    B.segmented("path:ht", HANDLE_OPTS, wm.handle_type, _setter("handle_type"))
-    B.buttons([
+    builder.block("Handles", 310.0)
+    builder.segmented("path:ht", HANDLE_OPTS, wm.handle_type, _setter("handle_type"))
+    builder.buttons([
         ("path:ht_sel", "Set on selected", ("op", "motion_path.set_handle_type", {"handle_type": wm.handle_type}), {}),
         ("path:ht_all", "Set on all", ("op", "motion_path.set_handle_type_all", {"handle_type": wm.handle_type}), {}),
     ])
     around = wm.mpp_display_type == 'CURRENT_FRAME'
-    B.block("Show", 264.0 if around else 204.0)
-    B.segmented("path:range", RANGE_OPTS, wm.mpp_display_type, _setter("mpp_display_type"))
+    builder.block("Show", 264.0 if around else 204.0)
+    builder.segmented("path:range", RANGE_OPTS, wm.mpp_display_type, _setter("mpp_display_type"))
     if around:
-        B.steppers([("path:before", "Before", wm.mpp_frames_before, _stepper("mpp_frames_before")),
+        builder.steppers([("path:before", "Before", wm.mpp_frames_before, _stepper("mpp_frames_before")),
                     ("path:after", "After", wm.mpp_frames_after, _stepper("mpp_frames_after"))])
-    B.switch("path:keynums", "Key frame numbers", wm.mpp_show_keyframe_numbers, _toggle("mpp_show_keyframe_numbers"))
+    builder.switch("path:keynums", "Key frame numbers", wm.mpp_show_keyframe_numbers, _toggle("mpp_show_keyframe_numbers"))
     if wm.direct_manipulation_active:
-        B.note("Drag a key. Shift-click picks more, Shift-drag moves them together.")
+        builder.note("Drag a key. Shift-click picks more, Shift-drag moves them together.")
 
 
 # ---------------------------------------------------------------- settings + register

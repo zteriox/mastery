@@ -28,10 +28,10 @@ end
 local function animatorOf(model: Model): Animator?
 	local host: Instance? = model:FindFirstChildOfClass("Humanoid") or model:FindFirstChildOfClass("AnimationController")
 	if not host then
-		local ac = Instance.new("AnimationController")
-		ac.Name = "AnimationController"
-		ac.Parent = model
-		host = ac
+		local controller = Instance.new("AnimationController")
+		controller.Name = "AnimationController"
+		controller.Parent = model
+		host = controller
 	end
 	local animator = (host :: Instance):FindFirstChildOfClass("Animator")
 	if not animator then
@@ -45,9 +45,9 @@ local function restJoints(model: Model?)
 	if not model then
 		return
 	end
-	for _, d in ipairs(model:GetDescendants()) do
-		if d:IsA("Motor6D") or d:IsA("Bone") or d:IsA("AnimationConstraint") then
-			(d :: any).Transform = CFrame.identity
+	for _, descendant in ipairs(model:GetDescendants()) do
+		if descendant:IsA("Motor6D") or descendant:IsA("Bone") or descendant:IsA("AnimationConstraint") then
+			(descendant :: any).Transform = CFrame.identity
 		end
 	end
 end
@@ -73,46 +73,46 @@ function Preview:_show()
 end
 
 -- Load kfs on model and start playing (keeps the time and play / pause when `keepTime` and the rig is the same).
-function Preview:load(model: Model, kfs: KeyframeSequence, keepTime: boolean?)
+function Preview:load(model: Model, sequence: KeyframeSequence, keepTime: boolean?)
 	local keep = keepTime and self.track and self.model == model
-	local at = if keep then self.time else 0
+	local startAt = if keep then self.time else 0
 	local playing = if keep then self.playing else true
 	local back = if keep then self.back else false
 	self:stop()
 	self.model = model
 	self.animator = animatorOf(model)
 	local anim = Instance.new("Animation")
-	anim.AnimationId = ClipProvider:RegisterAnimationClip(kfs)
+	anim.AnimationId = ClipProvider:RegisterAnimationClip(sequence)
 	local track = (self.animator :: Animator):LoadAnimation(anim)
 	track.Looped = true
 	self.track = track
-	local len = 0
-	for _, kf in ipairs(kfs:GetKeyframes()) do
-		len = math.max(len, (kf :: Keyframe).Time)
+	local length = 0
+	for _, keyframe in ipairs(sequence:GetKeyframes()) do
+		length = math.max(length, (keyframe :: Keyframe).Time)
 	end
-	self.length = len
-	self.time = math.min(at, len)
+	self.length = length
+	self.time = math.min(startAt, length)
 	self.playing, self.back = playing, back
 	self:_show()
-	self._beat = RunService.Heartbeat:Connect(function(dt)
-		self:_step(dt)
+	self._beat = RunService.Heartbeat:Connect(function(delta)
+		self:_step(delta)
 	end)
 end
 
-function Preview:_step(dt: number)
+function Preview:_step(delta: number)
 	if self.playing then
-		local t = self.time + dt * self.speed * (if self.back then -1 else 1)
+		local time = self.time + delta * self.speed * (if self.back then -1 else 1)
 		if self.length <= 0 then
-			t = 0
-		elseif t < 0 or t >= self.length then
+			time = 0
+		elseif time < 0 or time >= self.length then
 			if self.loop then
-				t %= self.length
+				time %= self.length
 			else
-				t = math.clamp(t, 0, self.length)
+				time = math.clamp(time, 0, self.length)
 				self.playing = false
 			end
 		end
-		self.time = t
+		self.time = time
 	end
 	self:_show()
 	self:_tick()
@@ -145,10 +145,10 @@ function Preview:replay()
 end
 
 -- Go to a time and hold there.
-function Preview:seek(t: number)
+function Preview:seek(time: number)
 	if self.track then
 		self.playing = false
-		self.time = math.clamp(t, 0, self.length)
+		self.time = math.clamp(time, 0, self.length)
 		self:_show()
 		self:_tick()
 	end
@@ -157,11 +157,11 @@ end
 -- The loaded animation as one key per frame, read off the rig itself, so easing comes out as Roblox plays it.
 -- names: the channels to read. -> Blender's animation JSON
 function Preview:bake(rig: any, names: { [string]: boolean }, fps: number): any
-	local was = self.time
+	local timeBefore = self.time
 	local frames = {}
-	local n = math.max(1, math.round(self.length * fps))
-	for i = 0, n do
-		self.time = math.min(i / fps, self.length)
+	local frameCount = math.max(1, math.round(self.length * fps))
+	for frame = 0, frameCount do
+		self.time = math.min(frame / fps, self.length)
 		self:_show()
 		local state = {}
 		for name in pairs(names) do
@@ -174,7 +174,7 @@ function Preview:bake(rig: any, names: { [string]: boolean }, fps: number): any
 		end
 		table.insert(frames, { t = self.time, kf = state })
 	end
-	self.time = was
+	self.time = timeBefore
 	self:_show()
 	return { t = self.length, kfs = frames, is_deform_rig = rig.isDeform, is_deform_bone_rig = rig.isDeform }
 end

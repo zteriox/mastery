@@ -23,12 +23,15 @@ import json
 import math
 
 import bpy
+from bpy.app.handlers import persistent
 from mathutils import Matrix, Vector
 
 from . import curves, dock_icons, fk_handles, hud, leg_ik, switching
 from .switching import SwitchError, mode_props
 
-CTRL, MCH = "CTRL-", "MCH-"
+from .rig_names import CTRL, bone_of_ring, old_ring_name, ring_name
+
+MCH = "MCH-"
 IK_CTRL = (CTRL + "IK-", CTRL + "Pole-", CTRL + "Hip-")
 FLAG = "rigkit_control"   # on every bone this module adds: the exporter and Studio skip them
 
@@ -53,14 +56,14 @@ ADDED = {"Controls", "IK Controls", "Mechanism", "Roblox parts"}   # the bone co
 
 def rig_of(context):
     """The active armature, or the one picked for Studio."""
-    ob = context.active_object
-    if ob is not None and ob.type == 'ARMATURE':
-        return ob
-    if ob is not None and ob.find_armature() is not None:
-        return ob.find_armature()
-    s = getattr(context.scene, "rbx_anim_settings", None)
-    ob = context.scene.objects.get(s.rbx_anim_armature) if s is not None and s.rbx_anim_armature else None
-    return ob if ob is not None and ob.type == 'ARMATURE' else None
+    active = context.active_object
+    if active is not None and active.type == 'ARMATURE':
+        return active
+    if active is not None and active.find_armature() is not None:
+        return active.find_armature()
+    settings = getattr(context.scene, "rbx_anim_settings", None)
+    active = context.scene.objects.get(settings.rbx_anim_armature) if settings is not None and settings.rbx_anim_armature else None
+    return active if active is not None and active.type == 'ARMATURE' else None
 
 
 def has_controls(obj):
@@ -72,9 +75,9 @@ def own_controls(obj):
     to be what you pose, so a rig whose legs copy something else is not one."""
     if obj is None or has_controls(obj) or kind_of(obj) != "R6":
         return False
-    legs = [obj.pose.bones.get(n) for n in ("Left Leg", "Right Leg")]
-    return all(pb is not None and (pb.parent is None or pb.custom_shape is not None)
-               and not any(c.type in {'COPY_TRANSFORMS', 'IK'} and not c.mute for c in pb.constraints) for pb in legs)
+    legs = [obj.pose.bones.get(name) for name in ("Left Leg", "Right Leg")]
+    return all(pose_bone is not None and (pose_bone.parent is None or pose_bone.custom_shape is not None)
+               and not any(constraint.type in {'COPY_TRANSFORMS', 'IK'} and not constraint.mute for constraint in pose_bone.constraints) for pose_bone in legs)
 
 
 POSING = {'COPY_TRANSFORMS', 'COPY_ROTATION', 'COPY_LOCATION', 'IK', 'SPLINE_IK', 'DAMPED_TRACK', 'LOCKED_TRACK',
@@ -86,23 +89,23 @@ def posed_by(obj):
     controls for it, or another one it copies. None for a plain rig, and for the ones Mastery knows."""
     if obj is None or has_controls(obj) or own_controls(obj):
         return None
-    for pb in obj.pose.bones:
-        for c in pb.constraints:
-            if c.type not in POSING or c.mute or c.influence <= 0 or c.name.startswith("DP_"):   # Parent's own are fine
+    for pose_bone in obj.pose.bones:
+        for constraint in pose_bone.constraints:
+            if constraint.type not in POSING or constraint.mute or constraint.influence <= 0 or constraint.name.startswith("DP_"):   # Parent's own are fine
                 continue
-            aims = [t.target for t in c.targets] if c.type == 'ARMATURE' else [getattr(c, "target", None)]
-            aim = next((a for a in aims if a is not None and a.type == 'ARMATURE'), None)
+            aims = [target.target for target in constraint.targets] if constraint.type == 'ARMATURE' else [getattr(constraint, "target", None)]
+            aim = next((candidate for candidate in aims if candidate is not None and candidate.type == 'ARMATURE'), None)
             if aim is not None:
                 return aim
     return None
 
 
-def _copied(obj, n):
+def _copied(obj, name):
     """The bone of the same rig that a bone copies, or None."""
-    pb = obj.pose.bones.get(n)
-    for c in pb.constraints if pb is not None else ():
-        if c.type == 'COPY_TRANSFORMS' and not c.mute and c.influence > 0.99 and c.target == obj and c.subtarget in obj.pose.bones:
-            return c.subtarget
+    pose_bone = obj.pose.bones.get(name)
+    for constraint in pose_bone.constraints if pose_bone is not None else ():
+        if constraint.type == 'COPY_TRANSFORMS' and not constraint.mute and constraint.influence > 0.99 and constraint.target == obj and constraint.subtarget in obj.pose.bones:
+            return constraint.subtarget
     return None
 
 
@@ -115,15 +118,15 @@ def own_ik_legs(obj):
 
 
 def _ik_ways(obj):
-    pbs = obj.pose.bones
-    if any(_copied(obj, n) for n in ("Torso", "Head", "Left Arm", "Right Arm")):
+    pose_bones = obj.pose.bones
+    if any(_copied(obj, name) for name in ("Torso", "Head", "Left Arm", "Right Arm")):
         return None   # the whole body follows something
-    body = pbs.get("Torso")
-    stop = {body.name, *(b.name for b in body.parent_recursive)} if body is not None else set()
-    master = pbs.get(_master_of(obj)) if body is not None and all(ns[0] in pbs for ns in R6_LIMBS.values()) else None
+    body = pose_bones.get("Torso")
+    stop = {body.name, *(bone.name for bone in body.parent_recursive)} if body is not None else set()
+    master = pose_bones.get(_master_of(obj)) if body is not None and all(limb_bones[0] in pose_bones for limb_bones in R6_LIMBS.values()) else None
     if master is not None:
-        stop |= {master.name, *(b.name for b in master.parent_recursive)}
-    out = {}
+        stop |= {master.name, *(bone.name for bone in master.parent_recursive)}
+    ways = {}
     for (side, limb), (leg,) in R6_LIMBS.items():
         if limb != "leg":
             continue
@@ -131,29 +134,29 @@ def _ik_ways(obj):
         if end is None or end.startswith((CTRL, MCH)):
             return None
         solvers = []
-        for pb in pbs:
-            for c in pb.constraints:
-                if c.type == 'IK' and c.target == obj and not c.mute and not c.name.startswith("RK-"):
-                    chain = [pb, *pb.parent_recursive]
-                    solvers.append((c, [b.name for b in chain[:c.chain_count or len(chain)]]))
+        for pose_bone in pose_bones:
+            for constraint in pose_bone.constraints:
+                if constraint.type == 'IK' and constraint.target == obj and not constraint.mute and not constraint.name.startswith("RK-"):
+                    chain = [pose_bone, *pose_bone.parent_recursive]
+                    solvers.append((constraint, [bone.name for bone in chain[:constraint.chain_count or len(chain)]]))
         found, todo = set(), [end]
         while todo:   # back from the end: parents, what constraints aim at, and the solvers that move any of it
-            n = todo.pop()
-            if n in found or n in stop or n not in pbs:
+            name = todo.pop()
+            if name in found or name in stop or name not in pose_bones:
                 continue
-            found.add(n)
-            todo += [pbs[n].parent.name] if pbs[n].parent is not None else []
-            todo += [c.subtarget for c in pbs[n].constraints if getattr(c, "target", None) == obj and getattr(c, "subtarget", "")
-                     and not c.name.startswith("RK-")]
-            for c, chain in solvers:
-                if n in chain:
-                    todo += [*chain, c.subtarget, c.pole_subtarget]
-        ik = next(((c, chain) for c, chain in solvers if found & set(chain)), None)
-        if ik is None or ik[0].subtarget not in found:
+            found.add(name)
+            todo += [pose_bones[name].parent.name] if pose_bones[name].parent is not None else []
+            todo += [constraint.subtarget for constraint in pose_bones[name].constraints if getattr(constraint, "target", None) == obj and getattr(constraint, "subtarget", "")
+                     and not constraint.name.startswith("RK-")]
+            for constraint, chain in solvers:
+                if name in chain:
+                    todo += [*chain, constraint.subtarget, constraint.pole_subtarget]
+        solver = next(((constraint, chain) for constraint, chain in solvers if found & set(chain)), None)
+        if solver is None or solver[0].subtarget not in found:
             return None
-        out["%s_%s" % (side, limb)] = {"leg": leg, "end": end, "foot": ik[0].subtarget, "pole": ik[0].pole_subtarget,
-                                       "hip": ik[1][-1], "bones": sorted(found)}
-    return out
+        ways["%s_%s" % (side, limb)] = {"leg": leg, "end": end, "foot": solver[0].subtarget, "pole": solver[0].pole_subtarget,
+                                       "hip": solver[1][-1], "bones": sorted(found)}
+    return ways
 
 
 # AySplash's R15 rig: per limb its switch on the bone Settings and what it says in IK, the same for "the foot / hand turns
@@ -168,8 +171,8 @@ def own_switches(obj):
     """Whether this is AySplash's R15 rig, with the switches it came with."""
     if obj is None or has_controls(obj) or kind_of(obj) != "R15" or "Settings" not in obj.pose.bones:
         return False
-    s = obj.pose.bones["Settings"]
-    return all(a in s and b in s and h in obj.pose.bones and p in obj.pose.bones for a, _, b, _, h, p in OWN_SWITCHES.values())
+    settings = obj.pose.bones["Settings"]
+    return all(switch in settings and follow in settings and handle in obj.pose.bones and pole in obj.pose.bones for switch, _, follow, _, handle, pole in OWN_SWITCHES.values())
 
 
 def kind_of(obj):
@@ -183,23 +186,23 @@ def kind_of(obj):
 
 def joints(obj):
     """The bones that get a ring: the ones Roblox animates. Not the root, accessories or prop bones."""
-    return [b for b in obj.data.bones if b.parent is not None and not b.get(FLAG) and not b.get("rigkit_prop")
-            and b.get("is_transformable", True)]
+    return [bone for bone in obj.data.bones if bone.parent is not None and not bone.get(FLAG) and not bone.get("rigkit_prop")
+            and bone.get("is_transformable", True)]
 
 
-def depth(b):
-    return len(b.parent_recursive)
+def depth(bone):
+    return len(bone.parent_recursive)
 
 
 def set_mode(obj, mode):
-    cur = bpy.context.object
-    if cur is not None and cur != obj and cur.mode != 'OBJECT':
+    current = bpy.context.object
+    if current is not None and current != obj and current.mode != 'OBJECT':
         bpy.ops.object.mode_set(mode='OBJECT')
-    vl = bpy.context.view_layer
-    if vl.objects.active != obj:
-        for o in list(vl.objects.selected):
-            o.select_set(False)
-        vl.objects.active = obj
+    view_layer = bpy.context.view_layer
+    if view_layer.objects.active != obj:
+        for other in list(view_layer.objects.selected):
+            other.select_set(False)
+        view_layer.objects.active = obj
     obj.select_set(True)
     if obj.mode != mode:
         bpy.ops.object.mode_set(mode=mode)
@@ -208,32 +211,32 @@ def set_mode(obj, mode):
 def part_frame(obj, name):
     """A part in armature space: (middle, up, front), from the CFrame the importer left on its bone."""
     from .roblox.core.constants import get_transform_to_blender
-    b = obj.data.bones[name]
-    if "transform" in b:
-        m = get_transform_to_blender() @ Matrix(b["transform"])
-        r = m.to_3x3()
-        return m.translation.copy(), (r @ Vector((0, 1, 0))).normalized(), (r @ Vector((0, 0, -1))).normalized()
-    return (b.head_local + b.tail_local) / 2, Vector((0, 0, 1)), Vector((0, -1, 0))
+    bone = obj.data.bones[name]
+    if "transform" in bone:
+        matrix = get_transform_to_blender() @ Matrix(bone["transform"])
+        rotation = matrix.to_3x3()
+        return matrix.translation.copy(), (rotation @ Vector((0, 1, 0))).normalized(), (rotation @ Vector((0, 0, -1))).normalized()
+    return (bone.head_local + bone.tail_local) / 2, Vector((0, 0, 1)), Vector((0, -1, 0))
 
 
 def stud(obj):
     """One stud in armature units, read off the rig: R6 legs stand one apart, an R15 ankle hangs 1.8 below the hip."""
-    b = obj.data.bones
-    if "Left Leg" in b and "Right Leg" in b:
+    bones = obj.data.bones
+    if "Left Leg" in bones and "Right Leg" in bones:
         return max((part_frame(obj, "Left Leg")[0] - part_frame(obj, "Right Leg")[0]).length, 1e-3)
-    if "LeftUpperLeg" in b and "LeftFoot" in b:
-        return max((b["LeftUpperLeg"].head_local - b["LeftFoot"].head_local).length / 1.8, 1e-3)
+    if "LeftUpperLeg" in bones and "LeftFoot" in bones:
+        return max((bones["LeftUpperLeg"].head_local - bones["LeftFoot"].head_local).length / 1.8, 1e-3)
     return 1.0
 
 
 def ground(obj):
     """Height of the soles, in armature space."""
-    inv = obj.matrix_world.inverted()
-    low = [(inv @ o.matrix_world @ Vector(c)).z
-           for o in bpy.context.scene.objects if o.type == 'MESH'
-           and (o.parent == obj or any(getattr(c, "target", None) == obj for c in o.constraints))
-           for c in o.bound_box]
-    return min(low) if low else 0.0
+    to_armature = obj.matrix_world.inverted()
+    heights = [(to_armature @ mesh.matrix_world @ Vector(corner)).z
+               for mesh in bpy.context.scene.objects if mesh.type == 'MESH'
+               and (mesh.parent == obj or any(getattr(constraint, "target", None) == obj for constraint in mesh.constraints))
+               for corner in mesh.bound_box]
+    return min(heights) if heights else 0.0
 
 
 # ---------------------------------------------------------------- the shapes you click
@@ -243,52 +246,52 @@ def widget(kind):
     obj = bpy.data.objects.get(name)
     if obj is not None:
         return obj
-    v, e, f = [], [], []
+    verts, edges, faces = [], [], []
     if kind in fk_handles.SHAPES:
-        v, e, f = fk_handles.SHAPES[kind]
+        verts, edges, faces = fk_handles.SHAPES[kind]
     elif kind in ("circle", "root"):
-        n, r = 32, 1.0 if kind == "circle" else 1.6
-        v = [(math.cos(2 * math.pi * i / n) * r, 0.0, math.sin(2 * math.pi * i / n) * r) for i in range(n)]
-        e = [(i, (i + 1) % n) for i in range(n)]
+        count, radius = 32, 1.0 if kind == "circle" else 1.6
+        verts = [(math.cos(2 * math.pi * i / count) * radius, 0.0, math.sin(2 * math.pi * i / count) * radius) for i in range(count)]
+        edges = [(i, (i + 1) % count) for i in range(count)]
         if kind == "root":
-            v += [(0, 0, -r - 0.6), (-0.35, 0, -r - 0.15), (0.35, 0, -r - 0.15)]
-            e += [(n, n + 1), (n, n + 2)]
+            verts += [(0, 0, -radius - 0.6), (-0.35, 0, -radius - 0.15), (0.35, 0, -radius - 0.15)]
+            edges += [(count, count + 1), (count, count + 2)]
     elif kind == "cube":   # solid, like the ones on ikrig.blend
-        v = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)]
-        f = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+        verts = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)]
+        faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
     elif kind == "box":
-        v = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.15, 0.8) for z in (-0.5, 0.5)]
-        e = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
+        verts = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.15, 0.8) for z in (-0.5, 0.5)]
+        edges = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
     elif kind == "pole":
-        s = 0.4
-        v = [(s, 0, 0), (-s, 0, 0), (0, s, 0), (0, -s, 0), (0, 0, s), (0, 0, -s)]
-        e = [(0, 2), (2, 1), (1, 3), (3, 0), (0, 4), (4, 1), (1, 5), (5, 0), (2, 4), (4, 3), (3, 5), (5, 2)]
+        size = 0.4
+        verts = [(size, 0, 0), (-size, 0, 0), (0, size, 0), (0, -size, 0), (0, 0, size), (0, 0, -size)]
+        edges = [(0, 2), (2, 1), (1, 3), (3, 0), (0, 4), (4, 1), (1, 5), (5, 0), (2, 4), (4, 3), (3, 5), (5, 2)]
     else:  # prop: a cross at the grip and a line out of it
-        v = [(-0.35, 0, 0), (0.35, 0, 0), (0, 0, -0.35), (0, 0, 0.35), (0, 0, 0), (0, 1, 0)]
-        e = [(0, 1), (2, 3), (4, 5)]
-    me = bpy.data.meshes.new(name)
-    me.from_pydata(v, e, f)
-    obj = bpy.data.objects.new(name, me)  # in no collection: a custom shape needs none, and the scene stays clean
+        verts = [(-0.35, 0, 0), (0.35, 0, 0), (0, 0, -0.35), (0, 0, 0.35), (0, 0, 0), (0, 1, 0)]
+        edges = [(0, 1), (2, 3), (4, 5)]
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(verts, edges, faces)
+    obj = bpy.data.objects.new(name, mesh)  # in no collection: a custom shape needs none, and the scene stays clean
     obj.use_fake_user = True
     return obj
 
 
-def _style(pb, shape, color, size):
-    pb.custom_shape = widget(shape)
-    pb.custom_shape_scale_xyz = (size, size, size)
-    pb.use_custom_shape_bone_size = True
-    pb.color.palette = color
+def _style(pose_bone, shape, color, size):
+    pose_bone.custom_shape = widget(shape)
+    pose_bone.custom_shape_scale_xyz = (size, size, size)
+    pose_bone.use_custom_shape_bone_size = True
+    pose_bone.color.palette = color
 
 
 def _collection(arm, name, visible):
-    c = arm.collections_all.get(name) or arm.collections.new(name)
-    c.is_visible = visible
-    return c
+    collection = arm.collections_all.get(name) or arm.collections.new(name)
+    collection.is_visible = visible
+    return collection
 
 
 def _side(name):
-    n = name.lower()
-    return "L" if n.startswith("left") else "R" if n.startswith("right") else "C"
+    lower = name.lower()
+    return "L" if lower.startswith("left") else "R" if lower.startswith("right") else "C"
 
 
 # ---------------------------------------------------------------- building
@@ -299,19 +302,19 @@ def _pole_angle(base, ik, pole):
     flat = normal.cross(axis)
     if flat.length < 1e-6:
         return 0.0
-    a = base.x_axis.angle(flat)
-    return -a if base.x_axis.cross(flat).angle(axis) < 1 else a
+    angle = base.x_axis.angle(flat)
+    return -angle if base.x_axis.cross(flat).angle(axis) < 1 else angle
 
 
 def _drive(obj, owner, expr, path="influence", **props):
-    drv = owner.driver_add(path).driver
-    drv.type = 'SCRIPTED'
+    driver = owner.driver_add(path).driver
+    driver.type = 'SCRIPTED'
     for name, prop in props.items():
-        var = drv.variables.new()
-        var.name = name
-        var.targets[0].id = obj
-        var.targets[0].data_path = '["%s"]' % prop
-    drv.expression = expr
+        variable = driver.variables.new()
+        variable.name = name
+        variable.targets[0].id = obj
+        variable.targets[0].data_path = '["%s"]' % prop
+    driver.expression = expr
 
 
 def _prop(obj, name, value, text):
@@ -319,195 +322,195 @@ def _prop(obj, name, value, text):
     obj.id_properties_ui(name).update(min=0.0, max=1.0, description=text)
 
 
-def _maker(eb):
+def _maker(edit_bones):
     def new(name, head, tail, parent=None, like=None):
-        b = eb.new(name)
-        b.head, b.tail = head, tail
+        bone = edit_bones.new(name)
+        bone.head, bone.tail = head, tail
         if like is not None:
-            b.matrix = like.matrix.copy()
-            b.length = like.length
-        b.parent = parent
-        b.use_deform = False
-        b[FLAG] = 1
-        return b
+            bone.matrix = like.matrix.copy()
+            bone.length = like.length
+        bone.parent = parent
+        bone.use_deform = False
+        bone[FLAG] = 1
+        return bone
     return new
 
 
-def _ring(obj, n, s):
+def _ring(obj, name, stud_size):
     """A ring that lies flat whatever way the joint points, around the middle of the part."""
-    pb = obj.pose.bones[CTRL + n]
-    _style(pb, "circle", COLORS[_side(n)], (1.3 if "orso" in n else 0.8) * s / max(pb.bone.length, 1e-4))
-    local = pb.bone.matrix_local
-    pb.custom_shape_rotation_euler = (local.to_3x3().inverted() @ Matrix.Rotation(math.radians(90), 3, 'X')).to_euler()
-    pb.custom_shape_translation = local.inverted() @ part_frame(obj, n)[0]
+    pose_bone = obj.pose.bones[ring_name(name)]
+    _style(pose_bone, "circle", COLORS[_side(name)], (1.3 if "orso" in name else 0.8) * stud_size / max(pose_bone.bone.length, 1e-4))
+    local = pose_bone.bone.matrix_local
+    pose_bone.custom_shape_rotation_euler = (local.to_3x3().inverted() @ Matrix.Rotation(math.radians(90), 3, 'X')).to_euler()
+    pose_bone.custom_shape_translation = local.inverted() @ part_frame(obj, name)[0]
 
 
-def _follow(obj, n, torso, root):
+def _follow(obj, name, torso, root):
     """An FK leg goes with the torso, or with the rig's root: rk_unparent says which."""
-    for sub, expr, label in ((torso, "1 - u", "Torso"), (root, "u", "Root")):
-        if sub not in obj.pose.bones:
+    for subtarget, expr, label in ((torso, "1 - u", "Torso"), (root, "u", "Root")):
+        if subtarget not in obj.pose.bones:
             continue
-        c = obj.pose.bones[CTRL + n].constraints.new('CHILD_OF')
-        c.name, c.target, c.subtarget = "RK-Follow " + label, obj, sub
-        c.inverse_matrix = obj.data.bones[sub].matrix_local.inverted()
-        _drive(obj, c, expr, u="rk_unparent")
+        constraint = obj.pose.bones[ring_name(name)].constraints.new('CHILD_OF')
+        constraint.name, constraint.target, constraint.subtarget = "RK-Follow " + label, obj, subtarget
+        constraint.inverse_matrix = obj.data.bones[subtarget].matrix_local.inverted()
+        _drive(obj, constraint, expr, u="rk_unparent")
 
 
 def _copy(obj, owner, target, name):
-    c = obj.pose.bones[owner].constraints.new('COPY_TRANSFORMS')
-    c.name, c.target, c.subtarget = name, obj, target
-    return c
+    constraint = obj.pose.bones[owner].constraints.new('COPY_TRANSFORMS')
+    constraint.name, constraint.target, constraint.subtarget = name, obj, target
+    return constraint
 
 
 def build(obj):
     """Add the controls. An animation already on the rig moves onto them (a copy: the old action is kept)."""
     if own_controls(obj):
         raise RuntimeError("This rig has controls of its own. Click IK and it gets IK legs.")
-    by = posed_by(obj)
-    if by is not None:
-        raise RuntimeError("This rig has its own controls" if by == obj else "%s moves this rig: pose that one" % by.name)
+    poser = posed_by(obj)
+    if poser is not None:
+        raise RuntimeError("This rig has its own controls" if poser == obj else "%s moves this rig: pose that one" % poser.name)
     arm = obj.data
     kind = kind_of(obj)
-    s = stud(obj)
+    stud_size = stud(obj)
     floor = ground(obj)
-    limbs = {k: v for k, v in (R6_LIMBS if kind == "R6" else R15_LIMBS if kind == "R15" else {}).items()
-             if all(n in arm.bones for n in v)}
-    names = [b.name for b in sorted(joints(obj), key=depth)]
+    limbs = {limb_key: parts for limb_key, parts in (R6_LIMBS if kind == "R6" else R15_LIMBS if kind == "R15" else {}).items()
+             if all(name in arm.bones for name in parts)}
+    names = [bone.name for bone in sorted(joints(obj), key=depth)]
     if not names:
         raise RuntimeError("This armature has no bones to control.")
-    legs = [n for n in names if "leg" in n.lower() and "leg" not in arm.bones[n].parent.name.lower()]
-    parent_of = {n: arm.bones[n].parent.name for n in names}
+    legs = [name for name in names if "leg" in name.lower() and "leg" not in arm.bones[name].parent.name.lower()]
+    parent_of = {name: arm.bones[name].parent.name for name in names}
 
     shape = {}
-    for key, ns in limbs.items():
-        start = arm.bones[ns[0]].head_local.copy()
+    for key, limb_bones in limbs.items():
+        start = arm.bones[limb_bones[0]].head_local.copy()
         if kind == "R6":
-            mid, up, front = part_frame(obj, ns[0])
-            end = mid - up * s   # the sole, or the fist
+            mid, up, front = part_frame(obj, limb_bones[0])
+            end = mid - up * stud_size   # the sole, or the fist
             knee = (start + end) / 2
         else:
-            end, knee = arm.bones[ns[2]].head_local.copy(), arm.bones[ns[1]].head_local.copy()
-            front = part_frame(obj, ns[0])[2]
+            end, knee = arm.bones[limb_bones[2]].head_local.copy(), arm.bones[limb_bones[1]].head_local.copy()
+            front = part_frame(obj, limb_bones[0])[2]
         bend = front if key[1] == "leg" else -front
-        shape[key] = (start, knee + bend * NUDGE[kind] * s, end, bend)
+        shape[key] = (start, knee + bend * NUDGE[kind] * stud_size, end, bend)
 
-    part_frames = {ns[0]: part_frame(obj, ns[0]) for ns in limbs.values()}
+    part_frames = {limb_bones[0]: part_frame(obj, limb_bones[0]) for limb_bones in limbs.values()}
     action = obj.animation_data.action if obj.animation_data else None
     set_mode(obj, 'EDIT')
-    eb = arm.edit_bones
+    edit_bones = arm.edit_bones
 
-    new = _maker(eb)
-    g = Vector((0, 0, floor))
-    root = new(CTRL + "Root", g, g + Vector((0, 0, s)))
-    for n in names:
-        b = eb[n]
-        new(CTRL + n, b.head, b.tail, eb.get(CTRL + parent_of[n]) or root, like=b)
-    for n in legs:
-        eb[CTRL + n].parent = None   # follows the torso or the root, by constraint
+    new = _maker(edit_bones)
+    floor_point = Vector((0, 0, floor))
+    root = new(CTRL + "Root", floor_point, floor_point + Vector((0, 0, stud_size)))
+    for name in names:
+        bone = edit_bones[name]
+        new(ring_name(name), bone.head, bone.tail, edit_bones.get(ring_name(parent_of[name])) or root, like=bone)
+    for name in legs:
+        edit_bones[ring_name(name)].parent = None   # follows the torso or the root, by constraint
     made = {}
-    for (side, limb), ns in limbs.items():
+    for (side, limb), limb_bones in limbs.items():
         start, knee, end, bend = shape[(side, limb)]
         tag = "%s_%s" % (side, limb)
-        top = eb.get(CTRL + parent_of[ns[0]]) or root
+        top = edit_bones.get(ring_name(parent_of[limb_bones[0]])) or root
         if kind == "R6" and limb == "leg":
-            leg_ik.add_bones(new, eb[ns[0]], tag, part_frames[ns[0]], s, top, root)
+            leg_ik.add_bones(new, edit_bones[limb_bones[0]], tag, part_frames[limb_bones[0]], stud_size, top, root)
             continue
-        ik = new(CTRL + "IK-" + tag, end, end + Vector((0, 0, 0.6 * s)), root)
-        at = knee + bend * 2.5 * s
-        pole = new(CTRL + "Pole-" + tag, at, at + Vector((0, 0, 0.3 * s)), ik)
+        ik_bone = new(leg_ik.control_name("IK", tag), end, end + Vector((0, 0, 0.6 * stud_size)), root)
+        pole_at = knee + bend * 2.5 * stud_size
+        pole = new(leg_ik.control_name("Pole", tag), pole_at, pole_at + Vector((0, 0, 0.3 * stud_size)), ik_bone)
         upper = new(MCH + tag + "-Upper", start, knee, top)
         lower = new(MCH + tag + "-Lower", knee, end, upper)
         lower.use_connect = True
         if kind == "R15":
             lower.align_roll(-bend)   # the shin folds back, the forearm forward: that is a turn about its own +X
-        m = {"ik": ik.name, "pole": pole.name, "lower": lower.name, "angle": _pole_angle(upper, lower, at)}
+        ik_names = {"ik": ik_bone.name, "pole": pole.name, "lower": lower.name, "angle": _pole_angle(upper, lower, pole_at)}
         if kind == "R6":
             aim = new(MCH + tag + "-Aim", start, end, top)
-            m.update(aim=aim.name, aim_angle=_pole_angle(aim, aim, at),
-                     straight=new(MCH + tag + "-Straight", start, end, aim, like=eb[ns[0]]).name,
-                     bent=new(MCH + tag + "-Bent", start, end, lower, like=eb[ns[0]]).name)
+            ik_names.update(aim=aim.name, aim_angle=_pole_angle(aim, aim, pole_at),
+                     straight=new(MCH + tag + "-Straight", start, end, aim, like=edit_bones[limb_bones[0]]).name,
+                     bent=new(MCH + tag + "-Bent", start, end, lower, like=edit_bones[limb_bones[0]]).name)
         else:
-            m["blocks"] = [new(MCH + n + "-IK", start, end, p, like=eb[n]).name for n, p in zip(ns, (upper, lower, ik))]
-        made[(side, limb)] = m
+            ik_names["blocks"] = [new(MCH + name + "-IK", start, end, parent, like=edit_bones[name]).name for name, parent in zip(limb_bones, (upper, lower, ik_bone))]
+        made[(side, limb)] = ik_names
 
     set_mode(obj, 'POSE')
     bpy.context.view_layer.update()
-    pbs = obj.pose.bones
+    pose_bones = obj.pose.bones
     _prop(obj, "rk_unparent", 0.0, "Legs ignore the torso")
     _prop(obj, "rk_floor", 1.0, "IK feet stop at the ground")
     if kind == "R6":
         _prop(obj, "rk_bend", 1.0, "R6 arms lean with the elbow instead of pointing straight at the hand")
-    for tag in ("%s_%s" % k for k in limbs):
+    for tag in ("%s_%s" % limb_key for limb_key in limbs):
         _prop(obj, "rk_ik_" + tag, 0.0, "IK on this limb")
 
-    rings, ik_c, mch = (_collection(arm, "Controls", True), _collection(arm, "IK Controls", True),
+    rings, ik_collection, mechanism = (_collection(arm, "Controls", True), _collection(arm, "IK Controls", True),
                         _collection(arm, "Mechanism", False))
     hidden = _collection(arm, "Roblox parts", False)
-    obj["rk_colls"] = json.dumps({n: [c.name for c in arm.bones[n].collections] for n in parent_of})   # for remove()
-    for b in arm.bones:
-        if b.name.startswith(IK_CTRL):
-            ik_c.assign(b)
-        elif b.name.startswith(CTRL):
-            rings.assign(b)
-        elif b.name.startswith(MCH):
-            mch.assign(b)
-        elif b.name in parent_of:
-            for c in list(b.collections):   # a bone shows if any of its collections does
-                c.unassign(b)
-            hidden.assign(b)
+    obj["rk_colls"] = json.dumps({name: [collection.name for collection in arm.bones[name].collections] for name in parent_of})   # for remove()
+    for bone in arm.bones:
+        if bone.name.startswith(IK_CTRL):
+            ik_collection.assign(bone)
+        elif bone.name.startswith(CTRL):
+            rings.assign(bone)
+        elif bone.name.startswith(MCH):
+            mechanism.assign(bone)
+        elif bone.name in parent_of:
+            for collection in list(bone.collections):   # a bone shows if any of its collections does
+                collection.unassign(bone)
+            hidden.assign(bone)
 
-    _style(pbs[CTRL + "Root"], "root", COLORS["ROOT"], 1.0)
-    for n in names:
-        pb = pbs[CTRL + n]
-        pb.rotation_mode = pbs[n].rotation_mode
-        _ring(obj, n, s)
-        _copy(obj, n, CTRL + n, "RK-FK")
-    for n in legs:
-        _follow(obj, n, CTRL + parent_of[n], CTRL + "Root")
+    _style(pose_bones[CTRL + "Root"], "root", COLORS["ROOT"], 1.0)
+    for name in names:
+        pose_bone = pose_bones[ring_name(name)]
+        pose_bone.rotation_mode = pose_bones[name].rotation_mode
+        _ring(obj, name, stud_size)
+        _copy(obj, name, ring_name(name), "RK-FK")
+    for name in legs:
+        _follow(obj, name, ring_name(parent_of[name]), CTRL + "Root")
     snaps = []
     if kind == "R6":
-        for (side, limb), ns in limbs.items():
+        for (side, limb), limb_bones in limbs.items():
             if limb == "leg":
-                _finish_leg(obj, "%s_%s" % (side, limb), ns[0], True)
-                snaps.append([CTRL + "IK-%s_%s" % (side, limb), ns[0], "%s_%s" % (side, limb)])
-    for (side, limb), m in made.items():
+                _finish_leg(obj, "%s_%s" % (side, limb), limb_bones[0], True)
+                snaps.append([leg_ik.control_name("IK", "%s_%s" % (side, limb)), limb_bones[0], "%s_%s" % (side, limb)])
+    for (side, limb), ik_names in made.items():
         tag = "%s_%s" % (side, limb)
-        ns, prop = limbs[(side, limb)], "rk_ik_" + tag
-        _style(pbs[m["ik"]], "box", COLORS[side], 1.6)
-        _style(pbs[m["pole"]], "pole", COLORS[side], 2.0)
-        pbs[m["ik"]].rotation_mode = 'QUATERNION'
+        limb_bones, prop = limbs[(side, limb)], "rk_ik_" + tag
+        _style(pose_bones[ik_names["ik"]], "box", COLORS[side], 1.6)
+        _style(pose_bones[ik_names["pole"]], "pole", COLORS[side], 2.0)
+        pose_bones[ik_names["ik"]].rotation_mode = 'QUATERNION'
         if limb == "leg":   # the target is the ankle, and stops as high as it rests
-            _stop_at(obj, m["ik"], (obj.matrix_world @ shape[(side, limb)][2]).z)
+            _stop_at(obj, ik_names["ik"], (obj.matrix_world @ shape[(side, limb)][2]).z)
 
-        def add_ik(bone, angle, chain):
-            c = pbs[bone].constraints.new('IK')
-            c.name = "RK-Solve"
-            c.target = c.pole_target = obj
-            c.subtarget, c.pole_subtarget = m["ik"], m["pole"]
-            c.pole_angle, c.chain_count = angle, chain
+        def add_ik(solved, angle, chain):
+            constraint = pose_bones[solved].constraints.new('IK')
+            constraint.name = "RK-Solve"
+            constraint.target = constraint.pole_target = obj
+            constraint.subtarget, constraint.pole_subtarget = ik_names["ik"], ik_names["pole"]
+            constraint.pole_angle, constraint.chain_count = angle, chain
 
-        add_ik(m["lower"], m["angle"], 2)
+        add_ik(ik_names["lower"], ik_names["angle"], 2)
         if kind == "R15":   # a hinge, as the joint is: the shoulder sits beside the arm, so a free elbow would roll it
-            pb = pbs[m["lower"]]
-            pb.lock_ik_y = pb.lock_ik_z = True
-            pb.use_ik_limit_x = True
-            pb.ik_min_x, pb.ik_max_x = math.radians(-4), math.radians(165)
+            pose_bone = pose_bones[ik_names["lower"]]
+            pose_bone.lock_ik_y = pose_bone.lock_ik_z = True
+            pose_bone.use_ik_limit_x = True
+            pose_bone.ik_min_x, pose_bone.ik_max_x = math.radians(-4), math.radians(165)
         if kind == "R6":
-            add_ik(m["aim"], m["aim_angle"], 1)
-            _drive(obj, _copy(obj, ns[0], m["straight"], "RK-IK"), "ik", ik=prop)
-            _drive(obj, _copy(obj, ns[0], m["bent"], "RK-IK bend"), "ik * b", ik=prop, b="rk_bend")
+            add_ik(ik_names["aim"], ik_names["aim_angle"], 1)
+            _drive(obj, _copy(obj, limb_bones[0], ik_names["straight"], "RK-IK"), "ik", ik=prop)
+            _drive(obj, _copy(obj, limb_bones[0], ik_names["bent"], "RK-IK bend"), "ik * b", ik=prop, b="rk_bend")
         else:
-            for n, block in zip(ns, m["blocks"]):
-                _drive(obj, _copy(obj, n, block, "RK-IK"), "ik", ik=prop)
-        for n in ns:   # only the controls that move this limb right now are shown
-            _drive(obj, pbs[CTRL + n], "ik > 0.5", "hide", ik=prop)
-        for n in (m["ik"], m["pole"]):
-            _drive(obj, pbs[n], "ik < 0.5", "hide", ik=prop)
-        snaps += [[m["ik"], ns[-1], tag], [m["pole"], ns[0], tag]]
+            for name, block in zip(limb_bones, ik_names["blocks"]):
+                _drive(obj, _copy(obj, name, block, "RK-IK"), "ik", ik=prop)
+        for name in limb_bones:   # only the controls that move this limb right now are shown
+            _drive(obj, pose_bones[ring_name(name)], "ik > 0.5", "hide", ik=prop)
+        for name in (ik_names["ik"], ik_names["pole"]):
+            _drive(obj, pose_bones[name], "ik < 0.5", "hide", ik=prop)
+        snaps += [[ik_names["ik"], limb_bones[-1], tag], [ik_names["pole"], limb_bones[0], tag]]
     arm.show_names = arm.show_axes = False   # on for imported rigs; over the rings they are only noise
     obj["rk_snap"] = json.dumps(snaps)
-    obj["rk_limbs"] = json.dumps(["%s_%s" % k for k in limbs])
-    if action is not None and any(curves.bone_of(fc) in parent_of for fc in curves.fcurves(obj)):
+    obj["rk_limbs"] = json.dumps(["%s_%s" % limb_key for limb_key in limbs])
+    if action is not None and any(curves.bone_of(fcurve) in parent_of for fcurve in curves.fcurves(obj)):
         slot = obj.animation_data.action_slot
         i = list(action.slots).index(slot)
         copy = action.copy()
@@ -524,30 +527,30 @@ def build(obj):
 
 
 def _stop_at(obj, bone, z):
-    c = obj.pose.bones[bone].constraints.new('LIMIT_LOCATION')
-    c.name, c.owner_space, c.use_transform_limit = "RK-Floor", 'WORLD', True
-    c.use_min_z, c.min_z = True, z
-    _drive(obj, c, "f", f="rk_floor")
+    constraint = obj.pose.bones[bone].constraints.new('LIMIT_LOCATION')
+    constraint.name, constraint.owner_space, constraint.use_transform_limit = "RK-Floor", 'WORLD', True
+    constraint.use_min_z, constraint.min_z = True, z
+    _drive(obj, constraint, "f", f="rk_floor")
 
 
-def _recolor(pb, like):
-    for to, of in ((pb.color, like.color), (pb.bone.color, like.bone.color)):
-        to.palette = of.palette
-        if of.palette == 'CUSTOM':
-            for k in ("normal", "select", "active"):
-                setattr(to.custom, k, getattr(of.custom, k))
+def _recolor(pose_bone, like):
+    for target, source in ((pose_bone.color, like.color), (pose_bone.bone.color, like.bone.color)):
+        target.palette = source.palette
+        if source.palette == 'CUSTOM':
+            for name in ("normal", "select", "active"):
+                setattr(target.custom, name, getattr(source.custom, name))
 
 
 def _dress_leg(obj, tag, leg):
     """The IK controls of a leg: solid cubes, like the ones on ikrig.blend, in the colour of its FK control."""
-    n, pbs, s = leg_ik.names(tag), obj.pose.bones, stud(obj)
+    bone_names, pose_bones, stud_size = leg_ik.names(tag), obj.pose.bones, stud(obj)
     for key, size in (("ik", 0.28), ("hip", 0.2), ("pole", 0.2)):
-        pb = pbs[n[key]]
-        _recolor(pb, pbs[switching.fk_name(obj, leg)])
-        pb.custom_shape, pb.custom_shape_transform = widget("cube"), None
-        pb.use_custom_shape_bone_size = False
-        pb.custom_shape_scale_xyz = (size * s,) * 3
-        pb.custom_shape_translation = pb.custom_shape_rotation_euler = (0, 0, 0)
+        pose_bone = pose_bones[bone_names[key]]
+        _recolor(pose_bone, pose_bones[switching.fk_name(obj, leg)])
+        pose_bone.custom_shape, pose_bone.custom_shape_transform = widget("cube"), None
+        pose_bone.use_custom_shape_bone_size = False
+        pose_bone.custom_shape_scale_xyz = (size * stud_size,) * 3
+        pose_bone.custom_shape_translation = pose_bone.custom_shape_rotation_euler = (0, 0, 0)
 
 
 def _dress_old(obj):
@@ -555,58 +558,58 @@ def _dress_old(obj):
     control, with the hip's drawn at the leg."""
     if not has_controls(obj):
         return
-    for (side, limb), ns in R6_LIMBS.items():
+    for (side, limb), limb_bones in R6_LIMBS.items():
         tag = "%s_%s" % (side, limb)
         hip = obj.pose.bones.get(leg_ik.names(tag)["hip"])
         if hip is not None and (hip.custom_shape_transform is not None or
                                 hip.custom_shape == widget("cube") and hip.color.palette == 'THEME03'):
-            _dress_leg(obj, tag, ns[0])
+            _dress_leg(obj, tag, limb_bones[0])
 
 
 def _finish_leg(obj, tag, leg, floor=False, onto=None):
     """An R6 leg's IK, once its bones are there: the solver, the shapes, and what shows in which mode.
     onto: the bone that gets the result, if the leg copies another one."""
-    n, prop, pbs = leg_ik.names(tag), "rk_ik_" + tag, obj.pose.bones
+    bone_names, prop, pose_bones = leg_ik.names(tag), "rk_ik_" + tag, obj.pose.bones
     leg_ik.add_constraints(obj, tag)
     _dress_leg(obj, tag, leg)
     for key in ("ik", "hip", "pole"):
-        pbs[n[key]].rotation_mode = 'QUATERNION'
-        _drive(obj, pbs[n[key]], "ik < 0.5", "hide", ik=prop)
+        pose_bones[bone_names[key]].rotation_mode = 'QUATERNION'
+        _drive(obj, pose_bones[bone_names[key]], "ik < 0.5", "hide", ik=prop)
     if floor:
-        _stop_at(obj, n["ik"], (obj.matrix_world @ obj.data.bones[n["ik"]].head_local).z)
-    _drive(obj, _copy(obj, onto or leg, n["leg"], "RK-IK"), "ik", ik=prop)
-    _drive(obj, pbs[switching.fk_name(obj, leg)], "ik > 0.5", "hide", ik=prop)
+        _stop_at(obj, bone_names["ik"], (obj.matrix_world @ obj.data.bones[bone_names["ik"]].head_local).z)
+    _drive(obj, _copy(obj, onto or leg, bone_names["leg"], "RK-IK"), "ik", ik=prop)
+    _drive(obj, pose_bones[switching.fk_name(obj, leg)], "ik > 0.5", "hide", ik=prop)
 
 
 def _master_of(obj):
     """The bone an own rig is carried around by: what its legs, or else its torso, follow besides the torso."""
-    for n in ("Left Leg", "Right Leg", "Torso"):
-        for c in obj.pose.bones[n].constraints:
-            if c.type == 'CHILD_OF' and c.target == obj and c.subtarget not in ("", "Torso") and c.influence > 0:
-                return c.subtarget
+    for name in ("Left Leg", "Right Leg", "Torso"):
+        for constraint in obj.pose.bones[name].constraints:
+            if constraint.type == 'CHILD_OF' and constraint.target == obj and constraint.subtarget not in ("", "Torso") and constraint.influence > 0:
+                return constraint.subtarget
     return ""
 
 
 def add_own_ik(obj):
     """IK legs for a rig with its own controls. Nothing of the rig changes: in FK its legs are posed as ever."""
-    arm, s, master = obj.data, stud(obj), _master_of(obj)
-    limbs = {"%s_%s" % k: ns[0] for k, ns in R6_LIMBS.items() if k[1] == "leg"}
-    frames = {n: part_frame(obj, n) for n in limbs.values()}
+    arm, stud_size, master = obj.data, stud(obj), _master_of(obj)
+    limbs = {"%s_%s" % limb_key: limb_bones[0] for limb_key, limb_bones in R6_LIMBS.items() if limb_key[1] == "leg"}
+    frames = {leg: part_frame(obj, leg) for leg in limbs.values()}
     set_mode(obj, 'EDIT')
-    eb = arm.edit_bones
-    for tag, n in limbs.items():
-        leg_ik.add_bones(_maker(eb), eb[n], tag, frames[n], s, eb["Torso"], eb.get(master))
+    edit_bones = arm.edit_bones
+    for tag, leg in limbs.items():
+        leg_ik.add_bones(_maker(edit_bones), edit_bones[leg], tag, frames[leg], stud_size, edit_bones["Torso"], edit_bones.get(master))
     set_mode(obj, 'POSE')
     for tag in limbs:
         _prop(obj, "rk_ik_" + tag, 0.0, "IK on this leg")
-    shown, mch = _collection(arm, "IK Controls", True), _collection(arm, "Mechanism", False)
-    for b in arm.bones:
-        if b.get(FLAG):
-            for c in list(b.collections):
-                c.unassign(b)
-            (shown if b.name.startswith(IK_CTRL) else mch).assign(b)
-    for tag, n in limbs.items():
-        _finish_leg(obj, tag, n)
+    shown, mechanism = _collection(arm, "IK Controls", True), _collection(arm, "Mechanism", False)
+    for bone in arm.bones:
+        if bone.get(FLAG):
+            for collection in list(bone.collections):
+                collection.unassign(bone)
+            (shown if bone.name.startswith(IK_CTRL) else mechanism).assign(bone)
+    for tag, leg in limbs.items():
+        _finish_leg(obj, tag, leg)
     obj["rk_own"] = 1
     obj["rk_snap"] = "[]"
     obj["rk_limbs"] = json.dumps(list(limbs))
@@ -618,59 +621,59 @@ def add_own_ik(obj):
 def _sort_added(obj):
     """The bones this module added, each in its collection."""
     arm = obj.data
-    shown, mch = _collection(arm, "IK Controls", True), _collection(arm, "Mechanism", False)
-    for b in arm.bones:
-        if b.get(FLAG):
-            for c in list(b.collections):
-                c.unassign(b)
-            (shown if b.name.startswith(IK_CTRL) else mch if b.name.startswith(MCH)
-             else _collection(arm, "Controls", True)).assign(b)
+    shown, mechanism = _collection(arm, "IK Controls", True), _collection(arm, "Mechanism", False)
+    for bone in arm.bones:
+        if bone.get(FLAG):
+            for collection in list(bone.collections):
+                collection.unassign(bone)
+            (shown if bone.name.startswith(IK_CTRL) else mechanism if bone.name.startswith(MCH)
+             else _collection(arm, "Controls", True)).assign(bone)
 
 
 def _fk_look(obj, master):
     """The handles of zter's FK rig on one that came with others. -> what was there, for _old_look"""
-    s, was = stud(obj), {}
-    held = [pb.name for pb in obj.pose.bones if is_weapon_bone(pb)]
-    todo = [(n, n) for n in ("Torso", "Head", "Right Arm", "Left Arm")] + [(master, "Master")]
-    todo += [(CTRL + n, n) for n in ("Right Leg", "Left Leg")] + [(n, "Handle") for n in held]
-    for n, key in todo:
-        pb = obj.pose.bones.get(n)
-        if pb is None:
+    stud_size, was = stud(obj), {}
+    held = [pose_bone.name for pose_bone in obj.pose.bones if is_weapon_bone(pose_bone)]
+    todo = [(name, name) for name in ("Torso", "Head", "Right Arm", "Left Arm")] + [(master, "Master")]
+    todo += [(ring_name(name), name) for name in ("Right Leg", "Left Leg")] + [(name, "Handle") for name in held]
+    for name, key in todo:
+        pose_bone = obj.pose.bones.get(name)
+        if pose_bone is None:
             continue
-        if not pb.bone.get(FLAG):
-            was[n] = [list(pb.custom_shape_scale_xyz), list(pb.custom_shape_translation), list(pb.custom_shape_rotation_euler),
-                      pb.use_custom_shape_bone_size, pb.color.palette, pb.bone.color.palette, pb.bone.show_wire]
-            if pb.custom_shape is not None:
-                obj["rk_shape " + n] = pb.custom_shape   # a pointer: an unused shape would be gone after a save
+        if not pose_bone.bone.get(FLAG):
+            was[name] = [list(pose_bone.custom_shape_scale_xyz), list(pose_bone.custom_shape_translation), list(pose_bone.custom_shape_rotation_euler),
+                      pose_bone.use_custom_shape_bone_size, pose_bone.color.palette, pose_bone.bone.color.palette, pose_bone.bone.show_wire]
+            if pose_bone.custom_shape is not None:
+                obj["rk_shape " + name] = pose_bone.custom_shape   # a pointer: an unused shape would be gone after a save
         shape, scale, at, turn, pose, bone = fk_handles.LOOK[key]
-        pb.custom_shape, pb.use_custom_shape_bone_size, pb.bone.show_wire = widget(shape), True, False
-        pb.custom_shape_scale_xyz, pb.custom_shape_rotation_euler = scale, turn
+        pose_bone.custom_shape, pose_bone.use_custom_shape_bone_size, pose_bone.bone.show_wire = widget(shape), True, False
+        pose_bone.custom_shape_scale_xyz, pose_bone.custom_shape_rotation_euler = scale, turn
         # the master's ring lies at a height of the rig, wherever its bone is
-        pb.custom_shape_translation = pb.bone.matrix_local.inverted() @ (Vector(at) * s) if key == "Master" else at
+        pose_bone.custom_shape_translation = pose_bone.bone.matrix_local.inverted() @ (Vector(at) * stud_size) if key == "Master" else at
         if key == "Master":
-            pb.custom_shape_scale_xyz = [k * s / max(pb.bone.length, 1e-4) for k in scale]
-        pb.color.palette, pb.bone.color.palette = pose, bone
+            pose_bone.custom_shape_scale_xyz = [factor * stud_size / max(pose_bone.bone.length, 1e-4) for factor in scale]
+        pose_bone.color.palette, pose_bone.bone.color.palette = pose, bone
     return was
 
 
 def _old_look(obj, was):
-    for n, (scale, at, turn, sized, pose, bone, wire) in was.items():
-        pb = obj.pose.bones.get(n)
-        if pb is not None:
-            pb.custom_shape = obj.get("rk_shape " + n)
-            pb.custom_shape_scale_xyz, pb.custom_shape_translation, pb.custom_shape_rotation_euler = scale, at, turn
-            pb.use_custom_shape_bone_size, pb.bone.show_wire = sized, wire
-            pb.color.palette, pb.bone.color.palette = pose, bone
+    for name, (scale, at, turn, sized, pose, bone, wire) in was.items():
+        pose_bone = obj.pose.bones.get(name)
+        if pose_bone is not None:
+            pose_bone.custom_shape = obj.get("rk_shape " + name)
+            pose_bone.custom_shape_scale_xyz, pose_bone.custom_shape_translation, pose_bone.custom_shape_rotation_euler = scale, at, turn
+            pose_bone.use_custom_shape_bone_size, pose_bone.bone.show_wire = sized, wire
+            pose_bone.color.palette, pose_bone.bone.color.palette = pose, bone
 
 
-def is_weapon_bone(pb):
+def is_weapon_bone(pose_bone):
     """A bone that is only there to hold something: named so, made by Add weapon bone, or put in a hand by the Parent tool."""
-    n = pb.name
-    if n in R6_PARTS or n.startswith((CTRL, MCH)):
+    name = pose_bone.name
+    if name in R6_PARTS or name.startswith((CTRL, MCH)):
         return False
-    return n.lower().startswith(("handle", "grip", "weapon")) or bool(pb.bone.get("rigkit_prop")) or any(
-        c.name.startswith("DP_") and getattr(c, "target", None) == pb.id_data and any(a in c.subtarget for a in ("Arm", "Hand"))
-        for c in pb.constraints)
+    return name.lower().startswith(("handle", "grip", "weapon")) or bool(pose_bone.bone.get("rigkit_prop")) or any(
+        constraint.name.startswith("DP_") and getattr(constraint, "target", None) == pose_bone.id_data and any(part in constraint.subtarget for part in ("Arm", "Hand"))
+        for constraint in pose_bone.constraints)
 
 
 def take_legs(obj):
@@ -680,32 +683,32 @@ def take_legs(obj):
     ways = own_ik_legs(obj)
     if ways is None:
         raise RuntimeError("This rig's legs have no IK of their own.")
-    arm, s, master = obj.data, stud(obj), _master_of(obj)
-    frames = {w["leg"]: part_frame(obj, w["leg"]) for w in ways.values()}
+    arm, stud_size, master = obj.data, stud(obj), _master_of(obj)
+    frames = {way["leg"]: part_frame(obj, way["leg"]) for way in ways.values()}
     set_mode(obj, 'EDIT')
-    eb = arm.edit_bones
-    new = _maker(eb)
-    for tag, w in ways.items():
-        leg = eb[w["leg"]]
-        new(CTRL + w["leg"], leg.head, leg.tail, like=leg)
-        leg_ik.add_bones(new, leg, tag, frames[w["leg"]], s, eb["Torso"], eb.get(master))
+    edit_bones = arm.edit_bones
+    new = _maker(edit_bones)
+    for tag, way in ways.items():
+        leg = edit_bones[way["leg"]]
+        new(ring_name(way["leg"]), leg.head, leg.tail, like=leg)
+        leg_ik.add_bones(new, leg, tag, frames[way["leg"]], stud_size, edit_bones["Torso"], edit_bones.get(master))
     set_mode(obj, 'POSE')
     _prop(obj, "rk_unparent", 1.0, "Legs ignore the torso")
     for tag in ways:
         _prop(obj, "rk_ik_" + tag, 0.0, "IK on this leg")
     _sort_added(obj)
-    pbs, hidden, look = obj.pose.bones, [], _fk_look(obj, master)
+    pose_bones, hidden, look = obj.pose.bones, [], _fk_look(obj, master)
     drawn = [arm.show_bone_custom_shapes, arm.display_type, obj.show_in_front]   # ikrig.blend shows blocks, not its shapes
     arm.show_bone_custom_shapes, arm.display_type, obj.show_in_front = True, 'OCTAHEDRAL', True
-    for tag, w in ways.items():
-        n = w["leg"]
-        pbs[CTRL + n].rotation_mode = pbs[n].rotation_mode
-        _follow(obj, n, "Torso", master)
-        _copy(obj, w["end"], CTRL + n, "RK-FK")
-        _finish_leg(obj, tag, n, onto=w["end"])
-        hidden += [b for b in w["bones"] if not pbs[b].hide]
-    for b in hidden:
-        pbs[b].hide = True
+    for tag, way in ways.items():
+        leg_name = way["leg"]
+        pose_bones[ring_name(leg_name)].rotation_mode = pose_bones[leg_name].rotation_mode
+        _follow(obj, leg_name, "Torso", master)
+        _copy(obj, way["end"], ring_name(leg_name), "RK-FK")
+        _finish_leg(obj, tag, leg_name, onto=way["end"])
+        hidden += [bone for bone in way["bones"] if not pose_bones[bone].hide]
+    for bone in hidden:
+        pose_bones[bone].hide = True
     obj["rk_took"] = json.dumps({"hidden": hidden, "look": look, "drawn": drawn})
     obj["rk_snap"] = "[]"
     obj["rk_limbs"] = json.dumps(list(ways))
@@ -719,90 +722,148 @@ def take_legs(obj):
 def bring_legs(obj):
     """Key the FK legs of a rig that take_legs was used on, so that the open animation stands as the rig's own IK has it.
     -> the furthest a leg is from where it was, in studs"""
-    scene, now, pbs = bpy.context.scene, bpy.context.scene.frame_current, obj.pose.bones
+    scene, now, pose_bones = bpy.context.scene, bpy.context.scene.frame_current, obj.pose.bones
     ways = _ik_ways(obj)
-    legs = [w["leg"] for w in ways.values()]
-    cb = curves.channelbag(obj)
-    span = curves.key_range([fc for fc in cb.fcurves if curves.bone_of(fc) is not None]) if cb is not None else None
+    legs = [way["leg"] for way in ways.values()]
+    channelbag = curves.channelbag(obj)
+    span = curves.key_range([fcurve for fcurve in channelbag.fcurves if curves.bone_of(fcurve) is not None]) if channelbag is not None else None
     frames = range(math.floor(span[0]), math.ceil(span[1]) + 1) if span else []
-    ours = [c for w in ways.values() for c in pbs[w["end"]].constraints if c.name.startswith("RK-")]
-    muted = [c.mute for c in ours]
-    for c in ours:
-        c.mute = True
+    ours = [constraint for way in ways.values() for constraint in pose_bones[way["end"]].constraints if constraint.name.startswith("RK-")]
+    muted = [constraint.mute for constraint in ours]
+    for constraint in ours:
+        constraint.mute = True
     try:
         bpy.context.view_layer.update()
-        still = {CTRL + n: pbs[n].matrix.copy() for n in legs}
-        was = {f: {CTRL + n: m for n, m in pose.items()} for f, pose in _poses(obj, legs, frames).items()}
+        still = {ring_name(leg): pose_bones[leg].matrix.copy() for leg in legs}
+        was = {frame: {ring_name(leg): matrix for leg, matrix in pose.items()} for frame, pose in _poses(obj, legs, frames).items()}
     finally:
-        for c, m in zip(ours, muted):
-            c.mute = m
-    for fc in [fc for fc in cb.fcurves if fc.data_path.startswith('["rk_')] if cb is not None else []:
-        cb.fcurves.remove(fc)
-    for k in mode_props(obj):
-        obj[k] = 1.0 if k == "rk_unparent" else 0.0
+        for constraint, was_muted in zip(ours, muted):
+            constraint.mute = was_muted
+    for fcurve in [fcurve for fcurve in channelbag.fcurves if fcurve.data_path.startswith('["rk_')] if channelbag is not None else []:
+        channelbag.fcurves.remove(fcurve)
+    for prop in mode_props(obj):
+        obj[prop] = 1.0 if prop == "rk_unparent" else 0.0
     obj.update_tag()
-    if cb is not None:
+    if channelbag is not None:
         switching.stamp(obj)
     if span:
-        keyed = {CTRL + w["leg"]: switching._frames_of(cb, set(w["bones"])) for w in ways.values()}
+        keyed = {ring_name(way["leg"]): switching._frames_of(channelbag, set(way["bones"])) for way in ways.values()}
         worst = _hold(obj, list(still), was, keyed)
         scene.frame_set(now)
         return worst
     bpy.context.view_layer.update()
-    for n, m in still.items():
-        switching._apply(obj, {n: switching._basis(pbs[n], m)})
+    for leg, matrix in still.items():
+        switching._apply(obj, {leg: switching._basis(pose_bones[leg], matrix)})
     bpy.context.view_layer.update()
     return 0.0
 
 
 def _rename(obj, names):
     """Rename bones, in the animations too: Blender only does that in the ones that are open."""
-    others = {o.animation_data.action for o in bpy.data.objects if o != obj and o.animation_data}
+    others = {other.animation_data.action for other in bpy.data.objects if other != obj and other.animation_data}
     for old, new in names.items():
         obj.data.bones[old].name = new
     for action in bpy.data.actions:
         if action.library is None and action not in others:
-            for cb in switching._bags(action):
-                for fc in cb.fcurves:
-                    n = curves.bone_of(fc)
-                    if n in names:
-                        fc.data_path = fc.data_path.replace('pose.bones["%s"]' % n, 'pose.bones["%s"]' % names[n], 1)
+            for channelbag in switching._bags(action):
+                for fcurve in channelbag.fcurves:
+                    bone = curves.bone_of(fcurve)
+                    if bone in names:
+                        fcurve.data_path = fcurve.data_path.replace('pose.bones["%s"]' % bone, 'pose.bones["%s"]' % names[bone], 1)
+                for group in channelbag.groups:   # (only how the Graph Editor lists them)
+                    if group.name in names and names[group.name] not in channelbag.groups:
+                        group.name = names[group.name]
+
+
+def rename_old_controls(obj):
+    """Rigs set up before 0.17 call their controls CTRL-IK-L_leg and CTRL-Left Leg..., which Blender's own mirroring
+    can't flip: give them the names they have now (CTRL-IK-Leg.L, CTRL-Leg.L; rig_names), in every animation of the rig
+    too, and in what Mastery keeps about them. Nothing moves. -> how many were renamed"""
+    if obj is None or obj.type != 'ARMATURE' or "rk_limbs" not in obj or obj.library is not None:
+        return 0
+    bones = obj.data.bones
+    renames = {}
+    for tag in json.loads(obj["rk_limbs"]):
+        for kind in ("IK", "Pole", "Hip"):
+            old, new = leg_ik.old_control_name(kind, tag), leg_ik.control_name(kind, tag)
+            if old in bones and new not in bones:
+                renames[old] = new
+    for bone in bones:   # FK rings
+        own = bone.name[len(CTRL):] if bone.name.startswith(CTRL) and bone.get(FLAG) else None
+        if own and own in bones and not bones[own].get(FLAG):
+            new = ring_name(own)
+            if new != bone.name and new not in bones and new not in renames.values():
+                renames[bone.name] = new
+    if not renames:
+        return 0
+    _rename(obj, renames)
+    for old, new in renames.items():   # the shapes take_legs put aside, by bone name
+        if "rk_shape " + old in obj:
+            obj["rk_shape " + new] = obj["rk_shape " + old]
+            del obj["rk_shape " + old]
+    if "rk_took" in obj:
+        took = json.loads(obj["rk_took"])
+        took["look"] = {renames.get(name, name): look for name, look in took["look"].items()}
+        took["hidden"] = [renames.get(name, name) for name in took["hidden"]]
+        obj["rk_took"] = json.dumps(took)
+    if "rk_snap" in obj:
+        obj["rk_snap"] = json.dumps([[renames.get(control, control), part, tag] for control, part, tag in json.loads(obj["rk_snap"])])
+    if "rk_switches" in obj:   # AySplash's rig: what its own IK bones were renamed to
+        had = json.loads(obj["rk_switches"])
+        had["names"] = {own: renames.get(control, control) for own, control in had["names"].items()}
+        obj["rk_switches"] = json.dumps(had)
+    anim = obj.animation_data
+    for driver in anim.drivers if anim is not None else ():   # (Blender renames these itself; this is in case it didn't)
+        for old, new in renames.items():
+            if '"%s"' % old in driver.data_path:
+                driver.data_path = driver.data_path.replace('"%s"' % old, '"%s"' % new)
+    obj.update_tag()
+    return len(renames)
+
+
+@persistent
+def _rename_old_rigs(*_args):
+    for obj in bpy.data.objects:
+        try:
+            rename_old_controls(obj)
+        except Exception as error:   # a file that won't take it still opens
+            print("Mastery: could not rename the IK controls of %s: %s" % (obj.name, error))
 
 
 def _cross_hands(obj, right):
     """That rig's HandFollow switches each free the other hand from its arm (a slip in the rig). right: undo the mix-up."""
-    ad = obj.data.animation_data
-    for d in ad.drivers if ad is not None else ():
-        for side, n in (("L", "LeftHand"), ("R", "RightHand")):
-            if d.data_path == 'bones["%s"].use_inherit_rotation' % n:
-                for v in d.driver.variables:
-                    v.targets[0].data_path = 'pose.bones["Settings"]["HandFollow.%s"]' % (side if right else "RL"[side == "R"])
+    anim = obj.data.animation_data
+    for driver in anim.drivers if anim is not None else ():
+        for side, hand in (("L", "LeftHand"), ("R", "RightHand")):
+            if driver.data_path == 'bones["%s"].use_inherit_rotation' % hand:
+                for variable in driver.driver.variables:
+                    variable.targets[0].data_path = 'pose.bones["Settings"]["HandFollow.%s"]' % (side if right else "RL"[side == "R"])
     obj.data.update_tag()
 
 
 def use_own_switches(obj):
     """Let Mastery's FK / IK work the switches of AySplash's rig. Its bones, shapes and constraints stay: the IK controls
     get the names switching.py knows, and drivers turn its Settings."""
-    s, ad = obj.pose.bones["Settings"], obj.animation_data
-    if any(curves.bone_of(fc) == "Settings" and any('["%s"]' % k in fc.data_path for row in OWN_SWITCHES.values() for k in (row[0], row[2]))
-           for fc in curves.fcurves(obj)):
+    settings, anim = obj.pose.bones["Settings"], obj.animation_data
+    if any(curves.bone_of(fcurve) == "Settings" and any('["%s"]' % switch_name in fcurve.data_path for row in OWN_SWITCHES.values() for switch_name in (row[0], row[2]))
+           for fcurve in curves.fcurves(obj)):
         raise RuntimeError("This animation keys the rig's own FK / IK switches. Use those")
-    action = ad.action if ad is not None else None
+    action = anim.action if anim is not None else None
     set_mode(obj, 'POSE')
-    keep = {k: bool(s[k]) for row in OWN_SWITCHES.values() for k in (row[0], row[2])}
+    keep = {switch_name: bool(settings[switch_name]) for row in OWN_SWITCHES.values() for switch_name in (row[0], row[2])}
     names, snaps = {}, []
     for tag, (switch_, on, follow, with_it, hand, pole) in OWN_SWITCHES.items():
-        names[hand], names[pole] = CTRL + "IK-" + tag, CTRL + "Pole-" + tag
+        names[hand], names[pole] = leg_ik.control_name("IK", tag), leg_ik.control_name("Pole", tag)
         parts = R15_LIMBS[tuple(tag.split("_"))]
         snaps += [[names[hand], parts[-1], tag], [names[pole], parts[0], tag]]
         _prop(obj, "rk_ik_" + tag, float(keep[switch_] == bool(on)), "IK on this limb")
     _rename(obj, names)
     for tag, (switch_, on, follow, with_it, _, _) in OWN_SWITCHES.items():
-        for k, yes in ((switch_, on), (follow, with_it)):
-            _drive(obj, s, "ik > 0.5" if yes else "ik < 0.5", '["%s"]' % k, ik="rk_ik_" + tag)
+        for switch_name, yes in ((switch_, on), (follow, with_it)):
+            _drive(obj, settings, "ik > 0.5" if yes else "ik < 0.5", '["%s"]' % switch_name, ik="rk_ik_" + tag)
     _cross_hands(obj, True)
-    obj["rk_switches"] = json.dumps({"names": names, "keep": keep, "hidden": s.hide})
-    s.hide = True   # its boxes say what Mastery does now
+    obj["rk_switches"] = json.dumps({"names": names, "keep": keep, "hidden": settings.hide})
+    settings.hide = True   # its boxes say what Mastery does now
     obj["rk_snap"], obj["rk_limbs"] = json.dumps(snaps), json.dumps(list(OWN_SWITCHES))
     obj.update_tag()
     bpy.context.view_layer.update()
@@ -812,31 +873,31 @@ def use_own_switches(obj):
 
 def _leave_own_switches(obj):
     """AySplash's rig as it came: every animation goes back to the modes it had before. -> 0, or what moved (studs)"""
-    had, s, ad, worst = json.loads(obj["rk_switches"]), obj.pose.bones["Settings"], obj.animation_data, 0.0
+    had, settings, anim, worst = json.loads(obj["rk_switches"]), obj.pose.bones["Settings"], obj.animation_data, 0.0
     modes = {"rk_ik_" + tag: float(had["keep"][row[0]] == bool(row[1])) for tag, row in OWN_SWITCHES.items()}
-    open_one = (ad.action, ad.action_slot_handle) if curves.channelbag(obj) is not None else None
+    open_one = (anim.action, anim.action_slot_handle) if curves.channelbag(obj) is not None else None
     for action, slot in _actions_of(obj) or [(None, 0)]:
         if action is not None:
-            ad.action = action
-            ad.action_slot_handle = slot
+            anim.action = action
+            anim.action_slot_handle = slot
         try:
             worst = max(worst, switching.switch(obj, modes, True, limit=1e9))
         finally:
-            cb = curves.channelbag(obj)
-            for fc in [fc for fc in cb.fcurves if fc.data_path.startswith('["rk_')] if cb is not None else []:
-                cb.fcurves.remove(fc)
+            channelbag = curves.channelbag(obj)
+            for fcurve in [fcurve for fcurve in channelbag.fcurves if fcurve.data_path.startswith('["rk_')] if channelbag is not None else []:
+                channelbag.fcurves.remove(fcurve)
     if open_one is not None:
-        ad.action, ad.action_slot_handle = open_one
-    for d in list(ad.drivers):
-        if any(t.data_path.startswith('["rk_') for v in d.driver.variables for t in v.targets):
-            ad.drivers.remove(d)
+        anim.action, anim.action_slot_handle = open_one
+    for driver in list(anim.drivers):
+        if any(target.data_path.startswith('["rk_') for variable in driver.driver.variables for target in variable.targets):
+            anim.drivers.remove(driver)
     _cross_hands(obj, False)
-    for k, v in had["keep"].items():
-        s[k] = v
-    s.hide = had["hidden"]
+    for switch_name, value in had["keep"].items():
+        settings[switch_name] = value
+    settings.hide = had["hidden"]
     _rename(obj, {new: old for old, new in had["names"].items()})
-    for k in [k for k in obj.keys() if k.startswith("rk_")]:
-        del obj[k]
+    for prop in [prop for prop in obj.keys() if prop.startswith("rk_")]:
+        del obj[prop]
     obj.update_tag()
     bpy.context.scene.frame_set(bpy.context.scene.frame_current)
     return worst
@@ -846,102 +907,103 @@ def _give_back(obj, keep=True):
     """Take FK and Mastery's IK off again: the legs are back on the rig's own IK. keep: an animation that was changed
     meanwhile is keyed on that IK's controls; one that wasn't still has its keys.
     -> the furthest a leg is from where it was, in studs"""
-    scene, now, arm, ad, pbs = bpy.context.scene, bpy.context.scene.frame_current, obj.data, obj.animation_data, obj.pose.bones
+    scene, now, arm, anim, pose_bones = bpy.context.scene, bpy.context.scene.frame_current, obj.data, obj.animation_data, obj.pose.bones
     set_mode(obj, 'POSE')
     ways, took = _ik_ways(obj), json.loads(obj["rk_took"])
-    legs = [w["leg"] for w in ways.values()]
+    legs = [way["leg"] for way in ways.values()]
     bpy.context.view_layer.update()
-    still = {n: pbs[n].matrix.copy() for n in legs}
-    open_one = (ad.action, ad.action_slot_handle) if ad is not None and curves.channelbag(obj) is not None else None
+    still = {leg: pose_bones[leg].matrix.copy() for leg in legs}
+    open_one = (anim.action, anim.action_slot_handle) if anim is not None and curves.channelbag(obj) is not None else None
     todo = []
 
     def use(action, slot):
-        ad.action = action
-        ad.action_slot_handle = slot
+        anim.action = action
+        anim.action_slot_handle = slot
     for action, slot in _actions_of(obj):
         use(action, slot)
-        cb = curves.channelbag(obj)
-        span = curves.key_range([fc for fc in cb.fcurves if curves.bone_of(fc) is not None])
+        channelbag = curves.channelbag(obj)
+        span = curves.key_range([fcurve for fcurve in channelbag.fcurves if curves.bone_of(fcurve) is not None])
         frames = range(math.floor(span[0]), math.ceil(span[1]) + 1) if span and keep else []
-        keyed = {tag: switching._frames_of(cb, {CTRL + w["leg"], CTRL + "IK-" + tag, CTRL + "Pole-" + tag}) for tag, w in ways.items()}
+        keyed = {tag: switching._frames_of(channelbag, {ring_name(way["leg"]), leg_ik.control_name("IK", tag), leg_ik.control_name("Pole", tag)}) for tag, way in ways.items()}
         todo.append((action, slot, _poses(obj, legs, frames), keyed))
     for action, slot, _, _ in todo:
         use(action, slot)
         _from_controls(obj, set())
 
-    for d in list(obj.animation_data.drivers) if obj.animation_data is not None else []:
-        if any(t.data_path.startswith('["rk_') for v in d.driver.variables for t in v.targets):
-            obj.animation_data.drivers.remove(d)
-    for w in ways.values():
-        for c in [c for c in pbs[w["end"]].constraints if c.name.startswith("RK-")]:
-            pbs[w["end"]].constraints.remove(c)
+    for driver in list(obj.animation_data.drivers) if obj.animation_data is not None else []:
+        if any(target.data_path.startswith('["rk_') for variable in driver.driver.variables for target in variable.targets):
+            obj.animation_data.drivers.remove(driver)
+    for way in ways.values():
+        for constraint in [constraint for constraint in pose_bones[way["end"]].constraints if constraint.name.startswith("RK-")]:
+            pose_bones[way["end"]].constraints.remove(constraint)
     _old_look(obj, took["look"])
     arm.show_bone_custom_shapes, arm.display_type, obj.show_in_front = took["drawn"]
-    for b in took["hidden"]:
-        if b in pbs:
-            pbs[b].hide = False
+    for bone in took["hidden"]:
+        if bone in pose_bones:
+            pose_bones[bone].hide = False
     set_mode(obj, 'EDIT')
-    for b in [b for b in arm.edit_bones if b.get(FLAG)]:
-        arm.edit_bones.remove(b)
+    for bone in [bone for bone in arm.edit_bones if bone.get(FLAG)]:
+        arm.edit_bones.remove(bone)
     set_mode(obj, 'POSE')
-    for c in [c for c in arm.collections_all if c.name in ADDED and not len(c.bones) and not len(c.children)]:
-        arm.collections.remove(c)
-    for k in [k for k in obj.keys() if k.startswith("rk_")]:
-        del obj[k]
+    for collection in [collection for collection in arm.collections_all
+                       if collection.name in ADDED and not len(collection.bones) and not len(collection.children)]:
+        arm.collections.remove(collection)
+    for prop in [prop for prop in obj.keys() if prop.startswith("rk_")]:
+        del obj[prop]
     obj.update_tag()
 
     worst = 0.0
     for action, slot, was, keyed in todo:
         use(action, slot)
-        for tag, w in ways.items() if was else ():
-            worst = max(worst, _fit_own_ik(obj, tag, w, was, keyed[tag]))
+        for tag, way in ways.items() if was else ():
+            worst = max(worst, _fit_own_ik(obj, tag, way, was, keyed[tag]))
     if open_one is not None:
         use(*open_one)
     scene.frame_set(now)
     if keep and (open_one is None or not todo or not todo[0][2]):   # nothing is animated: only this pose
-        for tag, w in ways.items():
+        for tag, way in ways.items():
             bpy.context.view_layer.update()
-            if switching.off(obj, {w["leg"]: still[w["leg"]]}, {w["leg"]: obj.pose.bones[w["leg"]].matrix}, stud(obj)) > switching.SAME:
-                switching._apply(obj, _own_ik_at(obj, tag, w, still[w["leg"]]))
+            if switching.off(obj, {way["leg"]: still[way["leg"]]}, {way["leg"]: obj.pose.bones[way["leg"]].matrix}, stud(obj)) > switching.SAME:
+                switching._apply(obj, _own_ik_at(obj, tag, way, still[way["leg"]]))
         bpy.context.view_layer.update()
     return worst
 
 
-def _own_ik_at(obj, tag, w, pose):
+def _own_ik_at(obj, tag, way, pose):
     """Where the controls of the rig's own IK go for its leg to stand at pose."""
-    at = leg_ik.targets(obj, w["leg"], tag, pose, stud(obj), w)
-    pbs = obj.pose.bones
-    out = {n: switching._basis(pbs[n], m, at[w["foot"]] if n == w["pole"] and pbs[n].parent == pbs[w["foot"]] else None)
-           for n, m in at.items()}
-    out[w["hip"]] = Matrix.Translation(out[w["hip"]].translation)
-    return out
+    targets = leg_ik.targets(obj, way["leg"], tag, pose, stud(obj), way)
+    pose_bones = obj.pose.bones
+    bases = {name: switching._basis(pose_bones[name], matrix, targets[way["foot"]] if name == way["pole"] and pose_bones[name].parent == pose_bones[way["foot"]] else None)
+           for name, matrix in targets.items()}
+    bases[way["hip"]] = Matrix.Translation(bases[way["hip"]].translation)
+    return bases
 
 
-def _fit_own_ik(obj, tag, w, was, hold):
+def _fit_own_ik(obj, tag, way, was, hold):
     """Key the rig's own IK where a leg is not as it was. -> the furthest it still is from that"""
-    scene, s, pbs, n, frames = bpy.context.scene, stud(obj), obj.pose.bones, w["leg"], sorted(was)
+    scene, stud_size, pose_bones, leg, frames = bpy.context.scene, stud(obj), obj.pose.bones, way["leg"], sorted(was)
 
     def miss():
-        out = {}
-        for f in frames:
-            scene.frame_set(f)
-            out[f] = switching.off(obj, {n: was[f][n]}, {n: pbs[n].matrix}, s)
-        return out
+        distances = {}
+        for frame in frames:
+            scene.frame_set(frame)
+            distances[frame] = switching.off(obj, {leg: was[frame][leg]}, {leg: pose_bones[leg].matrix}, stud_size)
+        return distances
     far = miss()
     if max(far.values()) <= switching.SAME:
         return max(far.values())
-    mine, rows = [pbs[b] for b in (w["foot"], w["pole"], w["hip"]) if b], {}
-    for f in frames:
-        scene.frame_set(f)
-        bases = _own_ik_at(obj, tag, w, was[f][n])
-        for pb in mine:
-            row = rows.setdefault(pb.name, [])
-            row.append(switching._values(pb, bases[pb.name], row[-1] if row else None))
-    cols, hold = {b: list(zip(*r)) for b, r in rows.items()}, set(hold)
+    mine, rows = [pose_bones[bone] for bone in (way["foot"], way["pole"], way["hip"]) if bone], {}
+    for frame in frames:
+        scene.frame_set(frame)
+        bases = _own_ik_at(obj, tag, way, was[frame][leg])
+        for pose_bone in mine:
+            row = rows.setdefault(pose_bone.name, [])
+            row.append(switching._values(pose_bone, bases[pose_bone.name], row[-1] if row else None))
+    cols, hold = {bone: list(zip(*values)) for bone, values in rows.items()}, set(hold)
     for _ in range(6):
-        knots = switching._key(obj, mine, cols, frames, hold, s)
+        knots = switching._key(obj, mine, cols, frames, hold, stud_size)
         far = miss()
-        more = {f for f, m in far.items() if m > switching.SAME and f not in knots}
+        more = {frame for frame, distance in far.items() if distance > switching.SAME and frame not in knots}
         if not more:
             break
         hold |= more
@@ -949,23 +1011,23 @@ def _fit_own_ik(obj, tag, w, was, hold):
 
 
 def _reset(obj, names):
-    for n in names:
-        obj.pose.bones[n].matrix_basis = Matrix.Identity(4)
+    for name in names:
+        obj.pose.bones[name].matrix_basis = Matrix.Identity(4)
 
 
 def _to_controls(obj):
     """Hand the rig's own curves to its rings. Same rest pose, same parents: the same numbers."""
-    cb = curves.channelbag(obj)
-    for fc in list(cb.fcurves) if cb is not None else []:
-        n = curves.bone_of(fc)
-        if n is None or CTRL + n not in obj.data.bones:
+    channelbag = curves.channelbag(obj)
+    for fcurve in list(channelbag.fcurves) if channelbag is not None else []:
+        bone = curves.bone_of(fcurve)
+        if bone is None or ring_name(bone) not in obj.data.bones:
             continue
-        path = fc.data_path.replace('pose.bones["%s"]' % n, 'pose.bones["%s"]' % (CTRL + n), 1)
-        there = cb.fcurves.find(path, index=fc.array_index)
+        path = fcurve.data_path.replace('pose.bones["%s"]' % bone, 'pose.bones["%s"]' % (ring_name(bone)), 1)
+        there = channelbag.fcurves.find(path, index=fcurve.array_index)
         if there is not None:
-            cb.fcurves.remove(there)
-        fc.data_path = path
-        fc.group = cb.groups.get(CTRL + n) or cb.groups.new(CTRL + n)
+            channelbag.fcurves.remove(there)
+        fcurve.data_path = path
+        fcurve.group = channelbag.groups.get(ring_name(bone)) or channelbag.groups.new(ring_name(bone))
 
 
 @contextlib.contextmanager
@@ -975,35 +1037,35 @@ def receiving(obj):
         yield
         return
     from .switching import switch as turn
-    own = [pb for pb in obj.pose.bones if not pb.bone.get(FLAG)]
+    own = [pose_bone for pose_bone in obj.pose.bones if not pose_bone.bone.get(FLAG)]
     free = obj.get("rk_unparent", 0.0)
-    cons = [c for pb in own for c in pb.constraints if c.name.startswith("RK-")]
-    for c in cons:
-        c.mute = True
-    for k in mode_props(obj):
-        obj[k] = 0.0
-    head = obj.data.bones.get(CTRL + "Head")
+    cons = [constraint for pose_bone in own for constraint in pose_bone.constraints if constraint.name.startswith("RK-")]
+    for constraint in cons:
+        constraint.mute = True
+    for prop in mode_props(obj):
+        obj[prop] = 0.0
+    head = obj.data.bones.get(ring_name("Head"))
     if head is not None:
         head.use_inherit_rotation = True
     try:
         yield
-        for n in [b.name for b in joints(obj)]:
-            if CTRL + n in obj.pose.bones:
-                obj.pose.bones[CTRL + n].rotation_mode = obj.pose.bones[n].rotation_mode
+        for name in [bone.name for bone in joints(obj)]:
+            if ring_name(name) in obj.pose.bones:
+                obj.pose.bones[ring_name(name)].rotation_mode = obj.pose.bones[name].rotation_mode
         _to_controls(obj)
-        cb = curves.channelbag(obj)
-        ik = [pb.name for pb in obj.pose.bones if pb.name.startswith(IK_CTRL)]
+        channelbag = curves.channelbag(obj)
+        ik_controls = [pose_bone.name for pose_bone in obj.pose.bones if pose_bone.name.startswith(IK_CTRL)]
         # the keys that just came in are FK ones; the importer also bakes something onto whatever an IK solver aims at
-        for fc in [fc for fc in cb.fcurves if fc.data_path.startswith('["rk_') or curves.bone_of(fc) in ik] if cb else []:
-            cb.fcurves.remove(fc)
-        _reset(obj, ik)
-        for k in mode_props(obj):
-            obj[k] = 0.0
+        for fcurve in [fcurve for fcurve in channelbag.fcurves if fcurve.data_path.startswith('["rk_') or curves.bone_of(fcurve) in ik_controls] if channelbag else []:
+            channelbag.fcurves.remove(fcurve)
+        _reset(obj, ik_controls)
+        for prop in mode_props(obj):
+            obj[prop] = 0.0
         switching.stamp(obj)
     finally:
-        for c in cons:
-            c.mute = False
-        _reset(obj, [pb.name for pb in own if CTRL + pb.name in obj.data.bones])
+        for constraint in cons:
+            constraint.mute = False
+        _reset(obj, [pose_bone.name for pose_bone in own if ring_name(pose_bone.name) in obj.data.bones])
         obj.update_tag()
         bpy.context.scene.frame_set(bpy.context.scene.frame_current)
     if free > 0.5:
@@ -1014,149 +1076,151 @@ def receiving(obj):
 
 def _actions_of(obj):
     """(action, slot handle) of every animation made on these controls: the open one first."""
-    ad = obj.animation_data
-    if ad is None:
+    anim = obj.animation_data
+    if anim is None:
         return []
-    mine = (ad.action, ad.action_slot_handle) if curves.channelbag(obj) is not None else None
-    used = {o.animation_data.action for o in bpy.data.objects if o != obj and o.animation_data}
-    twins = any(o != obj and o.type == 'ARMATURE' and has_controls(o) for o in bpy.data.objects)
-    out = [mine] if mine is not None else []
+    mine = (anim.action, anim.action_slot_handle) if curves.channelbag(obj) is not None else None
+    used = {other.animation_data.action for other in bpy.data.objects if other != obj and other.animation_data}
+    twins = any(other != obj and other.type == 'ARMATURE' and has_controls(other) for other in bpy.data.objects)
+    found = [mine] if mine is not None else []
     for action in bpy.data.actions:
         if action.library is not None or action in used:
             continue
-        names = {s.handle: s.identifier[2:] for s in action.slots}
-        for cb in switching._bags(action):
-            if (action, cb.slot_handle) == mine or twins and names.get(cb.slot_handle) != obj.name:
+        names = {slot.handle: slot.identifier[2:] for slot in action.slots}
+        for channelbag in switching._bags(action):
+            if (action, channelbag.slot_handle) == mine or twins and names.get(channelbag.slot_handle) != obj.name:
                 continue
-            if any(fc.data_path.startswith('["rk_') or (curves.bone_of(fc) or "").startswith(CTRL) for fc in cb.fcurves):
-                out.append((action, cb.slot_handle))
-    return out
+            if any(fcurve.data_path.startswith('["rk_') or (curves.bone_of(fcurve) or "").startswith(CTRL) for fcurve in channelbag.fcurves):
+                found.append((action, channelbag.slot_handle))
+    return found
 
 
 def _poses(obj, names, frames):
-    out = {}
-    for f in frames:
-        bpy.context.scene.frame_set(f)
-        out[f] = {n: obj.pose.bones[n].matrix.copy() for n in names}
-    return out
+    poses = {}
+    for frame in frames:
+        bpy.context.scene.frame_set(frame)
+        poses[frame] = {name: obj.pose.bones[name].matrix.copy() for name in names}
+    return poses
 
 
 def _from_controls(obj, names):
     """The rings' curves back on the rig's own bones; those of everything else this module added go."""
-    cb = curves.channelbag(obj)
-    flagged = {b.name for b in obj.data.bones if b.get(FLAG)}
-    for fc in list(cb.fcurves):
-        n = curves.bone_of(fc)
-        if n is None and not fc.data_path.startswith('["rk_') or n is not None and n not in flagged:
+    channelbag = curves.channelbag(obj)
+    flagged = {bone.name for bone in obj.data.bones if bone.get(FLAG)}
+    for fcurve in list(channelbag.fcurves):
+        control = curves.bone_of(fcurve)
+        if control is None and not fcurve.data_path.startswith('["rk_') or control is not None and control not in flagged:
             continue
-        own = n[len(CTRL):] if n is not None and n.startswith(CTRL) else None
+        own = bone_of_ring(control, obj.data.bones) if control is not None else None
         if own not in names:
-            cb.fcurves.remove(fc)
+            channelbag.fcurves.remove(fcurve)
             continue
-        path = fc.data_path.replace('pose.bones["%s"]' % n, 'pose.bones["%s"]' % own, 1)
-        there = cb.fcurves.find(path, index=fc.array_index)
+        path = fcurve.data_path.replace('pose.bones["%s"]' % control, 'pose.bones["%s"]' % own, 1)
+        there = channelbag.fcurves.find(path, index=fcurve.array_index)
         if there is not None:
-            cb.fcurves.remove(there)
-        fc.data_path = path
-        fc.group = cb.groups.get(own) or cb.groups.new(own)
-    for g in [g for g in cb.groups if not len(g.channels)]:
-        cb.groups.remove(g)
+            channelbag.fcurves.remove(there)
+        fcurve.data_path = path
+        fcurve.group = channelbag.groups.get(own) or channelbag.groups.new(own)
+    for group in [group for group in channelbag.groups if not len(group.channels)]:
+        channelbag.groups.remove(group)
 
 
 def _hold(obj, names, was, keyed):
     """Key the bones that are not where was ({frame: {bone: matrix}}) has them, so that they are."""
-    s, frames, scene, pbs = stud(obj), sorted(was), bpy.context.scene, obj.pose.bones
+    stud_size, frames, scene, pose_bones = stud(obj), sorted(was), bpy.context.scene, obj.pose.bones
 
-    def off(f, n):
-        return switching.off(obj, {n: was[f][n]}, {n: pbs[n].matrix}, s)
+    def off(frame, name):
+        return switching.off(obj, {name: was[frame][name]}, {name: pose_bones[name].matrix}, stud_size)
     bad = set()
-    for f in frames:
-        scene.frame_set(f)
-        bad |= {n for n in names if n not in bad and off(f, n) > switching.SAME}
-    for n in sorted(bad, key=lambda n: depth(obj.data.bones[n])):
-        pb, rows, hold = pbs[n], [], set(keyed.get(n, ()))
-        for f in frames:
-            scene.frame_set(f)
-            up = was[f].get(pb.parent.name) if pb.parent is not None else None
-            rows.append(switching._values(pb, switching._basis(pb, was[f][n], up), rows[-1] if rows else None))
+    for frame in frames:
+        scene.frame_set(frame)
+        bad |= {name for name in names if name not in bad and off(frame, name) > switching.SAME}
+    for name in sorted(bad, key=lambda name: depth(obj.data.bones[name])):
+        pose_bone, rows, hold = pose_bones[name], [], set(keyed.get(name, ()))
+        for frame in frames:
+            scene.frame_set(frame)
+            parent_pose = was[frame].get(pose_bone.parent.name) if pose_bone.parent is not None else None
+            rows.append(switching._values(pose_bone, switching._basis(pose_bone, was[frame][name], parent_pose), rows[-1] if rows else None))
         for _ in range(6):   # as a switch does it: keys, a look at them, and more where the frames between drift
-            switching._key(obj, [pb], {n: list(zip(*rows))}, frames, hold, s)
+            switching._key(obj, [pose_bone], {name: list(zip(*rows))}, frames, hold, stud_size)
             more = set()
-            for f in frames:
-                scene.frame_set(f)
-                if off(f, n) > switching.SAME:
-                    more.add(f)
+            for frame in frames:
+                scene.frame_set(frame)
+                if off(frame, name) > switching.SAME:
+                    more.add(frame)
             if not more - hold:
                 break
             hold |= more
     worst = 0.0
-    for f in frames:
-        scene.frame_set(f)
-        worst = max([worst] + [off(f, n) for n in names])
+    for frame in frames:
+        scene.frame_set(frame)
+        worst = max([worst] + [off(frame, name) for name in names])
     return worst
 
 
 def remove(obj):
     """Take off everything Mastery added. The rig's own bones get the animation, of every action made on the controls.
     -> the furthest any part is from where it was, in studs"""
+    rename_old_controls(obj)
     if "rk_took" in obj:
         return _give_back(obj)
     if "rk_switches" in obj:
         return _leave_own_switches(obj)
-    scene, now, arm, ad = bpy.context.scene, bpy.context.scene.frame_current, obj.data, obj.animation_data
+    scene, now, arm, anim = bpy.context.scene, bpy.context.scene.frame_current, obj.data, obj.animation_data
     set_mode(obj, 'POSE')
     # (an own rig's legs hang on nothing, so they are not among the joints)
-    legs = [ns[0] for k, ns in R6_LIMBS.items() if "rk_ik_%s_%s" % k in obj and ns[0] in arm.bones]
-    names = [b.name for b in sorted({*joints(obj), *(arm.bones[n] for n in legs)}, key=lambda b: (depth(b), b.name))]
-    open_one = (ad.action, ad.action_slot_handle) if ad is not None and curves.channelbag(obj) is not None else None
-    todo, modes = [], {k: obj[k] for k in mode_props(obj)}
-    still = {n: obj.pose.bones[n].matrix.copy() for n in names}
+    legs = [limb_bones[0] for limb_key, limb_bones in R6_LIMBS.items() if "rk_ik_%s_%s" % limb_key in obj and limb_bones[0] in arm.bones]
+    names = [bone.name for bone in sorted({*joints(obj), *(arm.bones[name] for name in legs)}, key=lambda bone: (depth(bone), bone.name))]
+    open_one = (anim.action, anim.action_slot_handle) if anim is not None and curves.channelbag(obj) is not None else None
+    todo, modes = [], {limb_key: obj[limb_key] for limb_key in mode_props(obj)}
+    still = {name: obj.pose.bones[name].matrix.copy() for name in names}
 
     def use(action, slot):
-        ad.action = action
-        ad.action_slot_handle = slot
+        anim.action = action
+        anim.action_slot_handle = slot
     for action, slot in _actions_of(obj):
         use(action, slot)
-        cb = curves.channelbag(obj)
-        span = curves.key_range([fc for fc in cb.fcurves if curves.bone_of(fc) is not None])
+        channelbag = curves.channelbag(obj)
+        span = curves.key_range([fcurve for fcurve in channelbag.fcurves if curves.bone_of(fcurve) is not None])
         frames = range(math.floor(span[0]), math.ceil(span[1]) + 1) if span else []
-        keyed = {n: switching._frames_of(cb, {n, CTRL + n}) for n in names}
-        for (side, limb), ns in [*R6_LIMBS.items(), *R15_LIMBS.items()]:   # a limb in IK was keyed on its foot or hand
+        keyed = {name: switching._frames_of(channelbag, {name, ring_name(name)}) for name in names}
+        for (side, limb), limb_bones in [*R6_LIMBS.items(), *R15_LIMBS.items()]:   # a limb in IK was keyed on its foot or hand
             tag = "%s_%s" % (side, limb)
-            at = switching._frames_of(cb, {CTRL + "IK-" + tag, CTRL + "Pole-" + tag})
-            for n in ns:
-                if n in keyed and "rk_ik_" + tag in obj:
-                    keyed[n] = sorted({*keyed[n], *at})
+            ik_keyed = switching._frames_of(channelbag, {leg_ik.control_name("IK", tag), leg_ik.control_name("Pole", tag)})
+            for name in limb_bones:
+                if name in keyed and "rk_ik_" + tag in obj:
+                    keyed[name] = sorted({*keyed[name], *ik_keyed})
         todo.append((action, slot, _poses(obj, names, frames), keyed))
-    for k, v in modes.items():
-        obj[k] = v
+    for prop, value in modes.items():
+        obj[prop] = value
     for action, slot, _, _ in todo:
         use(action, slot)
         _from_controls(obj, set(names))
 
-    for d in list(ad.drivers) if ad is not None else []:
-        if any(t.data_path.startswith('["rk_') for v in d.driver.variables for t in v.targets):
-            ad.drivers.remove(d)
+    for driver in list(anim.drivers) if anim is not None else []:
+        if any(target.data_path.startswith('["rk_') for variable in driver.driver.variables for target in variable.targets):
+            anim.drivers.remove(driver)
     colls = json.loads(obj.get("rk_colls", "{}"))
-    for n in names:
-        pb = obj.pose.bones[n]
-        for c in [c for c in pb.constraints if c.name.startswith("RK-")]:
-            pb.constraints.remove(c)
-        pb.hide = False
-        if CTRL + n in obj.pose.bones:
-            pb.rotation_mode = obj.pose.bones[CTRL + n].rotation_mode
-            for c in list(pb.bone.collections):
-                c.unassign(pb.bone)
-            for c in colls.get(n, []):
-                (arm.collections_all.get(c) or arm.collections.new(c)).assign(pb.bone)
+    for name in names:
+        pose_bone = obj.pose.bones[name]
+        for constraint in [constraint for constraint in pose_bone.constraints if constraint.name.startswith("RK-")]:
+            pose_bone.constraints.remove(constraint)
+        pose_bone.hide = False
+        if ring_name(name) in obj.pose.bones:
+            pose_bone.rotation_mode = obj.pose.bones[ring_name(name)].rotation_mode
+            for collection in list(pose_bone.bone.collections):
+                collection.unassign(pose_bone.bone)
+            for collection_name in colls.get(name, []):
+                (arm.collections_all.get(collection_name) or arm.collections.new(collection_name)).assign(pose_bone.bone)
     set_mode(obj, 'EDIT')
-    for b in [b for b in arm.edit_bones if b.get(FLAG)]:
-        arm.edit_bones.remove(b)
+    for bone in [bone for bone in arm.edit_bones if bone.get(FLAG)]:
+        arm.edit_bones.remove(bone)
     set_mode(obj, 'POSE')
-    for c in [c for c in arm.collections_all if c.name in ADDED and not len(c.bones) and not len(c.children)]:
-        arm.collections.remove(c)
-    for k in [k for k in obj.keys() if k.startswith("rk_")]:
-        del obj[k]
+    for collection in [collection for collection in arm.collections_all
+                       if collection.name in ADDED and not len(collection.bones) and not len(collection.children)]:
+        arm.collections.remove(collection)
+    for limb_key in [limb_key for limb_key in obj.keys() if limb_key.startswith("rk_")]:
+        del obj[limb_key]
     obj.update_tag()
 
     worst = 0.0
@@ -1170,8 +1234,8 @@ def remove(obj):
         use(*open_one)
     scene.frame_set(now)
     if open_one is None or not todo[0][2]:   # nothing is animated: only this pose
-        for n in names:
-            switching._apply(obj, {n: switching._basis(obj.pose.bones[n], still[n])})
+        for name in names:
+            switching._apply(obj, {name: switching._basis(obj.pose.bones[name], still[name])})
             bpy.context.view_layer.update()
     return worst
 
@@ -1179,36 +1243,36 @@ def remove(obj):
 # ---------------------------------------------------------------- switching without a jump
 
 def capture(obj):
-    return {b.name: obj.pose.bones[b.name].matrix.copy() for b in joints(obj)}
+    return {bone.name: obj.pose.bones[bone.name].matrix.copy() for bone in joints(obj)}
 
 
-def match(obj, pb, target):
+def match(obj, pose_bone, target):
     """Pose a control so it ends up at target, whatever it follows (parents and Child Of multiply on the left)."""
     bpy.context.view_layer.update()
     try:
-        m = pb.matrix_basis @ pb.matrix.inverted() @ target
+        basis = pose_bone.matrix_basis @ pose_bone.matrix.inverted() @ target
     except ValueError:
         return
-    loc, rot, _ = m.decompose()
-    pb.matrix_basis = Matrix.LocRotScale(loc, rot, None)
+    location, rotation, _ = basis.decompose()
+    pose_bone.matrix_basis = Matrix.LocRotScale(location, rotation, None)
     bpy.context.view_layer.update()
 
 
 def snap_ik(obj, limb, pose):
     """Line up the IK controls of a limb with a real knee or elbow to a captured pose."""
     rest = obj.data.bones
-    for ctrl, a, tag in json.loads(obj["rk_snap"]):
+    for ctrl, part, tag in json.loads(obj["rk_snap"]):
         if tag != limb:
             continue
-        there = pose[a] @ rest[a].matrix_local.inverted() @ rest[ctrl].matrix_local   # carried along by the part
+        there = pose[part] @ rest[part].matrix_local.inverted() @ rest[ctrl].matrix_local   # carried along by the part
         match(obj, obj.pose.bones[ctrl], there)
         if ctrl.startswith(CTRL + "Pole-") and obj["rk_ik_" + tag] > 0.5:
             # what is left is a roll about the line from hip to foot: measure it and take it out
-            hip = pose[a].translation
-            line = (obj.pose.bones[CTRL + "IK-" + tag].head - hip).normalized()
+            hip = pose[part].translation
+            line = (obj.pose.bones[leg_ik.control_name("IK", tag)].head - hip).normalized()
             for _ in range(4):
-                q = (pose[a] @ obj.pose.bones[a].matrix.inverted()).to_quaternion()
-                roll = 2 * math.atan2(Vector(q[1:]).dot(line), q.w)
+                turn_left = (pose[part] @ obj.pose.bones[part].matrix.inverted()).to_quaternion()
+                roll = 2 * math.atan2(Vector(turn_left[1:]).dot(line), turn_left.w)
                 roll = (roll + math.pi) % math.tau - math.pi
                 if abs(roll) < 1e-3:
                     break
@@ -1220,11 +1284,11 @@ def snap_ik(obj, limb, pose):
 def below_floor(obj, pose):
     """Whether a foot of this pose is under what Feet stop at the floor allows."""
     rest = obj.data.bones
-    for ctrl, a, _ in json.loads(obj["rk_snap"]):
-        c = obj.pose.bones[ctrl].constraints.get("RK-Floor")
-        if c is not None:
-            m = pose[a] @ rest[a].matrix_local.inverted() @ rest[ctrl].matrix_local
-            if (obj.matrix_world @ m.translation).z < c.min_z - 1e-3:
+    for ctrl, part, _ in json.loads(obj["rk_snap"]):
+        constraint = obj.pose.bones[ctrl].constraints.get("RK-Floor")
+        if constraint is not None:
+            matrix = pose[part] @ rest[part].matrix_local.inverted() @ rest[ctrl].matrix_local
+            if (obj.matrix_world @ matrix.translation).z < constraint.min_z - 1e-3:
                 return True
     return False
 
@@ -1232,14 +1296,15 @@ def below_floor(obj, pose):
 def switch(obj, values, whole_clip):
     """switching.switch, letting feet through the floor where the animation has them there.
     -> False if it had to"""
+    rename_old_controls(obj)
     ok = True
-    if obj.get("rk_floor", 0.0) > 0.5 and any(v and k.endswith("_leg") for k, v in values.items()):
+    if obj.get("rk_floor", 0.0) > 0.5 and any(value and prop.endswith("_leg") for prop, value in values.items()):
         scene, now = bpy.context.scene, bpy.context.scene.frame_current
         span = curves.key_range(curves.bone_fcurves(obj))
         frames = range(int(span[0]) if whole_clip else now, math.ceil(span[1]) + 1) if span else []
-        for f in frames or [now]:
+        for frame in frames or [now]:
             if span:
-                scene.frame_set(f)
+                scene.frame_set(frame)
             if below_floor(obj, capture(obj)):
                 ok = False
                 break
@@ -1258,20 +1323,21 @@ def switch(obj, values, whole_clip):
 
 
 def set_rig_mode(obj, mode, whole_clip):
+    rename_old_controls(obj)
     if mode == 'IK' and own_controls(obj):
         add_own_ik(obj)
     _dress_old(obj)
     values = {}
-    for k in mode_props(obj):
-        if k.endswith("_leg"):
-            values[k] = 1.0 if mode == 'IK' else 0.0
-        elif k.endswith("_arm") and mode != 'IK':
-            values[k] = 0.0
+    for prop in mode_props(obj):
+        if prop.endswith("_leg"):
+            values[prop] = 1.0 if mode == 'IK' else 0.0
+        elif prop.endswith("_arm") and mode != 'IK':
+            values[prop] = 0.0
     return switch(obj, values, whole_clip) if values else True
 
 
 def current_mode(obj):
-    return 'IK' if any(obj[k] > 0.5 for k in mode_props(obj) if k != "rk_unparent") else 'FK'
+    return 'IK' if any(obj[prop] > 0.5 for prop in mode_props(obj) if prop != "rk_unparent") else 'FK'
 
 
 # ---------------------------------------------------------------- prop bones
@@ -1279,34 +1345,34 @@ def current_mode(obj):
 def add_prop(obj, hold, name):
     """A bone for something held, on a body part's grip. Studio makes a joint for it (Send joints)."""
     arm = obj.data
-    s = stud(obj)
+    stud_size = stud(obj)
     if hold in ("Right Arm", "Left Arm", "RightHand", "LeftHand") and "transform" in arm.bones[hold]:
-        mid, up, front = part_frame(obj, hold)
-        at = mid - up * (s if "Arm" in hold else 0.15 * s)
+        middle, up, front = part_frame(obj, hold)
+        grip = middle - up * (stud_size if "Arm" in hold else 0.15 * stud_size)
     else:
-        at, front = arm.bones[hold].tail_local.copy(), Vector((0, -1, 0))
-    base, i = name, 2
+        grip, front = arm.bones[hold].tail_local.copy(), Vector((0, -1, 0))
+    base, number = name, 2
     while name in arm.bones:
-        name, i = "%s%d" % (base, i), i + 1
+        name, number = "%s%d" % (base, number), number + 1
     set_mode(obj, 'EDIT')
-    b = arm.edit_bones.new(name)
-    b.head, b.tail = at, at + front * 0.6 * s
-    b.parent = arm.edit_bones[hold]
-    b.use_deform = False
-    b["rigkit_prop"] = 1
+    bone = arm.edit_bones.new(name)
+    bone.head, bone.tail = grip, grip + front * 0.6 * stud_size
+    bone.parent = arm.edit_bones[hold]
+    bone.use_deform = False
+    bone["rigkit_prop"] = 1
     set_mode(obj, 'POSE')
-    pb = obj.pose.bones[name]
-    pb.rotation_mode = 'QUATERNION'
-    _style(pb, "prop", COLORS["PROP"], 1.6)
+    pose_bone = obj.pose.bones[name]
+    pose_bone.rotation_mode = 'QUATERNION'
+    _style(pose_bone, "prop", COLORS["PROP"], 1.6)
     _collection(arm, "Props", True).assign(arm.bones[name])
-    for o in obj.pose.bones:
-        o.select = o == pb
+    for each in obj.pose.bones:
+        each.select = each == pose_bone
     arm.bones.active = arm.bones[name]
     return name
 
 
 def props_of(obj):
-    return [b.name for b in obj.data.bones if b.get("rigkit_prop")]
+    return [bone.name for bone in obj.data.bones if bone.get("rigkit_prop")]
 
 
 # ---------------------------------------------------------------- operators
@@ -1337,21 +1403,21 @@ class RIGKIT_OT_controls_add(_RigOp, bpy.types.Operator):
             return {'CANCELLED'}
         try:
             kind = build(obj)
-        except RuntimeError as e:
-            self.report({'ERROR'}, str(e))
+        except RuntimeError as error:
+            self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
         self.report({'INFO'}, "Controls on %s (%s)" % (obj.name, kind))
         return {'FINISHED'}
 
 
-def _turn(op, context, go):
+def _turn(operator, context, go):
     """Run a switch from a button: nothing is left half done, and what happened is said."""
     whole = context.window_manager.rigkit_switch == 'CLIP'
     try:
         if not go(whole):
-            op.report({'INFO'}, FLOOR_NOTE)
-    except SwitchError as e:
-        op.report({'ERROR'}, str(e))
+            operator.report({'INFO'}, FLOOR_NOTE)
+    except SwitchError as error:
+        operator.report({'ERROR'}, str(error))
         return {'CANCELLED'}
     return {'FINISHED'}
 
@@ -1377,15 +1443,15 @@ class RIGKIT_OT_controls_mode(_RigOp, bpy.types.Operator):
                 return {'CANCELLED'}
             try:
                 take_legs(obj)
-            except RuntimeError as e:
-                self.report({'ERROR'}, str(e))
+            except RuntimeError as error:
+                self.report({'ERROR'}, str(error))
                 return {'CANCELLED'}
             return {'FINISHED'}
         if own_switches(obj):
             try:
                 use_own_switches(obj)
-            except RuntimeError as e:
-                self.report({'ERROR'}, str(e))
+            except RuntimeError as error:
+                self.report({'ERROR'}, str(error))
                 return {'CANCELLED'}
             _turn(self, context, lambda whole: set_rig_mode(obj, self.mode, True))
             return {'FINISHED'}
@@ -1393,8 +1459,8 @@ class RIGKIT_OT_controls_mode(_RigOp, bpy.types.Operator):
         if fresh:
             try:
                 build(obj)
-            except RuntimeError as e:
-                self.report({'ERROR'}, str(e))
+            except RuntimeError as error:
+                self.report({'ERROR'}, str(error))
                 return {'CANCELLED'}
             if self.mode == 'FK':
                 return {'FINISHED'}
@@ -1429,8 +1495,8 @@ class RIGKIT_OT_controls_limb(_ControlsOp, bpy.types.Operator):
 
     def execute(self, context):
         obj = rig_of(context)
-        k = "rk_ik_" + self.limb
-        return _turn(self, context, lambda whole: switch(obj, {k: 0.0 if obj[k] > 0.5 else 1.0}, whole))
+        prop = "rk_ik_" + self.limb
+        return _turn(self, context, lambda whole: switch(obj, {prop: 0.0 if obj[prop] > 0.5 else 1.0}, whole))
 
 
 class RIGKIT_OT_controls_follow(_ControlsOp, bpy.types.Operator):
@@ -1450,11 +1516,11 @@ class RIGKIT_OT_controls_head(_ControlsOp, bpy.types.Operator):
 
     def execute(self, context):
         obj = rig_of(context)
-        b = obj.data.bones[CTRL + "Head"]
+        head = obj.data.bones[ring_name("Head")]
         set_mode(obj, 'POSE')
         pose = capture(obj)
-        b.use_inherit_rotation = not b.use_inherit_rotation
-        match(obj, obj.pose.bones[b.name], pose["Head"])
+        head.use_inherit_rotation = not head.use_inherit_rotation
+        match(obj, obj.pose.bones[head.name], pose["Head"])
         return {'FINISHED'}
 
 
@@ -1486,12 +1552,12 @@ class RIGKIT_OT_prop_add(_RigOp, bpy.types.Operator):
 
     def execute(self, context):
         obj = rig_of(context)
-        pb = context.active_pose_bone
-        hold = pb.name if pb is not None and pb.id_data == obj else ""
-        hold = hold[len(CTRL):] if hold.startswith(CTRL) else hold
+        pose_bone = context.active_pose_bone
+        hold = pose_bone.name if pose_bone is not None and pose_bone.id_data == obj else ""
+        hold = bone_of_ring(hold, obj.data.bones) or hold
         bones = obj.data.bones
         if hold not in bones or bones[hold].get(FLAG) or bones[hold].parent is None:
-            hold = next((n for n in ("Right Arm", "RightHand") if n in bones), "")
+            hold = next((candidate for candidate in ("Right Arm", "RightHand") if candidate in bones), "")
         if not hold:
             self.report({'ERROR'}, "Click the bone that holds it first")
             return {'CANCELLED'}
@@ -1514,104 +1580,104 @@ PICS = {
 }
 
 
-def _mode_tiles(B, obj, title, on, mode=None):
+def _mode_tiles(builder, obj, title, on, mode=None):
     """FK and IK, side by side. A rig that is neither R6 nor R15 has no limbs Mastery could put IK on."""
     mode = mode or current_mode(obj)
-    B.block(title, 172.0 if on else 200.0)
-    ik = kind_of(obj) != "Custom"
-    B.tiles([("ctl:mode:" + k, label, PICS[k], ("op", "rig_kit.controls_mode", {"mode": k}), on and k == mode)
-             for k, label in MODES if k == 'FK' or ik])
-    return ik
+    builder.block(title, 172.0 if on else 200.0)
+    has_ik = kind_of(obj) != "Custom"
+    builder.tiles([("ctl:mode:" + mode_id, label, PICS[mode_id], ("op", "rig_kit.controls_mode", {"mode": mode_id}), on and mode_id == mode)
+             for mode_id, label in MODES if mode_id == 'FK' or has_ik])
+    return has_ik
 
 
-def _this_rig(B, context, obj):
+def _this_rig(builder, context, obj):
     """What goes for any rig: a bone for its weapon, and the way back."""
     from . import roblox_hud
-    props, off = props_of(obj), {"disabled": True}
-    B.block("This rig", 136.0)
-    B.buttons([("ctl:prop", "Add weapon bone", ("op", "rig_kit.prop_add", {}), {})])
+    props, disabled = props_of(obj), {"disabled": True}
+    builder.block("This rig", 136.0)
+    builder.buttons([("ctl:prop", "Add weapon bone", ("op", "rig_kit.prop_add", {}), {})])
     if props:
-        B.buttons([("ctl:joints", "Send it to Studio", ("op", "rig_kit.studio_joints", {}),
-                    {} if roblox_hud.studio_status() == "connected" else off)])
+        builder.buttons([("ctl:joints", "Send it to Studio", ("op", "rig_kit.studio_joints", {}),
+                    {} if roblox_hud.studio_status() == "connected" else disabled)])
     if has_controls(obj):
-        B.buttons([("ctl:remove", "Back to its own IK" if "rk_took" in obj else "Back to its own" if "rk_switches" in obj else "Remove IK legs" if "rk_own" in obj else "Remove controls",
+        builder.buttons([("ctl:remove", "Back to its own IK" if "rk_took" in obj else "Back to its own" if "rk_switches" in obj else "Remove IK legs" if "rk_own" in obj else "Remove controls",
                     ("op", "rig_kit.controls_remove", {}), {})])
     if props:
-        B.note("Weapon bones: " + ", ".join(props))
+        builder.note("Weapon bones: " + ", ".join(props))
 
 
-def _options(B, context, obj):
+def _options(builder, context, obj):
     """Only what matters in this mode: three rows at most."""
-    wm, mode, head = context.window_manager, current_mode(obj), obj.data.bones.get(CTRL + "Head")
-    B.block("Options", 250.0)
+    wm, mode, head = context.window_manager, current_mode(obj), obj.data.bones.get(ring_name("Head"))
+    builder.block("Options", 250.0)
     if "rk_unparent" in obj and mode == 'FK':
-        B.switch("ctl:follow", "Legs follow the torso", obj["rk_unparent"] < 0.5, ("op", "rig_kit.controls_follow", {}))
+        builder.switch("ctl:follow", "Legs follow the torso", obj["rk_unparent"] < 0.5, ("op", "rig_kit.controls_follow", {}))
     if "rk_floor" in obj and mode == 'IK':
-        B.switch("ctl:floor", "Feet stop at the floor", obj["rk_floor"] > 0.5,
+        builder.switch("ctl:floor", "Feet stop at the floor", obj["rk_floor"] > 0.5,
                  ("op", "rig_kit.controls_option", {"prop": "rk_floor"}))
     if head is not None:
-        B.switch("ctl:head", "Head follows the torso", head.use_inherit_rotation, ("op", "rig_kit.controls_head", {}))
-    B.segmented("ctl:scope", (('CLIP', "Switch whole clip"), ('HERE', "From this frame")), wm.rigkit_switch,
-                lambda v: setattr(wm, "rigkit_switch", v))
+        builder.switch("ctl:head", "Head follows the torso", head.use_inherit_rotation, ("op", "rig_kit.controls_head", {}))
+    builder.segmented("ctl:scope", (('CLIP', "Switch whole clip"), ('HERE', "From this frame")), wm.rigkit_switch,
+                lambda value: setattr(wm, "rigkit_switch", value))
     if "rk_bend" in obj and max(obj.get("rk_ik_L_arm", 0.0), obj.get("rk_ik_R_arm", 0.0)) > 0.5:
-        B.block("Arms in IK", 200.0)
-        B.switch("ctl:bend", "Lean with the elbow", obj["rk_bend"] > 0.5,
+        builder.block("Arms in IK", 200.0)
+        builder.switch("ctl:bend", "Lean with the elbow", obj["rk_bend"] > 0.5,
                  ("op", "rig_kit.controls_option", {"prop": "rk_bend"}))
 
 
-def build_panel(B, context):
+def build_panel(builder, context):
     """One card in three cases: a rig something else poses, a plain one (the first click sets it up), and one with
     controls. Pick and options keep their place from the second to the third."""
     from . import roblox_hud
     obj = rig_of(context)
     if obj is None:
-        B.text("Select a rig, or make one with the Roblox tool.", color="text")
+        builder.text("Select a rig, or make one with the Roblox tool.", color="text")
         return
-    by = posed_by(obj)
-    if by == obj and own_ik_legs(obj) is not None:
-        _mode_tiles(B, obj, "Animate the legs with", True, 'IK')
-        B.block("What they do", 300.0)
-        B.text("IK: the rig's own, as it is now.")
-        B.text("FK: you turn the legs. They ignore the torso.")
-        B.text("Your animation stays, and its own IK can come back.")
+    poser = posed_by(obj)
+    if poser == obj and own_ik_legs(obj) is not None:
+        _mode_tiles(builder, obj, "Animate the legs with", True, 'IK')
+        builder.block("What they do", 300.0)
+        builder.text("IK: the rig's own, as it is now.")
+        builder.text("FK: you turn the legs. They ignore the torso.")
+        builder.text("Your animation stays, and its own IK can come back.")
     elif own_switches(obj):
-        s = obj.pose.bones["Settings"]
-        _mode_tiles(B, obj, "Animate with", True, 'IK' if any(bool(s[r[0]]) == bool(r[1]) for r in OWN_SWITCHES.values()) else 'FK')
-        B.block("What they do", 300.0)
-        B.text("IK: feet stay planted, you move feet and body.")
-        B.text("FK: you turn each arm and leg yourself.")
-        B.text("The rig keeps its own controls.")
-    elif by is not None:
-        B.block("Controls", 330.0)
-        if by == obj:
-            B.text("This rig has its own controls.", color="text")
-            B.text("Use those to pose it. Mastery won't add a second set on top.")
+        settings = obj.pose.bones["Settings"]
+        _mode_tiles(builder, obj, "Animate with", True, 'IK' if any(bool(settings[row[0]]) == bool(row[1]) for row in OWN_SWITCHES.values()) else 'FK')
+        builder.block("What they do", 300.0)
+        builder.text("IK: feet stay planted, you move feet and body.")
+        builder.text("FK: you turn each arm and leg yourself.")
+        builder.text("The rig keeps its own controls.")
+    elif poser is not None:
+        builder.block("Controls", 330.0)
+        if poser == obj:
+            builder.text("This rig has its own controls.", color="text")
+            builder.text("Use those to pose it. Mastery won't add a second set on top.")
         else:
-            B.text("%s moves this rig." % by.name, color="text")
-            B.text("Select that one and pose it there.")
-        roblox_hud.build_limb_ik(B, context)
+            builder.text("%s moves this rig." % poser.name, color="text")
+            builder.text("Select that one and pose it there.")
+        roblox_hud.build_limb_ik(builder, context)
     elif has_controls(obj):
-        own = "rk_own" in obj or "rk_took" in obj
-        _mode_tiles(B, obj, "Animate the legs with" if own else "Animate with", True)
+        own_rig = "rk_own" in obj or "rk_took" in obj
+        _mode_tiles(builder, obj, "Animate the legs with" if own_rig else "Animate with", True)
         limbs = json.loads(obj["rk_limbs"])
         if limbs:
-            B.block("IK per limb", 96.0)
-            B.figure({tag: ("ctl:" + tag, ("op", "rig_kit.controls_limb", {"limb": tag}),
+            builder.block("IK per limb", 96.0)
+            builder.figure({tag: ("ctl:" + tag, ("op", "rig_kit.controls_limb", {"limb": tag}),
                             obj.get("rk_ik_" + tag, 0.0) > 0.5) for tag in limbs})
-        _options(B, context, obj)
+        _options(builder, context, obj)
     elif own_controls(obj):
-        _mode_tiles(B, obj, "Animate the legs with", True)
-        B.block("What they do", 300.0)
-        B.text("FK: the rig's own legs, as they are now.")
-        B.text("IK: feet stay planted, you move feet and body.")
-        B.text("Its own controls stay, and so does your animation.")
+        _mode_tiles(builder, obj, "Animate the legs with", True)
+        builder.block("What they do", 300.0)
+        builder.text("FK: the rig's own legs, as they are now.")
+        builder.text("IK: feet stay planted, you move feet and body.")
+        builder.text("Its own controls stay, and so does your animation.")
     else:
-        ik = _mode_tiles(B, obj, "How do you want to animate?", False)
-        B.block("What they do", 300.0)
-        B.text("FK: you turn each arm and leg yourself." if ik else "FK: you turn each part yourself.")
-        B.text("IK: feet stay planted, you move feet and body." if ik else "IK needs an R6 or R15 rig.")
-        B.text("Switch any time. Your animation stays the same." if ik else "Your animation stays the same.")
-    _this_rig(B, context, obj)
+        has_ik = _mode_tiles(builder, obj, "How do you want to animate?", False)
+        builder.block("What they do", 300.0)
+        builder.text("FK: you turn each arm and leg yourself." if has_ik else "FK: you turn each part yourself.")
+        builder.text("IK: feet stay planted, you move feet and body." if has_ik else "IK needs an R6 or R15 rig.")
+        builder.text("Switch any time. Your animation stays the same." if has_ik else "Your animation stays the same.")
+    _this_rig(builder, context, obj)
 
 
 CLASSES = (RIGKIT_OT_controls_add, RIGKIT_OT_controls_mode, RIGKIT_OT_controls_limb, RIGKIT_OT_controls_follow,
@@ -1620,18 +1686,23 @@ CLASSES = (RIGKIT_OT_controls_add, RIGKIT_OT_controls_mode, RIGKIT_OT_controls_l
 
 
 def register():
-    for c in CLASSES:
-        bpy.utils.register_class(c)
+    for cls in CLASSES:
+        bpy.utils.register_class(cls)
     switching.register()
     bpy.types.WindowManager.rigkit_switch = bpy.props.EnumProperty(
         name="A switch changes", items=[('HERE', "From this frame", ""), ('CLIP', "Whole clip", "")], default='CLIP')
     hud.add_panel("rig", "Rig Controls", "Rig", dock_icons.RIG, build_panel, order=10)
+    if _rename_old_rigs not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_rename_old_rigs)
+    bpy.app.timers.register(_rename_old_rigs, first_interval=0.0)   # the file that is open now
 
 
 def unregister():
+    if _rename_old_rigs in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_rename_old_rigs)
     hud.remove_panel("rig")
     switching.unregister()
     if hasattr(bpy.types.WindowManager, "rigkit_switch"):
         del bpy.types.WindowManager.rigkit_switch
-    for c in reversed(CLASSES):
-        bpy.utils.unregister_class(c)
+    for cls in reversed(CLASSES):
+        bpy.utils.unregister_class(cls)

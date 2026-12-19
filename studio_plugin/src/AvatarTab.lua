@@ -21,42 +21,42 @@ export type Deps = {
 }
 type Recent = { name: string, kind: string }
 
-local function corner(p: Instance, r: number)
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, r)
-	c.Parent = p
+local function corner(parent: Instance, radius: number)
+	local uiCorner = Instance.new("UICorner")
+	uiCorner.CornerRadius = UDim.new(0, radius)
+	uiCorner.Parent = parent
 end
 
 -- A 3D view of a rig that turns slowly; drag it to turn it by hand.
 local function view(parent: Instance, visible: () -> boolean)
-	local vf = Instance.new("ViewportFrame")
-	vf.Size = UDim2.fromScale(1, 1)
-	vf.BackgroundColor3 = C.bar
-	vf.Ambient = Color3.fromRGB(165, 165, 175)
-	vf.LightColor = Color3.new(1, 1, 1)
-	vf.LightDirection = Vector3.new(-0.6, -1, -0.8)
-	corner(vf, 6)
-	vf.Parent = parent
+	local viewport = Instance.new("ViewportFrame")
+	viewport.Size = UDim2.fromScale(1, 1)
+	viewport.BackgroundColor3 = C.bar
+	viewport.Ambient = Color3.fromRGB(165, 165, 175)
+	viewport.LightColor = Color3.new(1, 1, 1)
+	viewport.LightDirection = Vector3.new(-0.6, -1, -0.8)
+	corner(viewport, 6)
+	viewport.Parent = parent
 	local world = Instance.new("WorldModel")
-	world.Parent = vf
-	local cam = Instance.new("Camera")
-	cam.Parent = vf
-	vf.CurrentCamera = cam
-	local note = UI.text(vf, "", { color = C.dim, align = Enum.TextXAlignment.Center, wrap = true })
+	world.Parent = viewport
+	local camera = Instance.new("Camera")
+	camera.Parent = viewport
+	viewport.CurrentCamera = camera
+	local note = UI.text(viewport, "", { color = C.dim, align = Enum.TextXAlignment.Center, wrap = true })
 	note.AnchorPoint = Vector2.new(0.5, 0.5)
 	note.Position = UDim2.fromScale(0.5, 0.5)
 	note.Size = UDim2.new(1, -16, 0, 0)
 	local shown: Model? = nil
 	local angle, lastX, rest = 0, nil :: number?, 0
-	vf.InputBegan:Connect(function(io)
-		if io.UserInputType == Enum.UserInputType.MouseButton1 then
-			lastX = io.Position.X
+	viewport.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			lastX = input.Position.X
 		end
 	end)
-	vf.InputChanged:Connect(function(io)
-		if lastX and io.UserInputType == Enum.UserInputType.MouseMovement then
-			angle -= (io.Position.X - lastX) * 0.015
-			lastX = io.Position.X
+	viewport.InputChanged:Connect(function(input)
+		if lastX and input.UserInputType == Enum.UserInputType.MouseMovement then
+			angle -= (input.Position.X - lastX) * 0.015
+			lastX = input.Position.X
 		end
 	end)
 	local function release()
@@ -64,26 +64,26 @@ local function view(parent: Instance, visible: () -> boolean)
 			lastX, rest = nil, 2 -- stay put for a moment, then turn on
 		end
 	end
-	vf.InputEnded:Connect(function(io)
-		if io.UserInputType == Enum.UserInputType.MouseButton1 then
+	viewport.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			release()
 		end
 	end)
-	vf.MouseLeave:Connect(release)
-	RunService.Heartbeat:Connect(function(dt)
-		if shown and visible() and vf.AbsoluteSize.X > 0 then
+	viewport.MouseLeave:Connect(release)
+	RunService.Heartbeat:Connect(function(delta)
+		if shown and visible() and viewport.AbsoluteSize.X > 0 then
 			if lastX == nil then
 				if rest > 0 then
-					rest -= dt
+					rest -= delta
 				else
-					angle += dt * 0.6
+					angle += delta * 0.6
 				end
 			end
-			Avatar.frame(cam, shown, angle)
+			Avatar.frame(camera, shown, angle)
 		end
 	end)
 	return {
-		frame = vf,
+		frame = viewport,
 		note = function(text: string)
 			note.Text = text
 		end,
@@ -92,12 +92,12 @@ local function view(parent: Instance, visible: () -> boolean)
 			shown = nil
 			angle = 0
 			if model then
-				local m = model:Clone()
-				m:PivotTo(CFrame.identity)
-				m.Parent = world
-				shown = m
+				local copy = model:Clone()
+				copy:PivotTo(CFrame.identity)
+				copy.Parent = world
+				shown = copy
 				note.Text = ""
-				Avatar.frame(cam, m, 0)
+				Avatar.frame(camera, copy, 0)
 			end
 		end,
 	}
@@ -123,16 +123,16 @@ function AvatarTab.build(hud: any, tool: any, deps: Deps): () -> ()
 	local busy = false
 
 	hud:pages(tool, { { id = "load", label = "Load" }, { id = "library", label = "Library" } }, "load")
-	local tab = hud:block(tool, "Avatar", 210, "load")
+	local loadSec = hud:block(tool, "Avatar", 210, "load")
 	local wear = hud:block(tool, "Wearing", 160, "load")
 	local look = hud:block(tool, "Preview", 150, "load")
-	local act = hud:block(tool, "Use it", 260, "load")
-	local nameBox = UI.field(tab, deps.setting("AvatarName", ""), "Username (blank: plain rig)")
+	local useSec = hud:block(tool, "Use it", 260, "load")
+	local nameBox = UI.field(loadSec, deps.setting("AvatarName", ""), "Username (blank: plain rig)")
 	-- what is loaded no longer matches the form
 	local function changed()
 		loaded = nil
 	end
-	local showKind = UI.segments(tab, { { id = "R6", label = "R6" }, { id = "R15", label = "R15" } }, kind, function(id)
+	local showKind = UI.segments(loadSec, { { id = "R6", label = "R6" }, { id = "R15", label = "R15" } }, kind, function(id)
 		kind = id
 		deps.save("AvatarKind", id)
 		changed()
@@ -177,9 +177,9 @@ function AvatarTab.build(hud: any, tool: any, deps: Deps): () -> ()
 		preview.show(model)
 		if name ~= "" then
 			local list: { Recent } = { { name = name, kind = kind } }
-			for _, r in ipairs(recent) do
-				if #list < 6 and not (string.lower(r.name) == string.lower(name) and r.kind == kind) then
-					table.insert(list, r)
+			for _, entry in ipairs(recent) do
+				if #list < 6 and not (string.lower(entry.name) == string.lower(name) and entry.kind == kind) then
+					table.insert(list, entry)
 				end
 			end
 			recent = list
@@ -201,42 +201,42 @@ function AvatarTab.build(hud: any, tool: any, deps: Deps): () -> ()
 		return nil
 	end
 	local function intoViewport(template: Model)
-		local frame: ViewportFrame?, new = nil, false
+		local frame: ViewportFrame?, isNew = nil, false
 		local selected = Selection:Get()[1]
 		if deps.record("viewport rig " .. template.Name, function()
-			frame, new = Avatar.viewport(template, selected)
+			frame, isNew = Avatar.viewport(template, selected)
 		end) and frame then
 			Selection:Set({ frame })
-			deps.say(if new then "Made StarterGui." .. (frame.Parent :: Instance).Name .. " with " .. template.Name .. " in it."
+			deps.say(if isNew then "Made StarterGui." .. (frame.Parent :: Instance).Name .. " with " .. template.Name .. " in it."
 				else "Put " .. template.Name .. " in " .. frame.Name .. ".")
 		end
 	end
 
-	UI.button(tab, "Preview", function()
+	UI.button(loadSec, "Preview", function()
 		changed()
 		load()
 	end)
-	local row = UI.row(act, 2)
+	local row = UI.row(useSec, 2)
 	UI.button(row, "Spawn", function()
-		local m = load()
-		if m then
-			spawn(m)
+		local rigModel = load()
+		if rigModel then
+			spawn(rigModel)
 		end
 	end, "main")
 	UI.button(row, "Viewport rig", function()
-		local m = load()
-		if m then
-			intoViewport(m)
+		local rigModel = load()
+		if rigModel then
+			intoViewport(rigModel)
 		end
 	end)
-	UI.button(act, "Spawn and send to Blender", function()
-		local m = load()
-		local made = m and spawn(m)
+	UI.button(useSec, "Spawn and send to Blender", function()
+		local rigModel = load()
+		local made = rigModel and spawn(rigModel)
 		if made then
 			deps.sendRig(made)
 		end
 	end)
-	UI.text(act, "Viewport rig: in a ViewportFrame.", { color = C.dim })
+	UI.text(useSec, "Viewport rig: in a ViewportFrame.", { color = C.dim })
 
 	local shelf = hud:block(tool, "Plain rigs, and avatars you loaded", 620, "library")
 	local grid = UI.scroll(shelf, 4, 190, 190)
@@ -255,59 +255,59 @@ function AvatarTab.build(hud: any, tool: any, deps: Deps): () -> ()
 	local cards: { [string]: boolean } = {}
 	local shown = false
 	local function card(key: string, label: string, i: number, make: () -> Model, pick: (() -> ())?)
-		local f = Instance.new("Frame")
-		f.Name = key
-		f.BackgroundColor3 = C.bar
-		f.BorderSizePixel = 0
-		f.LayoutOrder = i
-		corner(f, 8)
-		UI.pad(f, 6, 6)
-		f.Parent = grid
+		local cardFrame = Instance.new("Frame")
+		cardFrame.Name = key
+		cardFrame.BackgroundColor3 = C.bar
+		cardFrame.BorderSizePixel = 0
+		cardFrame.LayoutOrder = i
+		corner(cardFrame, 8)
+		UI.pad(cardFrame, 6, 6)
+		cardFrame.Parent = grid
 		local holder = Instance.new("Frame")
 		holder.BackgroundTransparency = 1
 		holder.Size = UDim2.new(1, 0, 1, -86)
-		holder.Parent = f
-		local pic = view(holder, deps.visible)
-		pic.note("Loading…")
-		local name = UI.text(f, label, { align = Enum.TextXAlignment.Center })
+		holder.Parent = cardFrame
+		local picture = view(holder, deps.visible)
+		picture.note("Loading…")
+		local name = UI.text(cardFrame, label, { align = Enum.TextXAlignment.Center })
 		name.Size = UDim2.new(1, 0, 0, 22)
 		name.Position = UDim2.new(0, 0, 1, -84)
 		local function get(): Model?
 			if not templates[key] then
-				local ok, m = pcall(make)
+				local ok, rigModel = pcall(make)
 				if not ok then
-					pic.note("Could not load it.")
-					deps.say((tostring(m):gsub("^.-:%d+: ", "")), true)
+					picture.note("Could not load it.")
+					deps.say((tostring(rigModel):gsub("^.-:%d+: ", "")), true)
 					return nil
 				end
-				templates[key] = m
+				templates[key] = rigModel
 			end
 			return templates[key]
 		end
-		local function place(b: TextButton, y: number)
-			b.Position = UDim2.new(0, 0, 1, y)
-			b.Size = UDim2.new(1, 0, 0, 27)
+		local function place(button: TextButton, offsetY: number)
+			button.Position = UDim2.new(0, 0, 1, offsetY)
+			button.Size = UDim2.new(1, 0, 0, 27)
 		end
-		place(UI.button(f, "Spawn", function()
-			local m = get()
-			if m then
-				spawn(m)
+		place(UI.button(cardFrame, "Spawn", function()
+			local rigModel = get()
+			if rigModel then
+				spawn(rigModel)
 			end
 		end), -60)
-		place(UI.button(f, if pick then "Load it" else "Viewport", function()
+		place(UI.button(cardFrame, if pick then "Load it" else "Viewport", function()
 			if pick then
 				pick()
 				return
 			end
-			local m = get()
-			if m then
-				intoViewport(m)
+			local rigModel = get()
+			if rigModel then
+				intoViewport(rigModel)
 			end
 		end), -28)
 		task.spawn(function()
-			local m = get()
-			if m and f.Parent then
-				pic.show(m)
+			local rigModel = get()
+			if rigModel and cardFrame.Parent then
+				picture.show(rigModel)
 			end
 		end)
 	end
@@ -317,43 +317,43 @@ function AvatarTab.build(hud: any, tool: any, deps: Deps): () -> ()
 			return
 		end
 		local want: { [string]: boolean } = {}
-		for i, e in ipairs(LIBRARY) do
-			want[e.label] = true
-			if not cards[e.label] then
-				cards[e.label] = true
-				card(e.label, e.label, i, function()
-					return Avatar.make("", e.kind, { accessories = false, clothing = false, blocky = true, color = e.color })
+		for i, entryData in ipairs(LIBRARY) do
+			want[entryData.label] = true
+			if not cards[entryData.label] then
+				cards[entryData.label] = true
+				card(entryData.label, entryData.label, i, function()
+					return Avatar.make("", entryData.kind, { accessories = false, clothing = false, blocky = true, color = entryData.color })
 				end)
 			end
 		end
-		for i, r in ipairs(recent) do
-			local key = r.name .. " · " .. r.kind
+		for i, entry in ipairs(recent) do
+			local key = entry.name .. " · " .. entry.kind
 			want[key] = true
 			if not cards[key] then
 				cards[key] = true
 				card(key, key, 100 + i, function()
-					return Avatar.make(r.name, r.kind, {})
+					return Avatar.make(entry.name, entry.kind, {})
 				end, function()
 					hud:setPage(tool, "load")
-					nameBox.Text = r.name
-					kind = r.kind
-					showKind(r.kind)
-					deps.save("AvatarKind", r.kind)
+					nameBox.Text = entry.name
+					kind = entry.kind
+					showKind(entry.kind)
+					deps.save("AvatarKind", entry.kind)
 					changed()
 					load()
 				end)
 			end
-			local f = grid:FindFirstChild(key)
-			if f and f:IsA("Frame") then
-				f.LayoutOrder = 100 + i
+			local cardFrame = grid:FindFirstChild(key)
+			if cardFrame and cardFrame:IsA("Frame") then
+				cardFrame.LayoutOrder = 100 + i
 			end
 		end
 		for key in pairs(table.clone(cards)) do -- fell off the recent list
 			if not want[key] then
 				cards[key] = nil
-				local f = grid:FindFirstChild(key)
-				if f then
-					f:Destroy()
+				local cardFrame = grid:FindFirstChild(key)
+				if cardFrame then
+					cardFrame:Destroy()
 				end
 			end
 		end

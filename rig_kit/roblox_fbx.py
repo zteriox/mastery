@@ -51,79 +51,79 @@ def props(context):
 
 def target_armature(context):
     """The Roblox panel's rig, else the active armature, else a selected one."""
-    s = getattr(context.scene, "rbx_anim_settings", None)
-    name = getattr(s, "rbx_anim_armature", "") if s is not None else ""
-    ob = bpy.data.objects.get(name) if name else None
-    if ob is not None and ob.type == 'ARMATURE' and context.scene.objects.get(ob.name) is not None:
-        return ob
-    ob = context.active_object
-    if ob is not None and ob.type == 'ARMATURE':
-        return ob
-    return next((o for o in context.selected_objects if o.type == 'ARMATURE'), None)
+    settings = getattr(context.scene, "rbx_anim_settings", None)
+    name = getattr(settings, "rbx_anim_armature", "") if settings is not None else ""
+    obj = bpy.data.objects.get(name) if name else None
+    if obj is not None and obj.type == 'ARMATURE' and context.scene.objects.get(obj.name) is not None:
+        return obj
+    obj = context.active_object
+    if obj is not None and obj.type == 'ARMATURE':
+        return obj
+    return next((other for other in context.selected_objects if other.type == 'ARMATURE'), None)
 
 
-def _holder(ob, arm):
+def _holder(obj, armature):
     """The constraint that pins a mesh to one of arm's bones, or None."""
-    for c in ob.constraints:
-        if c.mute or c.type not in HOLD_CONSTRAINTS:
+    for constraint in obj.constraints:
+        if constraint.mute or constraint.type not in HOLD_CONSTRAINTS:
             continue
-        if c.type == 'ARMATURE':
-            t = next((t for t in c.targets if t.target == arm and t.subtarget), None)
-            if t is not None:
-                return c, t.subtarget
-        elif getattr(c, "target", None) == arm and getattr(c, "subtarget", ""):
-            return c, c.subtarget
+        if constraint.type == 'ARMATURE':
+            target = next((target for target in constraint.targets if target.target == armature and target.subtarget), None)
+            if target is not None:
+                return constraint, target.subtarget
+        elif getattr(constraint, "target", None) == armature and getattr(constraint, "subtarget", ""):
+            return constraint, constraint.subtarget
     return None
 
 
-def rig_meshes(arm, scene):
+def rig_meshes(armature, scene):
     """Meshes that move with arm: skinned to it, parented to it (or a bone), or pinned by a constraint."""
-    out = []
-    for ob in scene.objects:
-        if ob.type != 'MESH':
+    meshes = []
+    for obj in scene.objects:
+        if obj.type != 'MESH':
             continue
-        skinned = any(m.type == 'ARMATURE' and m.object == arm for m in ob.modifiers)
-        if skinned or ob.parent == arm or _holder(ob, arm) is not None:
-            out.append(ob)
-    return out
+        skinned = any(modifier.type == 'ARMATURE' and modifier.object == armature for modifier in obj.modifiers)
+        if skinned or obj.parent == armature or _holder(obj, armature) is not None:
+            meshes.append(obj)
+    return meshes
 
 
 def frame_range(context):
-    p, sc = props(context), context.scene
-    if p.use_custom_range:
-        return p.frame_start, max(p.frame_start, p.frame_end)
-    return sc.frame_start, sc.frame_end
+    settings, scene = props(context), context.scene
+    if settings.use_custom_range:
+        return settings.frame_start, max(settings.frame_start, settings.frame_end)
+    return scene.frame_start, scene.frame_end
 
 
-def check(context, arm):
+def check(context, armature):
     """Cheap checks for the panel: what the export can't fix. -> list of warning strings."""
-    warn = []
-    if arm is None:
+    warnings = []
+    if armature is None:
         return ["Pick a rig: select an armature."]
-    meshes = rig_meshes(arm, context.scene)
+    meshes = rig_meshes(armature, context.scene)
     if not meshes:
-        warn.append("No meshes follow this rig; the FBX would hold bones only.")
-    sx, sy, sz = arm.matrix_world.to_scale()
-    if max(sx, sy, sz) - min(sx, sy, sz) > 1e-4 * max(sx, sy, sz):
-        warn.append("The armature is scaled unevenly; apply its scale (Ctrl+A) before animating.")
-    roots = [b for b in arm.data.bones if b.parent is None]
+        warnings.append("No meshes follow this rig; the FBX would hold bones only.")
+    scale_x, scale_y, scale_z = armature.matrix_world.to_scale()
+    if max(scale_x, scale_y, scale_z) - min(scale_x, scale_y, scale_z) > 1e-4 * max(scale_x, scale_y, scale_z):
+        warnings.append("The armature is scaled unevenly; apply its scale (Ctrl+A) before animating.")
+    roots = [bone for bone in armature.data.bones if bone.parent is None]
     if roots:
-        head = arm.matrix_world @ roots[0].head_local
+        head = armature.matrix_world @ roots[0].head_local
         if math.hypot(head.x, head.y) > 0.05:
-            warn.append("Root bone '%s' is %.2f m from the world origin; centre the rig there."
+            warnings.append("Root bone '%s' is %.2f m from the world origin; centre the rig there."
                         % (roots[0].name, math.hypot(head.x, head.y)))
-    ad = arm.animation_data
-    if ad is not None and ad.action is not None:
-        cb = anim_utils.action_get_channelbag_for_slot(ad.action, ad.action_slot)
-        if cb is not None and any(fc.data_path in {"location", "rotation_euler", "rotation_quaternion", "scale"}
-                                  for fc in cb.fcurves):
-            warn.append("The armature object itself is keyed; Studio only sees bone motion. Key the root bone.")
-    return warn
+    anim = armature.animation_data
+    if anim is not None and anim.action is not None:
+        bag = anim_utils.action_get_channelbag_for_slot(anim.action, anim.action_slot)
+        if bag is not None and any(fcurve.data_path in {"location", "rotation_euler", "rotation_quaternion", "scale"}
+                                  for fcurve in bag.fcurves):
+            warnings.append("The armature object itself is keyed; Studio only sees bone motion. Key the root bone.")
+    return warnings
 
 
-def export_path(context, arm, suffix=""):
-    p = props(context)
-    name = p.export_name.strip() or (arm.name if arm is not None else "") or \
+def export_path(context, armature, suffix=""):
+    settings = props(context)
+    name = settings.export_name.strip() or (armature.name if armature is not None else "") or \
         os.path.splitext(os.path.basename(bpy.data.filepath))[0] or "export"
     folder = os.path.dirname(bpy.data.filepath) if bpy.data.filepath else bpy.app.tempdir
     return os.path.join(folder, "%s%s.fbx" % (bpy.path.clean_name(name), suffix))
@@ -133,78 +133,78 @@ def export_path(context, arm, suffix=""):
 
 def _retarget(id_block, old, new):
     """Point every constraint, modifier and driver target of id_block from old to new."""
-    ad = getattr(id_block, "animation_data", None)
-    if ad is not None:
-        for d in ad.drivers:
-            for v in d.driver.variables:
-                for t in v.targets:
-                    if t.id == old:
-                        t.id = new
+    anim = getattr(id_block, "animation_data", None)
+    if anim is not None:
+        for driver in anim.drivers:
+            for variable in driver.driver.variables:
+                for target in variable.targets:
+                    if target.id == old:
+                        target.id = new
     owners = list(getattr(id_block, "constraints", []))
     pose = getattr(id_block, "pose", None)
     if pose is not None:
-        for pb in pose.bones:
-            owners.extend(pb.constraints)
-    for c in owners:
-        if getattr(c, "target", None) == old:
-            c.target = new
-        if getattr(c, "pole_target", None) == old:
-            c.pole_target = new
-        for t in getattr(c, "targets", []):
-            if t.target == old:
-                t.target = new
-    for m in getattr(id_block, "modifiers", []):
-        if getattr(m, "object", None) == old:
-            m.object = new
+        for pose_bone in pose.bones:
+            owners.extend(pose_bone.constraints)
+    for constraint in owners:
+        if getattr(constraint, "target", None) == old:
+            constraint.target = new
+        if getattr(constraint, "pole_target", None) == old:
+            constraint.pole_target = new
+        for target in getattr(constraint, "targets", []):
+            if target.target == old:
+                target.target = new
+    for modifier in getattr(id_block, "modifiers", []):
+        if getattr(modifier, "object", None) == old:
+            modifier.object = new
 
 
 def _scale_bone_locations(action, slot, factor):
-    cb = anim_utils.action_get_channelbag_for_slot(action, slot)
-    if cb is None or abs(factor - 1.0) < 1e-9:
+    bag = anim_utils.action_get_channelbag_for_slot(action, slot)
+    if bag is None or abs(factor - 1.0) < 1e-9:
         return
-    for fc in cb.fcurves:
-        if fc.data_path.startswith("pose.bones[") and fc.data_path.endswith(".location"):
-            for kp in fc.keyframe_points:
-                kp.co.y *= factor
-                kp.handle_left.y *= factor
-                kp.handle_right.y *= factor
-            fc.update()
+    for fcurve in bag.fcurves:
+        if fcurve.data_path.startswith("pose.bones[") and fcurve.data_path.endswith(".location"):
+            for key in fcurve.keyframe_points:
+                key.co.y *= factor
+                key.handle_left.y *= factor
+                key.handle_right.y *= factor
+            fcurve.update()
 
 
-def _skin_to_bone(mesh, arm, bone):
+def _skin_to_bone(mesh, armature, bone):
     """Weight every vertex of mesh 100% to bone and deform it with arm."""
-    for vg in list(mesh.vertex_groups):
-        mesh.vertex_groups.remove(vg)
-    vg = mesh.vertex_groups.new(name=bone)
-    vg.add(range(len(mesh.data.vertices)), 1.0, 'REPLACE')
-    for m in list(mesh.modifiers):
-        if m.type == 'ARMATURE':
-            mesh.modifiers.remove(m)
-    mod = mesh.modifiers.new("Armature", 'ARMATURE')
-    mod.object = arm
+    for group in list(mesh.vertex_groups):
+        mesh.vertex_groups.remove(group)
+    group = mesh.vertex_groups.new(name=bone)
+    group.add(range(len(mesh.data.vertices)), 1.0, 'REPLACE')
+    for modifier in list(mesh.modifiers):
+        if modifier.type == 'ARMATURE':
+            mesh.modifiers.remove(modifier)
+    armature_modifier = mesh.modifiers.new("Armature", 'ARMATURE')
+    armature_modifier.object = armature
 
 
-def _limit_weights(mesh, arm):
+def _limit_weights(mesh, armature):
     """Keep each vertex's 4 strongest bone weights, normalized (Roblox's skinning limit)."""
-    bone_groups = {vg.index for vg in mesh.vertex_groups if vg.name in arm.data.bones}
+    bone_groups = {group.index for group in mesh.vertex_groups if group.name in armature.data.bones}
     if not bone_groups:
         return 0
     groups = mesh.vertex_groups
     fixed = 0
     drop = {}
-    for v in mesh.data.vertices:
-        ws = [(g.weight, g.group) for g in v.groups if g.group in bone_groups and g.weight > 0.0]
-        ws.sort(reverse=True)
-        keep = ws[:4]
-        total = sum(w for w, _ in keep)
-        if len(ws) > 4 or (total > 0 and abs(total - 1.0) > 1e-4):
+    for vert in mesh.data.vertices:
+        weights = [(element.weight, element.group) for element in vert.groups if element.group in bone_groups and element.weight > 0.0]
+        weights.sort(reverse=True)
+        keep = weights[:4]
+        total = sum(weight for weight, _ in keep)
+        if len(weights) > 4 or (total > 0 and abs(total - 1.0) > 1e-4):
             fixed += 1
-            for w, gi in ws[4:]:
-                drop.setdefault(gi, []).append(v.index)
-            for w, gi in keep:
-                groups[gi].add([v.index], w / total, 'REPLACE')
-    for gi, idx in drop.items():
-        groups[gi].remove(idx)
+            for weight, group_index in weights[4:]:
+                drop.setdefault(group_index, []).append(vert.index)
+            for weight, group_index in keep:
+                groups[group_index].add([vert.index], weight / total, 'REPLACE')
+    for group_index, vert_indices in drop.items():
+        groups[group_index].remove(vert_indices)
     return fixed
 
 
@@ -218,164 +218,164 @@ class ExportCopy:
         self.objects, self.datas, self.actions, self.renamed = [], [], [], []
         self.info = {"meshes": 0, "skinned": 0, "weights": 0}
 
-    def _copy(self, ob):
-        c = ob.copy()
-        c.data = ob.data.copy()
-        self.datas.append(c.data)
-        self.context.scene.collection.objects.link(c)
-        self.objects.append(c)
-        name = ob.name
-        ob.name = name + TMP
-        self.renamed.append(ob)
-        c.name = name
-        return c
+    def _copy(self, obj):
+        copy = obj.copy()
+        copy.data = obj.data.copy()
+        self.datas.append(copy.data)
+        self.context.scene.collection.objects.link(copy)
+        self.objects.append(copy)
+        name = obj.name
+        obj.name = name + TMP
+        self.renamed.append(obj)
+        copy.name = name
+        return copy
 
     def __enter__(self):
-        ctx, arm = self.context, self.arm
-        meshes = rig_meshes(arm, ctx.scene)
-        world = {ob: ob.matrix_world.copy() for ob in [arm] + meshes}
-        held = {ob: _holder(ob, arm) for ob in meshes}
-        bone_parent = {ob: ob.parent_bone for ob in meshes if ob.parent == arm and ob.parent_type == 'BONE'}
+        context, armature = self.context, self.arm
+        meshes = rig_meshes(armature, context.scene)
+        world = {obj: obj.matrix_world.copy() for obj in [armature] + meshes}
+        held = {obj: _holder(obj, armature) for obj in meshes}
+        bone_parent = {obj: obj.parent_bone for obj in meshes if obj.parent == armature and obj.parent_type == 'BONE'}
         # rest-pose world matrices of pinned / bone-parented parts: that is where their skin binds
         rest = {}
         if any(held.values()) or bone_parent:
-            old = arm.data.pose_position
-            arm.data.pose_position = 'REST'
-            ctx.view_layer.update()
-            rest = {ob: ob.matrix_world.copy() for ob in meshes if held[ob] or ob in bone_parent}
-            arm.data.pose_position = old
-            ctx.view_layer.update()
+            old = armature.data.pose_position
+            armature.data.pose_position = 'REST'
+            context.view_layer.update()
+            rest = {obj: obj.matrix_world.copy() for obj in meshes if held[obj] or obj in bone_parent}
+            armature.data.pose_position = old
+            context.view_layer.update()
 
-        a = self._copy(arm)
-        ad = arm.animation_data
-        if ad is not None and ad.action is not None:
-            act = ad.action.copy()
-            self.actions.append(act)
-            a.animation_data.action = act
-            if ad.action_slot is not None and a.animation_data.action_slot is None:
-                a.animation_data.action_slot = act.slots.get(ad.action_slot.identifier)
-        _retarget(a, arm, a)
-        if a.parent is not None:
-            a.parent = None
-        m = world[arm]
-        scale = sum(m.to_scale()) / 3.0
-        a.matrix_world = Matrix.Identity(4)
-        a.data.transform(m)
-        if a.animation_data is not None and a.animation_data.action is not None:
-            _scale_bone_locations(a.animation_data.action, a.animation_data.action_slot, scale)
+        rig = self._copy(armature)
+        anim = armature.animation_data
+        if anim is not None and anim.action is not None:
+            action = anim.action.copy()
+            self.actions.append(action)
+            rig.animation_data.action = action
+            if anim.action_slot is not None and rig.animation_data.action_slot is None:
+                rig.animation_data.action_slot = action.slots.get(anim.action_slot.identifier)
+        _retarget(rig, armature, rig)
+        if rig.parent is not None:
+            rig.parent = None
+        matrix = world[armature]
+        scale = sum(matrix.to_scale()) / 3.0
+        rig.matrix_world = Matrix.Identity(4)
+        rig.data.transform(matrix)
+        if rig.animation_data is not None and rig.animation_data.action is not None:
+            _scale_bone_locations(rig.animation_data.action, rig.animation_data.action_slot, scale)
 
-        for ob in meshes:
-            c = self._copy(ob)
-            _retarget(c, arm, a)
-            bone = (held[ob][1] if held[ob] else None) or bone_parent.get(ob)
-            if held[ob]:
-                c.constraints.remove(c.constraints[held[ob][0].name])
-            mw = rest.get(ob, world[ob])
-            c.parent = None
-            c.matrix_world = Matrix.Identity(4)
-            c.data.transform(mw)
-            c.parent = a
-            c.parent_type = 'OBJECT'
-            c.matrix_parent_inverse = Matrix.Identity(4)
-            c.matrix_basis = Matrix.Identity(4)
+        for obj in meshes:
+            copy = self._copy(obj)
+            _retarget(copy, armature, rig)
+            bone = (held[obj][1] if held[obj] else None) or bone_parent.get(obj)
+            if held[obj]:
+                copy.constraints.remove(copy.constraints[held[obj][0].name])
+            rest_matrix = rest.get(obj, world[obj])
+            copy.parent = None
+            copy.matrix_world = Matrix.Identity(4)
+            copy.data.transform(rest_matrix)
+            copy.parent = rig
+            copy.parent_type = 'OBJECT'
+            copy.matrix_parent_inverse = Matrix.Identity(4)
+            copy.matrix_basis = Matrix.Identity(4)
             if bone:
-                _skin_to_bone(c, a, bone)
+                _skin_to_bone(copy, rig, bone)
                 self.info["skinned"] += 1
             else:
-                self.info["weights"] += _limit_weights(c, a)
+                self.info["weights"] += _limit_weights(copy, rig)
             self.info["meshes"] += 1
-        ctx.view_layer.update()
-        self.rig = a
+        context.view_layer.update()
+        self.rig = rig
         return self
 
     def __exit__(self, *exc):
-        for ob in self.objects:
-            bpy.data.objects.remove(ob, do_unlink=True)
-        for d in self.datas:
-            coll = bpy.data.armatures if isinstance(d, bpy.types.Armature) else bpy.data.meshes
-            if d.users == 0:
-                coll.remove(d)
-        for act in self.actions:
-            if act.users == 0:
-                bpy.data.actions.remove(act)
-        for ob in self.renamed:
-            if ob.name.endswith(TMP):
-                ob.name = ob.name[:-len(TMP)]
+        for obj in self.objects:
+            bpy.data.objects.remove(obj, do_unlink=True)
+        for data in self.datas:
+            coll = bpy.data.armatures if isinstance(data, bpy.types.Armature) else bpy.data.meshes
+            if data.users == 0:
+                coll.remove(data)
+        for action in self.actions:
+            if action.users == 0:
+                bpy.data.actions.remove(action)
+        for obj in self.renamed:
+            if obj.name.endswith(TMP):
+                obj.name = obj.name[:-len(TMP)]
         return False
 
 
-def export_fbx(context, arm, filepath, animation=True):
+def export_fbx(context, armature, filepath, animation=True):
     """Write arm and its meshes to filepath (with the active action baked if animation). -> info dict."""
-    sc = context.scene
+    scene = context.scene
     view_layer = context.view_layer
     prev_active = view_layer.objects.active
-    prev_sel = [o for o in context.selected_objects]
+    prev_sel = [obj for obj in context.selected_objects]
     prev_mode = prev_active.mode if prev_active is not None else 'OBJECT'
-    prev_frame = sc.frame_current
-    prev_range = sc.frame_start, sc.frame_end
-    fs, fe = frame_range(context)
+    prev_frame = scene.frame_current
+    prev_range = scene.frame_start, scene.frame_end
+    first_frame, last_frame = frame_range(context)
     if prev_mode != 'OBJECT':
         bpy.ops.object.mode_set(mode='OBJECT')
     try:
-        with ExportCopy(context, arm) as cp:
-            for o in context.selected_objects:
-                o.select_set(False)
-            for o in cp.objects:
-                o.hide_set(False)
-                o.select_set(True)
-            view_layer.objects.active = cp.rig
-            sc.frame_start, sc.frame_end = fs, fe
+        with ExportCopy(context, armature) as export_copy:
+            for obj in context.selected_objects:
+                obj.select_set(False)
+            for obj in export_copy.objects:
+                obj.hide_set(False)
+                obj.select_set(True)
+            view_layer.objects.active = export_copy.rig
+            scene.frame_start, scene.frame_end = first_frame, last_frame
             os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
             bpy.ops.export_scene.fbx(filepath=filepath, **(ANIM_SETTINGS if animation else RIG_SETTINGS))
-            info = dict(cp.info, frames=(fs, fe) if animation else None, path=filepath)
+            info = dict(export_copy.info, frames=(first_frame, last_frame) if animation else None, path=filepath)
     finally:
-        sc.frame_start, sc.frame_end = prev_range
-        sc.frame_set(prev_frame)
-        for o in context.selected_objects:
-            o.select_set(False)
-        for o in prev_sel:
-            if o.name in view_layer.objects:
-                o.select_set(True)
+        scene.frame_start, scene.frame_end = prev_range
+        scene.frame_set(prev_frame)
+        for obj in context.selected_objects:
+            obj.select_set(False)
+        for obj in prev_sel:
+            if obj.name in view_layer.objects:
+                obj.select_set(True)
         view_layer.objects.active = prev_active
         if prev_active is not None and prev_mode != 'OBJECT':
             bpy.ops.object.mode_set(mode=prev_mode)
-    p = props(context)
-    p.last_path = filepath
-    p.last_info = "%d mesh%s%s" % (info["meshes"], "" if info["meshes"] == 1 else "es",
+    settings = props(context)
+    settings.last_path = filepath
+    settings.last_info = "%d mesh%s%s" % (info["meshes"], "" if info["meshes"] == 1 else "es",
                                    " · %d–%d" % info["frames"] if info["frames"] else " · rig only")
     return info
 
 
-def quaternion_payload(context, arm):
+def quaternion_payload(context, armature):
     """The Roblox FBX Exporter's clipboard format (v2): every frame, each bone's rotation relative to its
     parent (roots: relative to rest) as [t, w, x, y, z], plus the bone hierarchy."""
-    sc = context.scene
-    fs, fe = frame_range(context)
-    fps = max(sc.render.fps, 1)
-    hierarchy = {pb.name: pb.parent.name if pb.parent else None for pb in arm.pose.bones}
-    bones = {pb.name: [] for pb in arm.pose.bones}
-    prev = sc.frame_current
+    scene = context.scene
+    first_frame, last_frame = frame_range(context)
+    fps = max(scene.render.fps, 1)
+    hierarchy = {pose_bone.name: pose_bone.parent.name if pose_bone.parent else None for pose_bone in armature.pose.bones}
+    bones = {pose_bone.name: [] for pose_bone in armature.pose.bones}
+    prev = scene.frame_current
     try:
-        for f in range(int(fs), int(fe) + 1):
-            sc.frame_set(f)
-            t = round((f - fs) / fps, 5)
-            for pb in arm.pose.bones:
-                ref = pb.parent.matrix if pb.parent else pb.bone.matrix_local
-                q = (ref.inverted() @ pb.matrix).to_quaternion()
-                bones[pb.name].append([t, round(q.w, 5), round(q.x, 5), round(q.y, 5), round(q.z, 5)])
+        for frame in range(int(first_frame), int(last_frame) + 1):
+            scene.frame_set(frame)
+            seconds = round((frame - first_frame) / fps, 5)
+            for pose_bone in armature.pose.bones:
+                ref = pose_bone.parent.matrix if pose_bone.parent else pose_bone.bone.matrix_local
+                turn = (ref.inverted() @ pose_bone.matrix).to_quaternion()
+                bones[pose_bone.name].append([seconds, round(turn.w, 5), round(turn.x, 5), round(turn.y, 5), round(turn.z, 5)])
     finally:
-        sc.frame_set(prev)
-    action = arm.animation_data.action if arm.animation_data else None
-    return {"v": 2, "n": action.name if action else arm.name, "f": fps, "h": hierarchy, "b": bones}
+        scene.frame_set(prev)
+    action = armature.animation_data.action if armature.animation_data else None
+    return {"v": 2, "n": action.name if action else armature.name, "f": fps, "h": hierarchy, "b": bones}
 
 
 # ---------------------------------------------------------------- operators
 
-def _need_rig(op, context):
-    arm = target_armature(context)
-    if arm is None:
-        op.report({'WARNING'}, "Select an armature first")
-    return arm
+def _need_rig(operator, context):
+    armature = target_armature(context)
+    if armature is None:
+        operator.report({'WARNING'}, "Select an armature first")
+    return armature
 
 
 class RIGKIT_OT_fbx_export(bpy.types.Operator):
@@ -398,23 +398,23 @@ class RIGKIT_OT_fbx_export(bpy.types.Operator):
 
     def invoke(self, context, event):
         if self.ask:
-            arm = target_armature(context)
-            self.filepath = export_path(context, arm, "" if self.animation else "_rig")
+            armature = target_armature(context)
+            self.filepath = export_path(context, armature, "" if self.animation else "_rig")
             context.window_manager.fileselect_add(self)
             return {'RUNNING_MODAL'}
         return self.execute(context)
 
     def execute(self, context):
-        arm = _need_rig(self, context)
-        if arm is None:
+        armature = _need_rig(self, context)
+        if armature is None:
             return {'CANCELLED'}
-        path = self.filepath or export_path(context, arm, "" if self.animation else "_rig")
+        path = self.filepath or export_path(context, armature, "" if self.animation else "_rig")
         if not path.lower().endswith(".fbx"):
             path += ".fbx"
         try:
-            info = export_fbx(context, arm, bpy.path.abspath(path), self.animation)
-        except Exception as e:
-            self.report({'ERROR'}, "FBX export failed: %s" % e)
+            info = export_fbx(context, armature, bpy.path.abspath(path), self.animation)
+        except Exception as error:
+            self.report({'ERROR'}, "FBX export failed: %s" % error)
             return {'CANCELLED'}
         extra = []
         if info["skinned"]:
@@ -432,17 +432,17 @@ class RIGKIT_OT_fbx_select_rig(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        arm = _need_rig(self, context)
-        if arm is None:
+        armature = _need_rig(self, context)
+        if armature is None:
             return {'CANCELLED'}
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
-        for o in context.selected_objects:
-            o.select_set(False)
-        objs = [arm] + rig_meshes(arm, context.scene)
-        for o in objs:
-            o.select_set(True)
-        context.view_layer.objects.active = arm
+        for obj in context.selected_objects:
+            obj.select_set(False)
+        objs = [armature] + rig_meshes(armature, context.scene)
+        for obj in objs:
+            obj.select_set(True)
+        context.view_layer.objects.active = armature
         self.report({'INFO'}, "Selected %d object(s)" % len(objs))
         return {'FINISHED'}
 
@@ -456,24 +456,24 @@ class RIGKIT_OT_fbx_set_action(bpy.types.Operator):
     action: bpy.props.StringProperty()
 
     def execute(self, context):
-        arm = _need_rig(self, context)
-        act = bpy.data.actions.get(self.action)
-        if arm is None or act is None:
-            if act is None:
+        armature = _need_rig(self, context)
+        chosen = bpy.data.actions.get(self.action)
+        if armature is None or chosen is None:
+            if chosen is None:
                 self.report({'WARNING'}, "No action named '%s'" % self.action)
             return {'CANCELLED'}
-        if arm.animation_data is None:
-            arm.animation_data_create()
-        arm.animation_data.action = act
-        if arm.animation_data.action_slot is None:
-            slot = next((s for s in act.slots if s.target_id_type == 'OBJECT'), None)
+        if armature.animation_data is None:
+            armature.animation_data_create()
+        armature.animation_data.action = chosen
+        if armature.animation_data.action_slot is None:
+            slot = next((candidate for candidate in chosen.slots if candidate.target_id_type == 'OBJECT'), None)
             if slot is not None:
-                arm.animation_data.action_slot = slot
-        p = props(context)
-        fs, fe = act.frame_range
-        p.frame_start, p.frame_end = int(fs), int(math.ceil(fe))
-        p.use_custom_range = True
-        self.report({'INFO'}, "%s: frames %d–%d" % (act.name, p.frame_start, p.frame_end))
+                armature.animation_data.action_slot = slot
+        settings = props(context)
+        first_frame, last_frame = chosen.frame_range
+        settings.frame_start, settings.frame_end = int(first_frame), int(math.ceil(last_frame))
+        settings.use_custom_range = True
+        self.report({'INFO'}, "%s: frames %d–%d" % (chosen.name, settings.frame_start, settings.frame_end))
         return {'FINISHED'}
 
 
@@ -488,10 +488,10 @@ class RIGKIT_OT_fbx_copy_quaternions(bpy.types.Operator):
         return target_armature(context) is not None
 
     def execute(self, context):
-        arm = _need_rig(self, context)
-        if arm is None:
+        armature = _need_rig(self, context)
+        if armature is None:
             return {'CANCELLED'}
-        data = quaternion_payload(context, arm)
+        data = quaternion_payload(context, armature)
         raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
         context.window_manager.clipboard = base64.b64encode(raw).decode("ascii")
         frames = len(next(iter(data["b"].values()), []))
@@ -526,43 +526,43 @@ class RIGKIT_PT_fbx(bpy.types.Panel):
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
-        lay = self.layout
-        p = props(context)
-        arm = target_armature(context)
-        lay.label(text="Rig: " + (arm.name if arm else "none (select an armature)"), icon='ARMATURE_DATA')
-        lay.prop(p, "export_name", text="File Name")
-        col = lay.column(align=True)
-        col.label(text="Action")
-        active = arm.animation_data.action if arm and arm.animation_data else None
-        acts = [a for a in bpy.data.actions if not a.slots or any(s.target_id_type == 'OBJECT' for s in a.slots)]
-        for a in acts:
-            on = a == active
-            col.operator("rig_kit.fbx_set_action", text=a.name, icon='RADIOBUT_ON' if on else 'RADIOBUT_OFF',
-                         depress=on).action = a.name
+        layout = self.layout
+        settings = props(context)
+        armature = target_armature(context)
+        layout.label(text="Rig: " + (armature.name if armature else "none (select an armature)"), icon='ARMATURE_DATA')
+        layout.prop(settings, "export_name", text="File Name")
+        column = layout.column(align=True)
+        column.label(text="Action")
+        active = armature.animation_data.action if armature and armature.animation_data else None
+        acts = [action for action in bpy.data.actions if not action.slots or any(slot.target_id_type == 'OBJECT' for slot in action.slots)]
+        for action in acts:
+            on = action == active
+            column.operator("rig_kit.fbx_set_action", text=action.name, icon='RADIOBUT_ON' if on else 'RADIOBUT_OFF',
+                         depress=on).action = action.name
         if not acts:
-            col.label(text="No actions in this file")
-        lay.prop(p, "use_custom_range")
-        if p.use_custom_range:
-            row = lay.row(align=True)
-            row.prop(p, "frame_start")
-            row.prop(p, "frame_end")
+            column.label(text="No actions in this file")
+        layout.prop(settings, "use_custom_range")
+        if settings.use_custom_range:
+            row = layout.row(align=True)
+            row.prop(settings, "frame_start")
+            row.prop(settings, "frame_end")
         else:
-            lay.label(text="Scene range: %d–%d" % (context.scene.frame_start, context.scene.frame_end))
-        lay.operator("rig_kit.fbx_select_rig", icon='RESTRICT_SELECT_OFF')
+            layout.label(text="Scene range: %d–%d" % (context.scene.frame_start, context.scene.frame_end))
+        layout.operator("rig_kit.fbx_select_rig", icon='RESTRICT_SELECT_OFF')
         for anim, label in ((False, "Rig Only (no animation)"), (True, "Rig + Animation")):
-            row = lay.row(align=True)
-            op = row.operator("rig_kit.fbx_export", text=label, icon='EXPORT')
-            op.animation = anim
-            op = row.operator("rig_kit.fbx_export", text="", icon='FILEBROWSER')
-            op.animation, op.ask = anim, True
-        lay.operator("rig_kit.fbx_copy_quaternions", icon='COPYDOWN')
-        for w in check(context, arm) if arm else []:
-            lay.label(text=w, icon='ERROR')
-        col = lay.column(align=True)
-        col.scale_y = 0.8
-        col.label(text="Exports use a copy: transforms applied, parts")
-        col.label(text="skinned, 4 weights. Your file is not changed.")
-        col.label(text="Based on Roblox FBX Exporter (JOLLYShiginiii, Boof)")
+            row = layout.row(align=True)
+            button = row.operator("rig_kit.fbx_export", text=label, icon='EXPORT')
+            button.animation = anim
+            button = row.operator("rig_kit.fbx_export", text="", icon='FILEBROWSER')
+            button.animation, button.ask = anim, True
+        layout.operator("rig_kit.fbx_copy_quaternions", icon='COPYDOWN')
+        for warning in check(context, armature) if armature else []:
+            layout.label(text=warning, icon='ERROR')
+        column = layout.column(align=True)
+        column.scale_y = 0.8
+        column.label(text="Exports use a copy: transforms applied, parts")
+        column.label(text="skinned, 4 weights. Your file is not changed.")
+        column.label(text="Based on Roblox FBX Exporter (JOLLYShiginiii, Boof)")
 
 
 class RigKitFbxProps(bpy.types.PropertyGroup):

@@ -29,7 +29,7 @@ function Connection.new(port: number)
 end
 
 local function request(self: any, method: string, path: string, body: string?, accept: string?): (boolean, any)
-	local ok, res = pcall(function()
+	local ok, response = pcall(function()
 		return HttpService:RequestAsync({
 			Url = string.format("http://localhost:%d%s", self.port, path),
 			Method = method :: any,
@@ -40,17 +40,17 @@ local function request(self: any, method: string, path: string, body: string?, a
 		})
 	end)
 	if not ok then
-		return false, tostring(res)
+		return false, tostring(response)
 	end
-	if not res.Success then
-		local msg = res.StatusMessage
-		local okj, err = pcall(HttpService.JSONDecode, HttpService, res.Body)
-		if okj and type(err) == "table" and err.message then
-			msg = err.message
+	if not response.Success then
+		local message = response.StatusMessage
+		local parsedOk, parsed = pcall(HttpService.JSONDecode, HttpService, response.Body)
+		if parsedOk and type(parsed) == "table" and parsed.message then
+			message = parsed.message
 		end
-		return false, string.format("%d %s", res.StatusCode, tostring(msg))
+		return false, string.format("%d %s", response.StatusCode, tostring(message))
 	end
-	return true, res.Body
+	return true, response.Body
 end
 
 -- Text from Blender or a file: plain JSON, zlib bytes, or base64 of zlib bytes.
@@ -98,8 +98,8 @@ function Connection:fetch(armature: string, rest: any?): (boolean, any)
 	if not ok then
 		return false, body
 	end
-	local okd, data = pcall(Connection.decode, body)
-	if not okd then
+	local decodedOk, data = pcall(Connection.decode, body)
+	if not decodedOk then
 		return false, "could not read Blender's animation: " .. tostring(data)
 	end
 	return true, data
@@ -168,35 +168,35 @@ function Connection:startLive(armature: string, getRest: () -> any?, onAnimation
 	local snapshot: any = nil -- last full animation, for deltas
 	local revision = ""
 
-	local function applyEnvelope(env: any): boolean
-		if env.type == "animation_full" and type(env.animation) == "table" then
-			snapshot = env.animation
-		elseif env.type == "animation_delta" and snapshot and env.base_hash == revision then
+	local function applyEnvelope(envelope: any): boolean
+		if envelope.type == "animation_full" and type(envelope.animation) == "table" then
+			snapshot = envelope.animation
+		elseif envelope.type == "animation_delta" and snapshot and envelope.base_hash == revision then
 			local byTime: { [string]: any } = {}
-			for _, kf in ipairs(snapshot.kfs) do
-				byTime[string.format("%.6f", kf.t)] = kf
+			for _, keyframe in ipairs(snapshot.kfs) do
+				byTime[string.format("%.6f", keyframe.t)] = keyframe
 			end
-			for _, t in ipairs(env.remove or {}) do
-				byTime[if type(t) == "string" then t else string.format("%.6f", t)] = nil
+			for _, time in ipairs(envelope.remove or {}) do
+				byTime[if type(time) == "string" then time else string.format("%.6f", time)] = nil
 			end
-			for _, kf in ipairs(env.upsert or {}) do
-				byTime[string.format("%.6f", kf.t)] = kf
+			for _, keyframe in ipairs(envelope.upsert or {}) do
+				byTime[string.format("%.6f", keyframe.t)] = keyframe
 			end
 			local list = {}
-			for _, kf in pairs(byTime) do
-				table.insert(list, kf)
+			for _, keyframe in pairs(byTime) do
+				table.insert(list, keyframe)
 			end
-			table.sort(list, function(a, b) return a.t < b.t end)
+			table.sort(list, function(first, second) return first.t < second.t end)
 			snapshot.kfs = list
-			for k, v in pairs(env) do
-				if k ~= "type" and k ~= "base_hash" and k ~= "hash" and k ~= "upsert" and k ~= "remove" then
-					snapshot[k] = v
+			for key, value in pairs(envelope) do
+				if key ~= "type" and key ~= "base_hash" and key ~= "hash" and key ~= "upsert" and key ~= "remove" then
+					snapshot[key] = value
 				end
 			end
 		else
 			return false
 		end
-		revision = env.hash
+		revision = envelope.hash
 		return true
 	end
 
@@ -210,14 +210,14 @@ function Connection:startLive(armature: string, getRest: () -> any?, onAnimation
 			local last = ""
 			local wait = 0.1
 			while token == self._live do
-				local ok, st = self:status(armature, last)
+				local ok, update = self:status(armature, last)
 				if token ~= self._live then
 					break
 				end
-				if ok and type(st) == "table" and st.has_update and st.hash ~= last then
-					local okf, data = self:fetch(armature, getRest())
-					if okf and token == self._live then
-						last = st.hash
+				if ok and type(update) == "table" and update.has_update and update.hash ~= last then
+					local fetchedOk, data = self:fetch(armature, getRest())
+					if fetchedOk and token == self._live then
+						last = update.hash
 						onAnimation(data)
 					end
 					wait = 0.1
@@ -272,31 +272,31 @@ function Connection:startLive(armature: string, getRest: () -> any?, onAnimation
 		drain()
 	end))
 	table.insert(self._conns, client.MessageReceived:Connect(function(message: string)
-		local okm, msg = pcall(HttpService.JSONDecode, HttpService, message)
-		if not okm or type(msg) ~= "table" then
+		local parsedOk, incoming = pcall(HttpService.JSONDecode, HttpService, message)
+		if not parsedOk or type(incoming) ~= "table" then
 			return
 		end
-		if msg.type == "animation_changed" then
-			if msg.armature == armature and type(msg.hash) == "string" then
-				pending = msg.hash
+		if incoming.type == "animation_changed" then
+			if incoming.armature == armature and type(incoming.hash) == "string" then
+				pending = incoming.hash
 				drain()
 			end
-		elseif msg.type == "sync_payload" or msg.type == "sync_error" then
-			if msg.request_id ~= waitingId then
+		elseif incoming.type == "sync_payload" or incoming.type == "sync_error" then
+			if incoming.request_id ~= waitingId then
 				return
 			end
 			inFlight, waitingId = false, nil
 			local applied = false
-			if msg.type == "sync_payload" and type(msg.data) == "string" then
-				local okd, env = pcall(function()
-					return HttpService:JSONDecode(Inflate.zlib(Inflate.base64(msg.data)))
+			if incoming.type == "sync_payload" and type(incoming.data) == "string" then
+				local decodedOk, envelope = pcall(function()
+					return HttpService:JSONDecode(Inflate.zlib(Inflate.base64(incoming.data)))
 				end)
-				if okd and type(env) == "table" and applyEnvelope(env) then
+				if decodedOk and type(envelope) == "table" and applyEnvelope(envelope) then
 					applied = true
 					onAnimation(snapshot)
 				end
 			else
-				warn("[Mastery] live sync:", msg.message or msg.error or "error")
+				warn("[Mastery] live sync:", incoming.message or incoming.error or "error")
 			end
 			if not applied and revision ~= "" then
 				revision = "" -- ask for a full one next time
@@ -317,8 +317,8 @@ function Connection:startLive(armature: string, getRest: () -> any?, onAnimation
 end
 
 function Connection:_closeSocket()
-	for _, c in ipairs(self._conns) do
-		c:Disconnect()
+	for _, connection in ipairs(self._conns) do
+		connection:Disconnect()
 	end
 	table.clear(self._conns)
 	local client = self._client

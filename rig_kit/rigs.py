@@ -35,15 +35,15 @@ def folder():
 def rigs(again=False):
     if _rigs["list"] is None or again:
         root = folder()
-        out = [{"path": os.path.join(root, f), "name": f[:-6], "when": os.path.getmtime(os.path.join(root, f))}
-               for f in os.listdir(root) if f.lower().endswith(".blend")]
-        _rigs["list"] = sorted(out, key=lambda r: -r["when"])
+        found = [{"path": os.path.join(root, file_name), "name": file_name[:-6], "when": os.path.getmtime(os.path.join(root, file_name))}
+               for file_name in os.listdir(root) if file_name.lower().endswith(".blend")]
+        _rigs["list"] = sorted(found, key=lambda rig: -rig["when"])
         hud.forget_pictures()
     return _rigs["list"]
 
 
 def picked():
-    return next((r for r in rigs() if r["path"] == _rigs["pick"]), None)
+    return next((rig for rig in rigs() if rig["path"] == _rigs["pick"]), None)
 
 
 def _picture(path):
@@ -53,9 +53,9 @@ def _picture(path):
 def _free(name, but=""):
     """A path in the folder for this name that isn't taken."""
     safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name).strip(" .")[:60] or "Rig"
-    path, i = os.path.join(folder(), safe + ".blend"), 2
-    while os.path.exists(path) and path.lower() != but.lower() or any(j["path"] == path for j in _jobs):
-        path, i = os.path.join(folder(), "%s %d.blend" % (safe, i)), i + 1
+    path, number = os.path.join(folder(), safe + ".blend"), 2
+    while os.path.exists(path) and path.lower() != but.lower() or any(job["path"] == path for job in _jobs):
+        path, number = os.path.join(folder(), "%s %d.blend" % (safe, number)), number + 1
     return path
 
 
@@ -65,68 +65,68 @@ def lead_of(obj):
     """The armature you pose: the one given, or the one it copies."""
     seen = [obj]
     while True:
-        by = controls.posed_by(obj)
-        if by == obj:   # through bones of its own that follow another rig?
-            by = next((o for o, held in _needs(obj).items() if not held and o.type == 'ARMATURE' and o != obj
-                       and controls.kind_of(o) != "Custom"), None)
-        if by is None or by in seen:
+        poser = controls.posed_by(obj)
+        if poser == obj:   # through bones of its own that follow another rig?
+            poser = next((other for other, held in _needs(obj).items() if not held and other.type == 'ARMATURE' and other != obj
+                       and controls.kind_of(other) != "Custom"), None)
+        if poser is None or poser in seen:
             return obj
-        seen.append(by)
-        obj = by
+        seen.append(poser)
+        obj = poser
 
 
-def _needs(o):
+def _needs(obj):
     """What an object can't do without: {object: whether only the Parent tool ties them}"""
-    out = {o.parent: False} if o.parent is not None else {}
-    for owner in (o, *(o.pose.bones if o.type == 'ARMATURE' else ())):
-        for c in owner.constraints:
-            for t in (c.targets if c.type == 'ARMATURE' else (c,)):
-                ob = getattr(t, "target", None)
-                if isinstance(ob, bpy.types.Object):
-                    out[ob] = out.get(ob, True) and c.name.startswith("DP_")
-    for m in o.modifiers:
-        for p in m.bl_rna.properties:
-            ob = getattr(m, p.identifier, None) if p.type == 'POINTER' else None
-            if isinstance(ob, bpy.types.Object):
-                out[ob] = False
-    return out
+    needed = {obj.parent: False} if obj.parent is not None else {}
+    for owner in (obj, *(obj.pose.bones if obj.type == 'ARMATURE' else ())):
+        for constraint in owner.constraints:
+            for target_holder in (constraint.targets if constraint.type == 'ARMATURE' else (constraint,)):
+                target = getattr(target_holder, "target", None)
+                if isinstance(target, bpy.types.Object):
+                    needed[target] = needed.get(target, True) and constraint.name.startswith("DP_")
+    for modifier in obj.modifiers:
+        for prop in modifier.bl_rna.properties:
+            target = getattr(modifier, prop.identifier, None) if prop.type == 'POINTER' else None
+            if isinstance(target, bpy.types.Object):
+                needed[target] = False
+    return needed
 
 
 def members(obj, scene, weapons=False):
     """The rig and everything that belongs to it: its meshes, the armatures it copies or that copy it, hair, capes, and
     with weapons what it holds. Someone else's character that it only holds on to (the Parent tool) stays out."""
-    needs = {o: _needs(o) for o in scene.objects if o.type not in KEEP_OUT and not o.get("rigkit_reference")}
+    needs = {member: _needs(member) for member in scene.objects if member.type not in KEEP_OUT and not member.get("rigkit_reference")}
 
-    def character(o):
-        return o.type == 'ARMATURE' and controls.kind_of(o) != "Custom"
+    def character(member):
+        return member.type == 'ARMATURE' and controls.kind_of(member) != "Custom"
     out, todo = {obj}, [obj]
     while todo:
-        o = todo.pop()
-        near = [*(needs.get(o) or _needs(o)).items(), *((p, ties[o]) for p, ties in needs.items() if o in ties)]
-        for n, held in near:
-            if n not in out and n.type not in KEEP_OUT and not (held and character(n) and character(o)):
-                out.add(n)
-                todo.append(n)
-    return out if weapons else out - _held(out, {o: needs.get(o) or _needs(o) for o in out}, character)
+        member = todo.pop()
+        near = [*(needs.get(member) or _needs(member)).items(), *((other, ties[member]) for other, ties in needs.items() if member in ties)]
+        for neighbour, held in near:
+            if neighbour not in out and neighbour.type not in KEEP_OUT and not (held and character(neighbour) and character(member)):
+                out.add(neighbour)
+                todo.append(neighbour)
+    return out if weapons else out - _held(out, {member: needs.get(member) or _needs(member) for member in out}, character)
 
 
 def _held(group, needs, character):
     """What is in its hands: on a weapon bone, or put there with the Parent tool, and all that hangs on that."""
-    def on_weapon_bone(o):
-        ties = [(o.parent, o.parent_bone)] if o.parent_type == 'BONE' else []
-        for owner in (o, *(o.pose.bones if o.type == 'ARMATURE' else ())):
-            ties += [(c.target, c.subtarget) for c in owner.constraints if getattr(c, "target", None) not in (None, o) and getattr(c, "subtarget", "")]
-        return any(a.type == 'ARMATURE' and character(a) and b in a.pose.bones and controls.is_weapon_bone(a.pose.bones[b])
-                   for a, b in ties if a is not None)
+    def on_weapon_bone(member):
+        ties = [(member.parent, member.parent_bone)] if member.parent_type == 'BONE' else []
+        for owner in (member, *(member.pose.bones if member.type == 'ARMATURE' else ())):
+            ties += [(constraint.target, constraint.subtarget) for constraint in owner.constraints if getattr(constraint, "target", None) not in (None, member) and getattr(constraint, "subtarget", "")]
+        return any(armature.type == 'ARMATURE' and character(armature) and bone_name in armature.pose.bones and controls.is_weapon_bone(armature.pose.bones[bone_name])
+                   for armature, bone_name in ties if armature is not None)
 
-    def ties(o):
-        return [(n, dp) for n, dp in needs[o].items() if n in group and n != o]
-    out = {o for o in group if not character(o) and (on_weapon_bone(o) or ties(o) and all(dp for _, dp in ties(o)))}
+    def ties(member):
+        return [(other, only_parent_tool) for other, only_parent_tool in needs[member].items() if other in group and other != member]
+    held = {member for member in group if not character(member) and (on_weapon_bone(member) or ties(member) and all(dp for _, dp in ties(member)))}
     while True:
-        more = {o for o in group - out if not character(o) and ties(o) and all(n in out for n, _ in ties(o))}
+        more = {member for member in group - held if not character(member) and ties(member) and all(other in held for other, _ in ties(member))}
         if not more:
-            return out
-        out |= more
+            return held
+        held |= more
 
 
 # ---------------------------------------------------------------- saving
@@ -134,11 +134,11 @@ def _held(group, needs, character):
 def _look(obj):
     """For the picture: which way the rig looks, the middle of its body, and how much to show (0: all of it).
     A body fills the picture, whatever sword it holds."""
-    n = next((n for n in ("Torso", "UpperTorso") if n in obj.data.bones), None)
-    if n is None:
+    torso = next((torso for torso in ("Torso", "UpperTorso") if torso in obj.data.bones), None)
+    if torso is None:
         return {"front": [0, -1, 0], "middle": [0, 0, 0], "room": 0}
-    mid, _, front = controls.part_frame(obj, n)
-    return {"front": list(obj.matrix_world.to_3x3() @ front), "middle": list(obj.matrix_world @ mid),
+    middle, _, front = controls.part_frame(obj, torso)
+    return {"front": list(obj.matrix_world.to_3x3() @ front), "middle": list(obj.matrix_world @ middle),
             "room": 6.6 * controls.stud(obj) * max(obj.matrix_world.to_scale())}
 
 
@@ -146,7 +146,7 @@ def save(obj, name, context, weapons=False, mode='FK'):
     """Start making a preset that opens in mode. -> the job, for finish() once its process is done"""
     obj = lead_of(obj)
     group = members(obj, context.scene, weapons)
-    linked = next((o for o in group if o.library is not None or o.override_library is not None), None)
+    linked = next((member for member in group if member.library is not None or member.override_library is not None), None)
     if linked is not None:
         raise RuntimeError("%s is linked from another file. Make it local first" % linked.name)
     if context.mode.startswith('EDIT'):
@@ -154,12 +154,12 @@ def save(obj, name, context, weapons=False, mode='FK'):
     path = _free(name)
     title = os.path.basename(path)[:-6]
     tmp = tempfile.mkdtemp(prefix="mastery_rig_")
-    raw, job, out, png = (os.path.join(tmp, f) for f in ("raw.blend", "job.json", "rig.blend", "rig.png"))
+    raw, job, out, png = (os.path.join(tmp, file) for file in ("raw.blend", "job.json", "rig.blend", "rig.png"))
     try:
         bpy.data.libraries.write(raw, group, path_remap='ABSOLUTE', fake_user=False)
-        with open(job, "w", encoding="utf-8") as f:
+        with open(job, "w", encoding="utf-8") as file:
             json.dump({"name": title, "main": obj.name, "kind": controls.kind_of(obj), "mode": mode, **_look(obj),
-                       "objects": [o.name for o in group], "hidden": [o.name for o in group if obj.visible_get() and not o.visible_get()]}, f)
+                       "objects": [member.name for member in group], "hidden": [member.name for member in group if obj.visible_get() and not member.visible_get()]}, file)
         with open(os.path.join(tmp, "log.txt"), "w", encoding="utf-8") as log:
             proc = subprocess.Popen(
                 [bpy.app.binary_path, "--background", "--factory-startup", "--python-exit-code", "1", "--python",
@@ -178,9 +178,9 @@ def finish(job):
     _jobs.remove(job)
     tmp = job["tmp"]
     try:
-        with open(os.path.join(tmp, "log.txt"), encoding="utf-8", errors="replace") as f:
-            text = f.read()
-        line = next((l for l in text.splitlines() if l.startswith("MADE ")), None)
+        with open(os.path.join(tmp, "log.txt"), encoding="utf-8", errors="replace") as file:
+            text = file.read()
+        line = next((each_line for each_line in text.splitlines() if each_line.startswith("MADE ")), None)
         if job["proc"].returncode or line is None:
             print("Mastery: saving %s failed:\n%s" % (job["name"], text[-3000:]))
             raise RuntimeError("Couldn't save %s. Blender's console says why" % job["name"])
@@ -206,8 +206,8 @@ def _wait():
             _rigs["pick"], _rigs["offset"] = job["path"], 0
             _rigs["said"] = ("Saved " + job["name"], "dim") if not gone else \
                 ("Saved, but %d textures weren't found, like %s" % (len(gone), gone[0]), "warn")
-        except (RuntimeError, OSError) as e:
-            _rigs["said"] = (str(e), "bad")
+        except (RuntimeError, OSError) as error:
+            _rigs["said"] = (str(error), "bad")
         hud.tag_redraw()
     return 0.2 if _jobs else None
 
@@ -216,98 +216,98 @@ def _wait():
 
 def _share_widgets(new):
     """Mastery's own shapes are one set for the whole file: use the ones that are there already."""
-    for o in [o for o in new if o.name.startswith("WGT-RigKit-")]:
-        first = bpy.data.objects.get(re.sub(r"\.\d{3,}$", "", o.name))
-        if first is None or first == o:
-            o.use_fake_user = True
+    for widget in [widget for widget in new if widget.name.startswith("WGT-RigKit-")]:
+        first = bpy.data.objects.get(re.sub(r"\.\d{3,}$", "", widget.name))
+        if first is None or first == widget:
+            widget.use_fake_user = True
             continue
-        me = o.data
-        o.user_remap(first)
-        bpy.data.objects.remove(o)
-        if me is not None and me.users == 0:
-            bpy.data.meshes.remove(me)
+        mesh = widget.data
+        widget.user_remap(first)
+        bpy.data.objects.remove(widget)
+        if mesh is not None and mesh.users == 0:
+            bpy.data.meshes.remove(mesh)
 
 
 def _share_images(new):
     """A second copy of a rig uses the textures of the first."""
-    def key(img):
-        return (img.packed_file.size, hashlib.md5(img.packed_file.data).digest(), img.colorspace_settings.name, img.alpha_mode)
-    new = [img for img in new if img.packed_file is not None and img.source == 'FILE']
-    sizes = {img.packed_file.size for img in new}
-    there = {key(img): img for img in bpy.data.images if img not in new and img.source == 'FILE'
-             and img.packed_file is not None and img.packed_file.size in sizes}
-    for img in new:
-        first = there.get(key(img))
+    def key(image):
+        return (image.packed_file.size, hashlib.md5(image.packed_file.data).digest(), image.colorspace_settings.name, image.alpha_mode)
+    new = [image for image in new if image.packed_file is not None and image.source == 'FILE']
+    sizes = {image.packed_file.size for image in new}
+    there = {key(image): image for image in bpy.data.images if image not in new and image.source == 'FILE'
+             and image.packed_file is not None and image.packed_file.size in sizes}
+    for image in new:
+        first = there.get(key(image))
         if first is not None:
-            img.user_remap(first)
-            bpy.data.images.remove(img)
+            image.user_remap(first)
+            bpy.data.images.remove(image)
 
 
-def _layer(layer, col):
-    if layer.collection == col:
+def _layer(layer, collection):
+    if layer.collection == collection:
         return layer
-    return next((f for f in (_layer(c, col) for c in layer.children) if f is not None), None)
+    return next((found for found in (_layer(child, collection) for child in layer.children) if found is not None), None)
 
 
 def _move(objs, lead, to):
     """Carry the rig to a place as one piece."""
     def where():
         bpy.context.view_layer.update()
-        inv = lead.matrix_world.inverted()
-        return {o: inv @ o.matrix_world for o in objs}
+        to_lead = lead.matrix_world.inverted()
+        return {member: to_lead @ member.matrix_world for member in objs}
     was, shift = where(), Matrix.Translation(to - lead.matrix_world.translation)
-    before = {o: o.matrix_basis.copy() for o in objs if o.parent is None}
-    for o in before:
-        o.matrix_basis = shift @ o.matrix_basis
+    before = {member: member.matrix_basis.copy() for member in objs if member.parent is None}
+    for member in before:
+        member.matrix_basis = shift @ member.matrix_basis
     now = where()
-    for o, m in before.items():   # one that a constraint carries along already would go twice as far
-        if o != lead and (now[o].translation - was[o].translation).length > 1e-3:
-            o.matrix_basis = m
-    for o in objs:
-        for pb in o.pose.bones if o.type == 'ARMATURE' else ():
-            c = pb.constraints.get("RK-Floor")
-            if c is not None:
-                c.min_z += shift.translation.z
+    for member, basis in before.items():   # one that a constraint carries along already would go twice as far
+        if member != lead and (now[member].translation - was[member].translation).length > 1e-3:
+            member.matrix_basis = basis
+    for member in objs:
+        for pose_bone in member.pose.bones if member.type == 'ARMATURE' else ():
+            constraint = pose_bone.constraints.get("RK-Floor")
+            if constraint is not None:
+                constraint.min_z += shift.translation.z
     bpy.context.view_layer.update()
 
 
 def add(path, context):
     """Append a preset at the 3D cursor. -> (the armature you pose, what went wrong with its FK or "")"""
-    at = pivot.own_cursor(context.scene)
-    had = {k: set(getattr(bpy.data, k)) for k in ("objects", "images", "scenes")}
+    cursor = pivot.own_cursor(context.scene)
+    had = {kind: set(getattr(bpy.data, kind)) for kind in ("objects", "images", "scenes")}
 
     def new(kind):
         return set(getattr(bpy.data, kind)) - had[kind]
-    with bpy.data.libraries.load(path, link=False) as (src, dst):
-        dst.collections = list(src.collections)
-    cols = [c for c in dst.collections if c is not None]
-    col = next((c for c in cols if "rigkit_rig" in c), None)
-    lead = col.get("rigkit_main") if col is not None else None
-    for s in new("scenes"):
-        bpy.data.scenes.remove(s)
+    with bpy.data.libraries.load(path, link=False) as (source, target):
+        target.collections = list(source.collections)
+    collections = [each for each in target.collections if each is not None]
+    collection = next((each for each in collections if "rigkit_rig" in each), None)
+    lead = collection.get("rigkit_main") if collection is not None else None
+    for scene in new("scenes"):
+        bpy.data.scenes.remove(scene)
     if lead is None or lead.type != 'ARMATURE':
-        for c in cols:
-            bpy.data.collections.remove(c)
-        for o in new("objects"):
-            bpy.data.objects.remove(o)
+        for each in collections:
+            bpy.data.collections.remove(each)
+        for member in new("objects"):
+            bpy.data.objects.remove(member)
         raise RuntimeError("That file isn't a rig preset. Make them with Save this rig")
     _share_widgets(new("objects"))
     _share_images(new("images"))
     if context.mode != 'OBJECT':
         bpy.ops.object.mode_set(mode='OBJECT')
-    context.scene.collection.children.link(col)
-    for sub in col.children:
-        _layer(context.view_layer.layer_collection, sub).exclude = True
-    for o in context.selected_objects:
-        o.select_set(False)
-    objs = list(col.objects)
-    for o in objs:
-        if o.get("rigkit_hidden"):
-            del o["rigkit_hidden"]
-            if o != lead:
-                o.hide_set(True)
-    _move(objs, lead, at)
-    del col["rigkit_main"]
+    context.scene.collection.children.link(collection)
+    for child in collection.children:
+        _layer(context.view_layer.layer_collection, child).exclude = True
+    for member in context.selected_objects:
+        member.select_set(False)
+    objs = list(collection.objects)
+    for member in objs:
+        if member.get("rigkit_hidden"):
+            del member["rigkit_hidden"]
+            if member != lead:
+                member.hide_set(True)
+    _move(objs, lead, cursor)
+    del collection["rigkit_main"]
     controls.set_mode(lead, 'POSE')
     return lead, start(lead)
 
@@ -328,8 +328,8 @@ def start(obj, mode=None):
             controls.build(obj)
         if controls.has_controls(obj) or controls.own_controls(obj):
             controls.set_rig_mode(obj, mode or 'FK', True)
-    except RuntimeError as e:
-        return str(e)
+    except RuntimeError as error:
+        return str(error)
     return ""
 
 
@@ -357,7 +357,7 @@ class RIGKIT_OT_rig_save(bpy.types.Operator):
     def draw(self, context):
         lead = lead_of(rig_of(context))
         group = members(lead, context.scene, self.weapons)
-        meshes, more = sum(o.type == 'MESH' for o in group), sum(o.type == 'ARMATURE' for o in group) - 1
+        meshes, more = sum(member.type == 'MESH' for member in group), sum(member.type == 'ARMATURE' for member in group) - 1
         self.layout.prop(self, "name")
         if controls.kind_of(lead) != "Custom":
             self.layout.row().prop(self, "mode", expand=True)
@@ -368,8 +368,8 @@ class RIGKIT_OT_rig_save(bpy.types.Operator):
     def execute(self, context):
         try:
             save(rig_of(context), self.name, context, self.weapons, self.mode)
-        except (RuntimeError, OSError) as e:
-            self.report({'ERROR'}, str(e))
+        except (RuntimeError, OSError) as error:
+            self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
         _rigs["said"] = ("", "dim")
         if not bpy.app.timers.is_registered(_wait):
@@ -390,8 +390,8 @@ class RIGKIT_OT_rig_add(bpy.types.Operator):
     def execute(self, context):
         try:
             obj, wrong = add(picked()["path"], context)
-        except (RuntimeError, OSError) as e:
-            self.report({'ERROR'}, str(e))
+        except (RuntimeError, OSError) as error:
+            self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
         self.report({'WARNING' if wrong else 'INFO'}, "Added %s%s" % (obj.name, ". " + wrong if wrong else ""))
         return {'FINISHED'}
@@ -413,18 +413,18 @@ class RIGKIT_OT_rig_rename(bpy.types.Operator):
         return context.window_manager.invoke_props_dialog(self, width=280)
 
     def execute(self, context):
-        old = picked()["path"]
-        new = _free(self.name, but=old)
+        old_path = picked()["path"]
+        new_path = _free(self.name, but=old_path)
         try:
-            if new != old:
-                os.rename(old, new)
-                if os.path.exists(_picture(old)):
-                    os.replace(_picture(old), _picture(new))
-        except OSError as e:
-            self.report({'ERROR'}, str(e))
+            if new_path != old_path:
+                os.rename(old_path, new_path)
+                if os.path.exists(_picture(old_path)):
+                    os.replace(_picture(old_path), _picture(new_path))
+        except OSError as error:
+            self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
         rigs(again=True)
-        _rigs["pick"] = new
+        _rigs["pick"] = new_path
         return {'FINISHED'}
 
 
@@ -447,8 +447,8 @@ class RIGKIT_OT_rig_delete(bpy.types.Operator):
             os.remove(path)
             if os.path.exists(_picture(path)):
                 os.remove(_picture(path))
-        except OSError as e:
-            self.report({'ERROR'}, str(e))
+        except OSError as error:
+            self.report({'ERROR'}, str(error))
         _rigs["said"] = ("", "dim")
         rigs(again=True)
         return {'FINISHED'}
@@ -456,34 +456,34 @@ class RIGKIT_OT_rig_delete(bpy.types.Operator):
 
 # ---------------------------------------------------------------- the Library's page
 
-def _scroll(d):
-    _rigs["offset"] = max(0, _rigs["offset"] + d)
+def _scroll(step):
+    _rigs["offset"] = max(0, _rigs["offset"] + step)
 
 
 def _pick(path):
     return lambda: _rigs.update(pick=path, said=("", "dim"))
 
 
-def build_page(B, context):
-    items, r, no = rigs(), picked(), {"disabled": True}
+def build_page(builder, context):
+    items, rig, disabled = rigs(), picked(), {"disabled": True}
     rows = [{"text": i["name"], "on": i["path"] == _rigs["pick"], "pick": _pick(i["path"])} for i in items]
-    B.listing("Rigs · %d" % len(items), "rigs", rows, 170.0, _rigs["offset"], _scroll,
+    builder.listing("Rigs · %d" % len(items), "rigs", rows, 170.0, _rigs["offset"], _scroll,
               empty="Saved rigs show up here, ready to add to any scene.")
-    if r is not None:
-        B.block("Preview", 130.0)
-        B.picture(_picture(r["path"]), empty="No picture")
-    have = {} if r is not None else no
-    B.block("This preset", 190.0)
-    B.buttons([("rigs:add", "Add to scene", ("op", "rig_kit.rig_add", {}), {"style": "primary"} if r is not None else no)])
-    B.buttons([("rigs:rename", "Rename", ("op", "rig_kit.rig_rename", {}), have),
+    if rig is not None:
+        builder.block("Preview", 130.0)
+        builder.picture(_picture(rig["path"]), empty="No picture")
+    have = {} if rig is not None else disabled
+    builder.block("This preset", 190.0)
+    builder.buttons([("rigs:add", "Add to scene", ("op", "rig_kit.rig_add", {}), {"style": "primary"} if rig is not None else disabled)])
+    builder.buttons([("rigs:rename", "Rename", ("op", "rig_kit.rig_rename", {}), have),
                ("rigs:delete", "Delete", ("op", "rig_kit.rig_delete", {}), have)], cols=2)
-    B.block("Your rigs", 190.0)
-    can = RIGKIT_OT_rig_save.poll(context) and not _jobs
-    B.buttons([("rigs:save", "Saving…" if _jobs else "Save this rig", ("op", "rig_kit.rig_save", {}),
-                ({} if r is not None else {"style": "primary"}) if can else no)])
-    B.buttons([("rigs:folder", "Folder", ("op", "rig_kit.library_folder", {"kind": "rigs"}), {}),
+    builder.block("Your rigs", 190.0)
+    can_save = RIGKIT_OT_rig_save.poll(context) and not _jobs
+    builder.buttons([("rigs:save", "Saving…" if _jobs else "Save this rig", ("op", "rig_kit.rig_save", {}),
+                ({} if rig is not None else {"style": "primary"}) if can_save else disabled)])
+    builder.buttons([("rigs:folder", "Folder", ("op", "rig_kit.library_folder", {"kind": "rigs"}), {}),
                ("rigs:refresh", "Refresh", lambda: rigs(again=True), {})], cols=2)
-    B.note(*_rigs["said"])
+    builder.note(*_rigs["said"])
 
 
 CLASSES = (RIGKIT_OT_rig_save, RIGKIT_OT_rig_add, RIGKIT_OT_rig_rename, RIGKIT_OT_rig_delete)

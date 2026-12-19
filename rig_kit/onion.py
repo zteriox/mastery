@@ -46,11 +46,11 @@ POSE_PROPS = ("location", "rotation_quaternion", "rotation_euler", "rotation_axi
 class _Part:
     """One mesh that moves with the rig: its topology, and for a rigid part its points in its own space."""
 
-    def __init__(self, name, rigid, co, tris, edges):
+    def __init__(self, name, rigid, coords, tris, edges):
         self.name, self.rigid = name, rigid
-        self.nverts = len(co)
+        self.nverts = len(coords)
         self.tris, self.edges = tris, edges
-        self.co = co if rigid else None
+        self.co = coords if rigid else None
         self.batches = {}   # rigid only: look -> batch
 
 
@@ -94,58 +94,58 @@ def _st(scene=None):
 
 # ---------------------------------------------------------------- the rig and what moves with it
 
-def _targets(ob):
+def _targets(obj):
     """Objects ob follows: parent, constraint targets (its own, and its bones' for an armature), Armature
     modifier objects."""
-    out = []
-    if ob.parent is not None:
-        out.append(ob.parent)
-    for c in getattr(ob, "constraints", ()):
-        t = getattr(c, "target", None)
-        if t is not None:
-            out.append(t)
-    if ob.type == 'ARMATURE' and ob.pose is not None:
-        for pb in ob.pose.bones:
-            for c in pb.constraints:
-                t = getattr(c, "target", None)
-                if t is not None and t is not ob:
-                    out.append(t)
-    for m in getattr(ob, "modifiers", ()):
-        t = getattr(m, "object", None)
-        if m.type == 'ARMATURE' and t is not None:
-            out.append(t)
-    return out
+    followed = []
+    if obj.parent is not None:
+        followed.append(obj.parent)
+    for constraint in getattr(obj, "constraints", ()):
+        target = getattr(constraint, "target", None)
+        if target is not None:
+            followed.append(target)
+    if obj.type == 'ARMATURE' and obj.pose is not None:
+        for pose_bone in obj.pose.bones:
+            for constraint in pose_bone.constraints:
+                target = getattr(constraint, "target", None)
+                if target is not None and target is not obj:
+                    followed.append(target)
+    for modifier in getattr(obj, "modifiers", ()):
+        target = getattr(modifier, "object", None)
+        if modifier.type == 'ARMATURE' and target is not None:
+            followed.append(target)
+    return followed
 
 
-def _leader(arm):
+def _leader(armature):
     """The rig an armature follows, climbing (a cape rig Child Of the body rig gives the body rig)."""
-    seen = {arm.name}
+    seen = {armature.name}
     for _ in range(6):
-        up = next((t for t in _targets(arm) if t.type == 'ARMATURE' and t.name not in seen), None)
-        if up is None:
-            return arm
-        seen.add(up.name)
-        arm = up
-    return arm
+        leader = next((target for target in _targets(armature) if target.type == 'ARMATURE' and target.name not in seen), None)
+        if leader is None:
+            return armature
+        seen.add(leader.name)
+        armature = leader
+    return armature
 
 
 def find_rig(context):
     """The rig to ghost: from the active object, else the one in use."""
-    ob = getattr(context, "active_object", None)
-    if ob is None:
-        vl = getattr(context, "view_layer", None)
-        ob = vl.objects.active if vl is not None else None
-    arm = None
-    if ob is not None:
-        if ob.type == 'ARMATURE':
-            arm = ob
+    obj = getattr(context, "active_object", None)
+    if obj is None:
+        view_layer = getattr(context, "view_layer", None)
+        obj = view_layer.objects.active if view_layer is not None else None
+    armature = None
+    if obj is not None:
+        if obj.type == 'ARMATURE':
+            armature = obj
         else:
-            arm = next((t for t in _targets(ob) if t.type == 'ARMATURE'), None)
-    if arm is None:
-        arm = bpy.data.objects.get(_S.rig) if _S.rig else None
-        if arm is not None and arm.type != 'ARMATURE':
-            arm = None
-    return _leader(arm) if arm is not None else None
+            armature = next((target for target in _targets(obj) if target.type == 'ARMATURE'), None)
+    if armature is None:
+        armature = bpy.data.objects.get(_S.rig) if _S.rig else None
+        if armature is not None and armature.type != 'ARMATURE':
+            armature = None
+    return _leader(armature) if armature is not None else None
 
 
 def rig_group(scene, rig):
@@ -155,158 +155,158 @@ def rig_group(scene, rig):
     changed = True
     while changed:
         changed = False
-        for o in objs:
-            if o.name in group:
+        for other in objs:
+            if other.name in group:
                 continue
-            if any(t.name in group for t in _targets(o)):
-                group.add(o.name)
+            if any(target.name in group for target in _targets(other)):
+                group.add(other.name)
                 changed = True
     return sorted(group)
 
 
-def _is_rigid(ob):
-    keys = getattr(ob.data, "shape_keys", None)
+def _is_rigid(obj):
+    keys = getattr(obj.data, "shape_keys", None)
     if keys is not None and keys.animation_data is not None:
         return False
-    return not any(m.show_viewport and m.type in DEFORMERS for m in ob.modifiers)
+    return not any(modifier.show_viewport and modifier.type in DEFORMERS for modifier in obj.modifiers)
 
 
-def _bone_visible(arm, pb):
-    b = pb.bone
-    if b.hide:
+def _bone_visible(armature, pose_bone):
+    bone = pose_bone.bone
+    if bone.hide:
         return False
-    cols = list(b.collections)
-    if not cols:
+    collections = list(bone.collections)
+    if not collections:
         return True
-    return any(getattr(c, "is_visible_effectively", c.is_visible) for c in cols)
+    return any(getattr(collection, "is_visible_effectively", collection.is_visible) for collection in collections)
 
 
 def _signature(scene, rig):
     group = rig_group(scene, rig)
     meshes = []
-    for n in group:
-        o = bpy.data.objects.get(n)
-        if o is not None and o.type == 'MESH' and o.visible_get():
-            meshes.append((n, _is_rigid(o), len(o.data.vertices)))
-    arms = tuple((n, tuple(pb.name for pb in bpy.data.objects[n].pose.bones
-                           if _bone_visible(bpy.data.objects[n], pb)))
-                 for n in group if bpy.data.objects[n].type == 'ARMATURE' and bpy.data.objects[n].visible_get())
+    for name in group:
+        obj = bpy.data.objects.get(name)
+        if obj is not None and obj.type == 'MESH' and obj.visible_get():
+            meshes.append((name, _is_rigid(obj), len(obj.data.vertices)))
+    arms = tuple((name, tuple(pose_bone.name for pose_bone in bpy.data.objects[name].pose.bones
+                           if _bone_visible(bpy.data.objects[name], pose_bone)))
+                 for name in group if bpy.data.objects[name].type == 'ARMATURE' and bpy.data.objects[name].visible_get())
     return group, (rig.name, tuple(meshes), arms)
 
 
-def _mesh_arrays(ev):
+def _mesh_arrays(evaluated):
     """Points (object space), triangles and edges of an evaluated mesh object."""
-    me = ev.to_mesh()
+    mesh = evaluated.to_mesh()
     try:
-        n = len(me.vertices)
-        co = np.empty(n * 3, np.float32)
-        me.vertices.foreach_get("co", co)
+        vert_count = len(mesh.vertices)
+        coords = np.empty(vert_count * 3, np.float32)
+        mesh.vertices.foreach_get("co", coords)
         try:
-            me.calc_loop_triangles()
+            mesh.calc_loop_triangles()
         except Exception:
             pass
-        t = len(me.loop_triangles)
-        tris = np.empty(t * 3, np.int32)
-        me.loop_triangles.foreach_get("vertices", tris)
-        e = len(me.edges)
-        edges = np.empty(e * 2, np.int32)
-        me.edges.foreach_get("vertices", edges)
+        tri_count = len(mesh.loop_triangles)
+        tris = np.empty(tri_count * 3, np.int32)
+        mesh.loop_triangles.foreach_get("vertices", tris)
+        edge_count = len(mesh.edges)
+        edges = np.empty(edge_count * 2, np.int32)
+        mesh.edges.foreach_get("vertices", edges)
     finally:
-        ev.to_mesh_clear()
-    return co.reshape(n, 3), tris.reshape(t, 3), edges.reshape(e, 2)
+        evaluated.to_mesh_clear()
+    return coords.reshape(vert_count, 3), tris.reshape(tri_count, 3), edges.reshape(edge_count, 2)
 
 
-def _build_parts(sig, dg):
+def _build_parts(signature, depsgraph):
     parts = {}
-    for name, rigid, _n in sig[1]:
-        ob = bpy.data.objects.get(name)
-        if ob is None:
+    for name, rigid, _vert_count in signature[1]:
+        obj = bpy.data.objects.get(name)
+        if obj is None:
             continue
         try:
-            co, tris, edges = _mesh_arrays(ob.evaluated_get(dg))
+            coords, tris, edges = _mesh_arrays(obj.evaluated_get(depsgraph))
         except Exception:
             continue
         if len(tris):
-            parts[name] = _Part(name, rigid, co, tris, edges)
+            parts[name] = _Part(name, rigid, coords, tris, edges)
     return parts
 
 
 # ---------------------------------------------------------------- keys, fingerprint, ghost frames
 
 def _selected_bones(rig):
-    out = []
-    for pb in rig.pose.bones:
-        sel = getattr(pb, "select", None)
-        if sel is None:
-            sel = pb.bone.select
-        if sel:
-            out.append(pb.name)
-    return tuple(out)
+    selected = []
+    for pose_bone in rig.pose.bones:
+        is_selected = getattr(pose_bone, "select", None)
+        if is_selected is None:
+            is_selected = pose_bone.bone.select
+        if is_selected:
+            selected.append(pose_bone.name)
+    return tuple(selected)
 
 
 def key_frames(rig, bones=None):
     """Sorted frames that have a key on the rig (only on these bones, when given)."""
     fcurves = curve.get_anim_fcurves(rig) or []
-    prefixes = tuple('pose.bones["%s"]' % bpy.utils.escape_identifier(b) for b in bones) if bones else None
+    prefixes = tuple('pose.bones["%s"]' % bpy.utils.escape_identifier(bone) for bone in bones) if bones else None
     found = set()
-    for fc in fcurves:
-        if prefixes is not None and not fc.data_path.startswith(prefixes):
+    for fcurve in fcurves:
+        if prefixes is not None and not fcurve.data_path.startswith(prefixes):
             continue
-        n = len(fc.keyframe_points)
-        if not n:
+        key_count = len(fcurve.keyframe_points)
+        if not key_count:
             continue
-        co = np.empty(n * 2, np.float32)
-        fc.keyframe_points.foreach_get("co", co)
-        found.update(np.round(co[0::2], 3).tolist())
+        coords = np.empty(key_count * 2, np.float32)
+        fcurve.keyframe_points.foreach_get("co", coords)
+        found.update(np.round(coords[0::2], 3).tolist())
     return sorted(found)
 
 
 def _fingerprint(group):
     """Changes when any key, handle, interpolation or constraint setting of the group changes."""
-    h = hashlib.blake2b(digest_size=16)
+    hasher = hashlib.blake2b(digest_size=16)
     for name in group:
-        ob = bpy.data.objects.get(name)
-        if ob is None:
+        obj = bpy.data.objects.get(name)
+        if obj is None:
             continue
-        ad = ob.animation_data
-        h.update(("%s|%s|" % (name, ad.action.name if ad is not None and ad.action is not None else "")).encode())
-        for fc in curve.get_anim_fcurves(ob) or []:
-            kps = fc.keyframe_points
-            n = len(kps)
-            h.update(("%s%d%d%d" % (fc.data_path, fc.array_index, fc.mute, n)).encode())
-            if n:
-                buf = np.empty(n * 2, np.float32)
+        anim = obj.animation_data
+        hasher.update(("%s|%s|" % (name, anim.action.name if anim is not None and anim.action is not None else "")).encode())
+        for fcurve in curve.get_anim_fcurves(obj) or []:
+            keys = fcurve.keyframe_points
+            key_count = len(keys)
+            hasher.update(("%s%d%d%d" % (fcurve.data_path, fcurve.array_index, fcurve.mute, key_count)).encode())
+            if key_count:
+                buffer = np.empty(key_count * 2, np.float32)
                 for prop in ("co", "handle_left", "handle_right"):
-                    kps.foreach_get(prop, buf)
-                    h.update(buf.tobytes())
-                ib = np.empty(n, np.int32)
-                kps.foreach_get("interpolation", ib)
-                h.update(ib.tobytes())
-        cons = list(getattr(ob, "constraints", ()))
-        if ob.type == 'ARMATURE':
-            for pb in ob.pose.bones:
-                cons.extend(pb.constraints)
-        for c in cons:
-            h.update(("%s%s%d%.4f%s" % (c.name, c.type, c.mute, c.influence,
-                                         getattr(getattr(c, "target", None), "name", ""))).encode())
-    return h.hexdigest()
+                    keys.foreach_get(prop, buffer)
+                    hasher.update(buffer.tobytes())
+                interpolations = np.empty(key_count, np.int32)
+                keys.foreach_get("interpolation", interpolations)
+                hasher.update(interpolations.tobytes())
+        cons = list(getattr(obj, "constraints", ()))
+        if obj.type == 'ARMATURE':
+            for pose_bone in obj.pose.bones:
+                cons.extend(pose_bone.constraints)
+        for constraint in cons:
+            hasher.update(("%s%s%d%.4f%s" % (constraint.name, constraint.type, constraint.mute, constraint.influence,
+                                         getattr(getattr(constraint, "target", None), "name", ""))).encode())
+    return hasher.hexdigest()
 
 
-def wanted_frames(scene, rig, st=None):
+def wanted_frames(scene, rig, settings=None):
     """(before, after) ghost frames for the current frame, each ordered nearest first."""
-    st = st if st is not None else _st(scene)
-    c = round(scene.frame_current + scene.frame_subframe, 3)
-    if st.mode == 'FRAMES':
-        before = [round(c - st.step * i, 3) for i in range(1, st.before + 1)]
-        after = [round(c + st.step * i, 3) for i in range(1, st.after + 1)]
+    settings = settings if settings is not None else _st(scene)
+    now = round(scene.frame_current + scene.frame_subframe, 3)
+    if settings.mode == 'FRAMES':
+        before = [round(now - settings.step * i, 3) for i in range(1, settings.before + 1)]
+        after = [round(now + settings.step * i, 3) for i in range(1, settings.after + 1)]
         return before, after
-    sel = _selected_bones(rig) if st.selected_keys else None
-    stamp = (rig.name, _S.version, _S.fp, sel)
+    selected = _selected_bones(rig) if settings.selected_keys else None
+    stamp = (rig.name, _S.version, _S.fp, selected)
     if _S.keys[0] != stamp:
-        _S.keys = (stamp, key_frames(rig, sel))
+        _S.keys = (stamp, key_frames(rig, selected))
     keys = _S.keys[1]
-    before = [k for k in keys if k < c - 1e-3][::-1][:st.before]
-    after = [k for k in keys if k > c + 1e-3][:st.after]
+    before = [frame for frame in keys if frame < now - 1e-3][::-1][:settings.before]
+    after = [frame for frame in keys if frame > now + 1e-3][:settings.after]
     return before, after
 
 
@@ -314,29 +314,29 @@ def wanted_frames(scene, rig, st=None):
 
 def _animated_values(group):
     """(owner, attribute, index, value) of every animated channel of the group, as it is now."""
-    out = []
+    values = []
     for name in group:
-        ob = bpy.data.objects.get(name)
-        if ob is None:
+        obj = bpy.data.objects.get(name)
+        if obj is None:
             continue
-        for fc in curve.get_anim_fcurves(ob) or []:
-            path = fc.data_path
+        for fcurve in curve.get_anim_fcurves(obj) or []:
+            path = fcurve.data_path
             if path.endswith("]") or "." not in path:
                 owner_path, attr = "", path
             else:
                 owner_path, attr = path.rsplit(".", 1)
             try:
-                owner = ob.path_resolve(owner_path) if owner_path else ob
+                owner = obj.path_resolve(owner_path) if owner_path else obj
                 value = getattr(owner, attr)
                 if hasattr(value, "__len__") and not isinstance(value, str):
-                    out.append((owner, attr, fc.array_index, value[fc.array_index]))
+                    values.append((owner, attr, fcurve.array_index, value[fcurve.array_index]))
                 elif not owner_path and path.endswith("]"):
                     continue   # custom properties: left to the keys
                 else:
-                    out.append((owner, attr, -1, value))
+                    values.append((owner, attr, -1, value))
             except Exception:
                 continue
-    return out
+    return values
 
 
 def _put_back(values):
@@ -344,9 +344,9 @@ def _put_back(values):
     for owner, attr, index, value in values:
         try:
             if index >= 0:
-                arr = getattr(owner, attr)
-                if arr[index] != value:
-                    arr[index] = value
+                array = getattr(owner, attr)
+                if array[index] != value:
+                    array[index] = value
                     changed = True
             elif getattr(owner, attr) != value:
                 setattr(owner, attr, value)
@@ -356,62 +356,62 @@ def _put_back(values):
     return changed
 
 
-def _snapshot(dg, frame):
-    g = _Ghost(frame)
+def _snapshot(depsgraph, frame):
+    ghost = _Ghost(frame)
     for name, part in _S.parts.items():
-        ob = bpy.data.objects.get(name)
-        if ob is None:
+        obj = bpy.data.objects.get(name)
+        if obj is None:
             continue
-        ev = ob.evaluated_get(dg)
+        evaluated = obj.evaluated_get(depsgraph)
         if part.rigid:
-            g.rigid[name] = ev.matrix_world.copy()
+            ghost.rigid[name] = evaluated.matrix_world.copy()
             continue
         try:
-            co, _t, _e = _mesh_arrays(ev)
+            coords, _tris, _edges = _mesh_arrays(evaluated)
         except Exception:
             continue
-        if len(co) != part.nverts:
+        if len(coords) != part.nverts:
             continue
-        m = np.array(ev.matrix_world, np.float32)
-        g.skin[name] = co @ m[:3, :3].T + m[:3, 3]
+        matrix = np.array(evaluated.matrix_world, np.float32)
+        ghost.skin[name] = coords @ matrix[:3, :3].T + matrix[:3, 3]
     lines, ids = [], []
     for arm_name, names in _S.bone_names.items():
-        arm = bpy.data.objects.get(arm_name)
-        if arm is None:
+        armature = bpy.data.objects.get(arm_name)
+        if armature is None:
             continue
-        ev = arm.evaluated_get(dg)
-        mw = ev.matrix_world
-        for n in names:
-            pb = ev.pose.bones.get(n)
-            if pb is not None:
-                lines.append((tuple(mw @ pb.head), tuple(mw @ pb.tail)))
-                ids.append((arm_name, n))
-    g.bones = np.array(lines, np.float32).reshape(-1, 2, 3)
-    g.bone_ids = ids
-    return g
+        evaluated = armature.evaluated_get(depsgraph)
+        matrix_world = evaluated.matrix_world
+        for bone_name in names:
+            pose_bone = evaluated.pose.bones.get(bone_name)
+            if pose_bone is not None:
+                lines.append((tuple(matrix_world @ pose_bone.head), tuple(matrix_world @ pose_bone.tail)))
+                ids.append((arm_name, bone_name))
+    ghost.bones = np.array(lines, np.float32).reshape(-1, 2, 3)
+    ghost.bone_ids = ids
+    return ghost
 
 
 def _read_frames(scene, frames):
     """Ghosts of the rig at these frames. The scene is put back as it was, unkeyed changes included."""
-    out = {}
+    ghosts = {}
     saved = _animated_values(_S.group)
-    f0, s0 = scene.frame_current, scene.frame_subframe
+    frame_before, subframe_before = scene.frame_current, scene.frame_subframe
     shared.begin_bake()
     try:
         with curve.ctx_override():
-            for f in frames:
-                fi = math.floor(f)
-                scene.frame_set(int(fi), subframe=float(f - fi))
-                out[f] = _snapshot(bpy.context.evaluated_depsgraph_get(), f)
+            for frame in frames:
+                whole = math.floor(frame)
+                scene.frame_set(int(whole), subframe=float(frame - whole))
+                ghosts[frame] = _snapshot(bpy.context.evaluated_depsgraph_get(), frame)
     finally:
         try:
             with curve.ctx_override():
-                scene.frame_set(f0, subframe=s0)
+                scene.frame_set(frame_before, subframe=subframe_before)
                 if _put_back(saved):
                     bpy.context.view_layer.update()
         finally:
             shared.end_bake()
-    return out
+    return ghosts
 
 
 def _clear_frames():
@@ -425,17 +425,17 @@ def prepare(scene, rig):
         _S.rig, _S.sig, _S.fp = rig.name, None, None
         _S.parts, _S.bone_names = {}, {}
         _clear_frames()
-    group, sig = _signature(scene, rig)
-    if sig != _S.sig:
+    group, signature = _signature(scene, rig)
+    if signature != _S.sig:
         _S.group = group
-        _S.bone_names = {n: names for n, names in sig[2]}
+        _S.bone_names = {name: names for name, names in signature[2]}
         with curve.ctx_override():
-            _S.parts = _build_parts(sig, bpy.context.evaluated_depsgraph_get())
-        _S.sig = sig
+            _S.parts = _build_parts(signature, bpy.context.evaluated_depsgraph_get())
+        _S.sig = signature
         _clear_frames()
-    fp = _fingerprint(group)
-    if fp != _S.fp:
-        _S.fp = fp
+    fingerprint = _fingerprint(group)
+    if fingerprint != _S.fp:
+        _S.fp = fingerprint
         _clear_frames()
 
 
@@ -444,8 +444,8 @@ def refresh(context=None, force=False):
     Returns True when frames are still missing."""
     context = context if context is not None else bpy.context
     scene = context.scene
-    st = _st(scene)
-    if st is None or not st.on:
+    settings = _st(scene)
+    if settings is None or not settings.on:
         return False
     rig = find_rig(context)
     if rig is None:
@@ -456,20 +456,20 @@ def refresh(context=None, force=False):
         if getattr(context, "mode", "OBJECT") not in {'OBJECT', 'POSE'}:
             return False
     prepare(scene, rig)
-    before, after = wanted_frames(scene, rig, st)
+    before, after = wanted_frames(scene, rig, settings)
     want = before + after
-    missing = [f for f in want if f not in _S.frames]
+    missing = [frame for frame in want if frame not in _S.frames]
     todo = missing if force else missing[:PER_TICK]
     if todo:
         _S.frames.update(_read_frames(scene, todo))
         if len(_S.frames) > MAX_CACHE:
-            c = scene.frame_current
+            now = scene.frame_current
             keep = set(want)
-            for f in sorted(_S.frames, key=lambda k: -abs(k - c)):
+            for frame in sorted(_S.frames, key=lambda ghost_frame: -abs(ghost_frame - now)):
                 if len(_S.frames) <= MAX_CACHE:
                     break
-                if f not in keep:
-                    del _S.frames[f]
+                if frame not in keep:
+                    del _S.frames[frame]
         hud.tag_redraw()
     return len(missing) > len(todo)
 
@@ -478,9 +478,9 @@ def _tick():
     try:
         if time.monotonic() - _S.last_poke < SETTLE:
             return 0.05
-        for win in bpy.context.window_manager.windows:
-            scr = win.screen
-            if scr is not None and scr.is_animation_playing and not _st().show_playback:
+        for window in bpy.context.window_manager.windows:
+            screen = window.screen
+            if screen is not None and screen.is_animation_playing and not _st().show_playback:
                 return None
         return 0.02 if refresh() else None
     except Exception:
@@ -497,8 +497,8 @@ def request():
 def _on_frame(scene, *_args):
     if shared.baking():
         return
-    st = _st(scene)
-    if st is not None and st.on:
+    settings = _st(scene)
+    if settings is not None and settings.on:
         _S.last_poke = time.monotonic()
         request()
 
@@ -507,8 +507,8 @@ def _on_frame(scene, *_args):
 def _on_depsgraph(scene, *_args):
     if shared.baking():
         return
-    st = _st(scene)
-    if st is not None and st.on:
+    settings = _st(scene)
+    if settings is not None and settings.on:
         request()
 
 
@@ -521,13 +521,13 @@ def _on_load(*_args):
 # ---------------------------------------------------------------- pinned poses
 
 def _pose_values(rig):
-    out = {}
-    for pb in rig.pose.bones:
-        d = {"rotation_mode": pb.rotation_mode}
-        for p in POSE_PROPS:
-            d[p] = tuple(getattr(pb, p))
-        out[pb.name] = d
-    return out
+    pose = {}
+    for pose_bone in rig.pose.bones:
+        values = {"rotation_mode": pose_bone.rotation_mode}
+        for prop in POSE_PROPS:
+            values[prop] = tuple(getattr(pose_bone, prop))
+        pose[pose_bone.name] = values
+    return pose
 
 
 def pin(context):
@@ -536,9 +536,9 @@ def pin(context):
     if rig is None:
         return 0
     prepare(context.scene, rig)
-    dg = context.evaluated_depsgraph_get()
-    g = _snapshot(dg, None)
-    _S.pins.append({"ghost": g, "rig": rig.name, "pose": _pose_values(rig)})
+    depsgraph = context.evaluated_depsgraph_get()
+    ghost = _snapshot(depsgraph, None)
+    _S.pins.append({"ghost": ghost, "rig": rig.name, "pose": _pose_values(rig)})
     del _S.pins[:-MAX_PINS]
     hud.tag_redraw()
     return len(_S.pins)
@@ -549,26 +549,26 @@ def paste(context):
     auto-keying is on. Returns the bones changed."""
     if not _S.pins:
         return []
-    p = _S.pins[-1]
-    rig = bpy.data.objects.get(p["rig"])
+    pinned = _S.pins[-1]
+    rig = bpy.data.objects.get(pinned["rig"])
     if rig is None:
         return []
-    sel = set(_selected_bones(rig))
+    selected = set(_selected_bones(rig))
     auto = context.scene.tool_settings.use_keyframe_insert_auto
     done = []
-    for name, vals in p["pose"].items():
-        pb = rig.pose.bones.get(name)
-        if pb is None or (sel and name not in sel):
+    for name, values in pinned["pose"].items():
+        pose_bone = rig.pose.bones.get(name)
+        if pose_bone is None or (selected and name not in selected):
             continue
-        pb.rotation_mode = vals["rotation_mode"]
+        pose_bone.rotation_mode = values["rotation_mode"]
         for prop in POSE_PROPS:
-            setattr(pb, prop, vals[prop])
+            setattr(pose_bone, prop, values[prop])
         if auto:
-            rot = {"QUATERNION": "rotation_quaternion", "AXIS_ANGLE": "rotation_axis_angle"}.get(
-                pb.rotation_mode, "rotation_euler")
-            for prop in ("location", rot, "scale"):
+            rotation = {"QUATERNION": "rotation_quaternion", "AXIS_ANGLE": "rotation_axis_angle"}.get(
+                pose_bone.rotation_mode, "rotation_euler")
+            for prop in ("location", rotation, "scale"):
                 try:
-                    pb.keyframe_insert(prop, group=name)
+                    pose_bone.keyframe_insert(prop, group=name)
                 except Exception:
                     pass
         done.append(name)
@@ -614,8 +614,8 @@ def _solid_shader():
         return None
     if _GPU.solid is None:
         try:
-            iface = gpu.types.GPUStageInterfaceInfo("rigkit_onion_iface")
-            iface.smooth('FLOAT', "v_shade")
+            interface = gpu.types.GPUStageInterfaceInfo("rigkit_onion_iface")
+            interface.smooth('FLOAT', "v_shade")
             info = gpu.types.GPUShaderCreateInfo()
             info.push_constant('MAT4', "mvp")
             info.push_constant('VEC4', "nrow")
@@ -623,202 +623,202 @@ def _solid_shader():
             info.push_constant('BOOL', "srgbTarget")
             info.vertex_in(0, 'VEC3', "pos")
             info.vertex_in(1, 'VEC3', "nor")
-            info.vertex_out(iface)
+            info.vertex_out(interface)
             info.fragment_out(0, 'VEC4', "FragColor")
             info.vertex_source(_SOLID_VERT)
             info.fragment_source(_SOLID_FRAG)
             _GPU.solid = gpu.shader.create_from_info(info)
-        except Exception as e:
+        except Exception as error:
             _GPU.failed = True
-            print("Mastery Onion: solid ghosts unavailable, drawing wires:", e)
+            print("Mastery Onion: solid ghosts unavailable, drawing wires:", error)
     return _GPU.solid
 
 
 def _drop_gpu():
     for part in _S.parts.values():
         part.batches.clear()
-    for g in list(_S.frames.values()) + [p["ghost"] for p in _S.pins]:
-        g.batches.clear()
+    for ghost in list(_S.frames.values()) + [pinned["ghost"] for pinned in _S.pins]:
+        ghost.batches.clear()
 
 
-def _tri_arrays(co, tris):
+def _tri_arrays(coords, tris):
     """Flat-shaded corners: positions and face normals, one per triangle corner."""
-    p = co[tris]                                   # (t, 3, 3)
-    n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
-    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
-    return p.reshape(-1, 3), np.repeat(n, 3, axis=0)
+    corners = coords[tris]                                   # (t, 3, 3)
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+    return corners.reshape(-1, 3), np.repeat(normals, 3, axis=0)
 
 
-def _batch(look, co, part):
+def _batch(look, coords, part):
     if look == 'SOLID':
-        pos, nor = _tri_arrays(co, part.tris)
-        return batch_for_shader(_solid_shader(), 'TRIS', {"pos": pos, "nor": nor})
-    return batch_for_shader(gpu.shader.from_builtin('UNIFORM_COLOR'), 'LINES', {"pos": co}, indices=part.edges)
+        positions, normals = _tri_arrays(coords, part.tris)
+        return batch_for_shader(_solid_shader(), 'TRIS', {"pos": positions, "nor": normals})
+    return batch_for_shader(gpu.shader.from_builtin('UNIFORM_COLOR'), 'LINES', {"pos": coords}, indices=part.edges)
 
 
 def current_matrices():
     """World matrices of the rigid parts as they are now."""
-    out = {}
+    matrices = {}
     for name, part in _S.parts.items():
-        ob = bpy.data.objects.get(name) if part.rigid else None
-        if ob is not None:
-            out[name] = ob.matrix_world
-    return out
+        obj = bpy.data.objects.get(name) if part.rigid else None
+        if obj is not None:
+            matrices[name] = obj.matrix_world
+    return matrices
 
 
-def _same(a, b, eps=1e-4):
-    return all(abs(x - y) < eps for ra, rb in zip(a, b) for x, y in zip(ra, rb))
+def _same(first, second, tolerance=1e-4):
+    return all(abs(x - y) < tolerance for row_a, row_b in zip(first, second) for x, y in zip(row_a, row_b))
 
 
-def moved_parts(g, now):
+def moved_parts(ghost, now):
     """Rigid parts of a ghost that are not where they are now (the others would only tint the rig)."""
-    return [n for n, m in g.rigid.items() if n in _S.parts and not (n in now and _same(m, now[n]))]
+    return [name for name, matrix in ghost.rigid.items() if name in _S.parts and not (name in now and _same(matrix, now[name]))]
 
 
-def moved_bones(g):
+def moved_bones(ghost):
     """Bone lines of a ghost that are not where the bones are now."""
-    if g.bones is None or not len(g.bones):
+    if ghost.bones is None or not len(ghost.bones):
         return np.zeros((0, 2, 3), np.float32)
-    cur = np.empty_like(g.bones)
-    for i, (arm_name, n) in enumerate(g.bone_ids):
-        arm = bpy.data.objects.get(arm_name)
-        pb = arm.pose.bones.get(n) if arm is not None else None
-        if pb is None:
-            cur[i] = np.inf
+    current = np.empty_like(ghost.bones)
+    for i, (arm_name, name) in enumerate(ghost.bone_ids):
+        armature = bpy.data.objects.get(arm_name)
+        pose_bone = armature.pose.bones.get(name) if armature is not None else None
+        if pose_bone is None:
+            current[i] = np.inf
             continue
-        mw = arm.matrix_world
-        cur[i] = (tuple(mw @ pb.head), tuple(mw @ pb.tail))
-    keep = np.abs(g.bones - cur).reshape(len(cur), -1).max(axis=1) > 1e-4
-    return g.bones[keep]
+        matrix_world = armature.matrix_world
+        current[i] = (tuple(matrix_world @ pose_bone.head), tuple(matrix_world @ pose_bone.tail))
+    keep = np.abs(ghost.bones - current).reshape(len(current), -1).max(axis=1) > 1e-4
+    return ghost.bones[keep]
 
 
-def _items(g, look, now):
+def _items(ghost, look, now):
     """(batch, model matrix or None) of every part of a ghost that moved."""
-    out = []
-    for name in moved_parts(g, now):
+    items = []
+    for name in moved_parts(ghost, now):
         part = _S.parts[name]
-        mat = g.rigid[name]
-        b = part.batches.get(look)
-        if b is None:
-            b = part.batches[look] = _batch(look, part.co, part)
-        out.append((b, mat))
-    for name, co in g.skin.items():
+        matrix = ghost.rigid[name]
+        batch = part.batches.get(look)
+        if batch is None:
+            batch = part.batches[look] = _batch(look, part.co, part)
+        items.append((batch, matrix))
+    for name, coords in ghost.skin.items():
         part = _S.parts.get(name)
-        if part is None or len(co) != part.nverts:
+        if part is None or len(coords) != part.nverts:
             continue
-        b = g.batches.get((name, look))
-        if b is None:
-            b = g.batches[(name, look)] = _batch(look, co, part)
-        out.append((b, None))
-    return out
+        batch = ghost.batches.get((name, look))
+        if batch is None:
+            batch = ghost.batches[(name, look)] = _batch(look, coords, part)
+        items.append((batch, None))
+    return items
 
 
-def _ghost_list(context, st, rig):
+def _ghost_list(context, settings, rig):
     """(ghost, rgba) to draw, back to front: pins, then the farthest frames first."""
-    out = []
-    op = st.opacity / 100.0
-    for p in _S.pins:
-        out.append((p["ghost"], (*st.color_pin, op)))
+    ghosts = []
+    opacity = settings.opacity / 100.0
+    for pinned in _S.pins:
+        ghosts.append((pinned["ghost"], (*settings.color_pin, opacity)))
     playing = context.screen is not None and context.screen.is_animation_playing
-    if playing and not st.show_playback:
-        return out
-    before, after = wanted_frames(context.scene, rig, st)
+    if playing and not settings.show_playback:
+        return ghosts
+    before, after = wanted_frames(context.scene, rig, settings)
     missing = False
     ordered = []
-    for frames, col in ((before, st.color_before), (after, st.color_after)):
-        n = len(frames)
-        for i, f in enumerate(frames):
-            g = _S.frames.get(f)
-            if g is None:
+    for frames, color in ((before, settings.color_before), (after, settings.color_after)):
+        count = len(frames)
+        for i, frame in enumerate(frames):
+            ghost = _S.frames.get(frame)
+            if ghost is None:
                 missing = True
                 continue
-            fade = 1.0 - 0.55 * (i / max(1, n - 1)) if n > 1 else 1.0
-            ordered.append((i, g, (*col, op * fade)))
+            fade = 1.0 - 0.55 * (i / max(1, count - 1)) if count > 1 else 1.0
+            ordered.append((i, ghost, (*color, opacity * fade)))
     if missing:
         request()
-    ordered.sort(key=lambda t: -t[0])
-    return out + [(g, c) for _i, g, c in ordered]
+    ordered.sort(key=lambda entry: -entry[0])
+    return ghosts + [(ghost, rgba) for _i, ghost, rgba in ordered]
 
 
 def _draw_solid(ghosts, rv3d, in_front, now):
-    sh = _solid_shader()
-    if sh is None:
+    shader = _solid_shader()
+    if shader is None:
         return False
-    V, P = rv3d.view_matrix, rv3d.window_matrix
-    VP = P @ V
-    far = P.copy()
-    far[2] = P[3] * 0.999999   # every point lands on the far plane
-    VPfar = far @ V
-    ident = V.copy()
-    ident.identity()
+    view, projection = rv3d.view_matrix, rv3d.window_matrix
+    view_projection = projection @ view
+    far_projection = projection.copy()
+    far_projection[2] = projection[3] * 0.999999   # every point lands on the far plane
+    view_far_projection = far_projection @ view
+    identity = view.copy()
+    identity.identity()
 
-    def run(items, vp, color=None):
-        for b, m in items:
-            m = m if m is not None else ident
-            mv = (V @ m).to_3x3().inverted_safe().transposed()
-            row = mv[2]
-            sh.uniform_float("mvp", vp @ m)
-            sh.uniform_float("nrow", (row[0], row[1], row[2], row.length))
+    def run(items, view_proj, color=None):
+        for batch, model in items:
+            model = model if model is not None else identity
+            normal_matrix = (view @ model).to_3x3().inverted_safe().transposed()
+            row = normal_matrix[2]
+            shader.uniform_float("mvp", view_proj @ model)
+            shader.uniform_float("nrow", (row[0], row[1], row[2], row.length))
             if color is not None:
-                sh.uniform_float("color", color)
-            b.draw(sh)
+                shader.uniform_float("color", color)
+            batch.draw(shader)
 
-    sh.bind()
+    shader.bind()
     gpu.state.blend_set('ALPHA')
-    for g, col in ghosts:
-        items = _items(g, 'SOLID', now)
+    for ghost, rgba in ghosts:
+        items = _items(ghost, 'SOLID', now)
         if not items:
             continue
         gpu.state.color_mask_set(False, False, False, False)
         gpu.state.depth_mask_set(True)
         if in_front:
             gpu.state.depth_test_set('ALWAYS')
-            run(items, VPfar, col)
+            run(items, view_far_projection, rgba)
         gpu.state.depth_test_set('LESS_EQUAL')
-        run(items, VP, col)
+        run(items, view_projection, rgba)
         gpu.state.color_mask_set(True, True, True, True)
         gpu.state.depth_mask_set(False)
-        run(items, VP, col)
+        run(items, view_projection, rgba)
     return True
 
 
 def _draw_wire(ghosts, in_front, now):
-    sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+    shader = gpu.shader.from_builtin('UNIFORM_COLOR')
     gpu.state.blend_set('ALPHA')
     gpu.state.depth_test_set('NONE' if in_front else 'LESS_EQUAL')
     gpu.state.depth_mask_set(False)
-    for g, col in ghosts:
-        sh.bind()
-        sh.uniform_float("color", (col[0], col[1], col[2], min(0.9, col[3] * 1.8)))
-        for b, m in _items(g, 'WIRE', now):
-            if m is None:
-                b.draw(sh)
+    for ghost, color in ghosts:
+        shader.bind()
+        shader.uniform_float("color", (color[0], color[1], color[2], min(0.9, color[3] * 1.8)))
+        for batch, model in _items(ghost, 'WIRE', now):
+            if model is None:
+                batch.draw(shader)
             else:
                 with gpu.matrix.push_pop():
-                    gpu.matrix.multiply_matrix(m)
-                    b.draw(sh)
+                    gpu.matrix.multiply_matrix(model)
+                    batch.draw(shader)
 
 
 def _draw_bones(ghosts, region):
-    sh = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+    shader = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
     gpu.state.blend_set('ALPHA')
     gpu.state.depth_test_set('NONE')
-    for g, col in ghosts:
-        lines = moved_bones(g)   # the current pose changes while you work: not cached
+    for ghost, color in ghosts:
+        lines = moved_bones(ghost)   # the current pose changes while you work: not cached
         if not len(lines):
             continue
-        b = batch_for_shader(sh, 'LINES', {"pos": lines.reshape(-1, 3)})
-        sh.bind()
-        sh.uniform_float("viewportSize", (region.width, region.height))
-        sh.uniform_float("lineWidth", 3.0)
-        sh.uniform_float("color", (col[0], col[1], col[2], min(0.95, col[3] * 2.4)))
-        b.draw(sh)
+        batch = batch_for_shader(shader, 'LINES', {"pos": lines.reshape(-1, 3)})
+        shader.bind()
+        shader.uniform_float("viewportSize", (region.width, region.height))
+        shader.uniform_float("lineWidth", 3.0)
+        shader.uniform_float("color", (color[0], color[1], color[2], min(0.95, color[3] * 2.4)))
+        batch.draw(shader)
 
 
 def _draw():
     context = bpy.context
-    st = _st(context.scene)
-    if st is None or not st.on:
+    settings = _st(context.scene)
+    if settings is None or not settings.on:
         return
     space = context.space_data
     rv3d = context.region_data
@@ -829,17 +829,17 @@ def _draw():
         return
     if rig.name != _S.rig:
         request()
-        ghosts = [(p["ghost"], (*st.color_pin, st.opacity / 100.0)) for p in _S.pins]
+        ghosts = [(pinned["ghost"], (*settings.color_pin, settings.opacity / 100.0)) for pinned in _S.pins]
     else:
-        ghosts = _ghost_list(context, st, rig)
+        ghosts = _ghost_list(context, settings, rig)
     if not ghosts:
         return
     try:
         now = current_matrices()
-        if st.look == 'BONES':
+        if settings.look == 'BONES':
             _draw_bones(ghosts, context.region)
-        elif st.look == 'WIRE' or not _draw_solid(ghosts, rv3d, st.in_front, now):
-            _draw_wire(ghosts, st.in_front, now)
+        elif settings.look == 'WIRE' or not _draw_solid(ghosts, rv3d, settings.in_front, now):
+            _draw_wire(ghosts, settings.in_front, now)
     except Exception:
         traceback.print_exc()
     finally:
@@ -913,10 +913,10 @@ class RIGKIT_OT_onion_pin(bpy.types.Operator):
         return find_rig(context) is not None
 
     def execute(self, context):
-        n = pin(context)
+        pin_count = pin(context)
         if not context.scene.rigkit_onion.on:
             context.scene.rigkit_onion.on = True
-        self.report({'INFO'}, "Pinned (%d)" % n)
+        self.report({'INFO'}, "Pinned (%d)" % pin_count)
         return {'FINISHED'}
 
 
@@ -976,24 +976,24 @@ class RIGKIT_PT_onion(bpy.types.Panel):
         self.layout.prop(context.scene.rigkit_onion, "on", text="")
 
     def draw(self, context):
-        st = context.scene.rigkit_onion
+        settings = context.scene.rigkit_onion
         col = self.layout.column()
-        col.prop(st, "mode", text="")
+        col.prop(settings, "mode", text="")
         row = col.row(align=True)
-        row.prop(st, "before")
-        row.prop(st, "after")
-        if st.mode == 'FRAMES':
-            col.prop(st, "step")
+        row.prop(settings, "before")
+        row.prop(settings, "after")
+        if settings.mode == 'FRAMES':
+            col.prop(settings, "step")
         else:
-            col.prop(st, "selected_keys")
-        col.prop(st, "look", text="")
-        col.prop(st, "opacity", slider=True)
-        col.prop(st, "in_front")
-        col.prop(st, "show_playback")
+            col.prop(settings, "selected_keys")
+        col.prop(settings, "look", text="")
+        col.prop(settings, "opacity", slider=True)
+        col.prop(settings, "in_front")
+        col.prop(settings, "show_playback")
         row = col.row(align=True)
-        row.prop(st, "color_before", text="")
-        row.prop(st, "color_after", text="")
-        row.prop(st, "color_pin", text="")
+        row.prop(settings, "color_before", text="")
+        row.prop(settings, "color_after", text="")
+        row.prop(settings, "color_pin", text="")
         row = col.row(align=True)
         row.operator(RIGKIT_OT_onion_pin.bl_idname, text="Pin", icon='PINNED')
         row.operator(RIGKIT_OT_onion_paste.bl_idname, text="Paste", icon='PASTEDOWN')
@@ -1015,16 +1015,16 @@ def _set(prop):
 
 def _flip(prop):
     def run():
-        st = _st()
-        setattr(st, prop, not getattr(st, prop))
+        settings = _st()
+        setattr(settings, prop, not getattr(settings, prop))
     return run
 
 
 def _step(prop, scale=1):
     def run(step):
-        st = _st()
-        rna = st.bl_rna.properties[prop]
-        setattr(st, prop, max(rna.hard_min, min(rna.hard_max, getattr(st, prop) + step * scale)))
+        settings = _st()
+        prop_rna = settings.bl_rna.properties[prop]
+        setattr(settings, prop, max(prop_rna.hard_min, min(prop_rna.hard_max, getattr(settings, prop) + step * scale)))
     return run
 
 
@@ -1032,30 +1032,30 @@ def header(context):
     return {"on": _st(context.scene).on, "action": _flip("on")}
 
 
-def build(B, context):
-    st = _st(context.scene)
+def build(builder, context):
+    settings = _st(context.scene)
     rig = find_rig(context)
-    B.block("Ghosts at", 264.0)
-    B.segmented("onion:mode", MODE_OPTS, st.mode, _set("mode"))
-    B.steppers([("onion:before", "Before", st.before, _step("before"), "bad"),
-                ("onion:after", "After", st.after, _step("after"), "good")])
-    if st.mode == 'FRAMES':
-        B.steppers([("onion:step", "Every", "%d frames" % st.step, _step("step"))])
+    builder.block("Ghosts at", 264.0)
+    builder.segmented("onion:mode", MODE_OPTS, settings.mode, _set("mode"))
+    builder.steppers([("onion:before", "Before", settings.before, _step("before"), "bad"),
+                ("onion:after", "After", settings.after, _step("after"), "good")])
+    if settings.mode == 'FRAMES':
+        builder.steppers([("onion:step", "Every", "%d frames" % settings.step, _step("step"))])
     else:
-        B.switch("onion:sel", "Only the selected bones' keys", st.selected_keys, _flip("selected_keys"))
-    B.block("Look", 206.0)
-    B.segmented("onion:look", LOOK_OPTS, st.look, _set("look"))
-    B.steppers([("onion:opacity", "Opacity", "%d%%" % st.opacity, _step("opacity", 5))])
-    B.switch("onion:front", "Draw in front", st.in_front, _flip("in_front"))
-    B.block("Pinned poses · %d" % len(_S.pins), 130.0)
-    no = {"disabled": True}
-    B.buttons([
-        ("onion:pin", "Pin this pose", ("op", "rig_kit.onion_pin", {}), {"style": "primary"} if rig is not None else no),
-        ("onion:paste", "Paste", ("op", "rig_kit.onion_paste", {}), {} if _S.pins else no),
-        ("onion:clear", "Clear", ("op", "rig_kit.onion_clear_pins", {}), {} if _S.pins else no),
+        builder.switch("onion:sel", "Only the selected bones' keys", settings.selected_keys, _flip("selected_keys"))
+    builder.block("Look", 206.0)
+    builder.segmented("onion:look", LOOK_OPTS, settings.look, _set("look"))
+    builder.steppers([("onion:opacity", "Opacity", "%d%%" % settings.opacity, _step("opacity", 5))])
+    builder.switch("onion:front", "Draw in front", settings.in_front, _flip("in_front"))
+    builder.block("Pinned poses · %d" % len(_S.pins), 130.0)
+    disabled = {"disabled": True}
+    builder.buttons([
+        ("onion:pin", "Pin this pose", ("op", "rig_kit.onion_pin", {}), {"style": "primary"} if rig is not None else disabled),
+        ("onion:paste", "Paste", ("op", "rig_kit.onion_paste", {}), {} if _S.pins else disabled),
+        ("onion:clear", "Clear", ("op", "rig_kit.onion_clear_pins", {}), {} if _S.pins else disabled),
     ])
     if rig is None:
-        B.note("Select a rig to see its ghosts.")
+        builder.note("Select a rig to see its ghosts.")
 
 
 # ---------------------------------------------------------------- register
@@ -1071,9 +1071,9 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.rigkit_onion = bpy.props.PointerProperty(type=RIGKIT_PG_onion)
-    for lst, fn in _HANDLERS:
-        if fn not in lst:
-            lst.append(fn)
+    for handlers, handler in _HANDLERS:
+        if handler not in handlers:
+            handlers.append(handler)
     if not bpy.app.background and _HANDLER["handle"] is None:
         _HANDLER["handle"] = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_VIEW')
     hud.add_panel("onion", "Onion Skin", "Onion", dock_icons.ONION, build, order=60, header=header)
@@ -1086,9 +1086,9 @@ def unregister():
         _HANDLER["handle"] = None
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
-    for lst, fn in _HANDLERS:
-        if fn in lst:
-            lst.remove(fn)
+    for handlers, handler in _HANDLERS:
+        if handler in handlers:
+            handlers.remove(handler)
     _drop_gpu()
     _S.reset()
     _GPU.solid = None

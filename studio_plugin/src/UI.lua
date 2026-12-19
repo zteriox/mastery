@@ -13,11 +13,11 @@ UI.THEMES = {
 }
 
 local function palette(hex: string): { [string]: Color3 }
-	local h = {}
+	local colors = {}
 	for code in string.gmatch(hex, "%x+") do
-		table.insert(h, Color3.fromHex(code))
+		table.insert(colors, Color3.fromHex(code))
 	end
-	local bg, well, btn, hot, line, text, soft, dim, accent, on, sel = table.unpack(h)
+	local bg, well, btn, hot, line, text, soft, dim, accent, on, sel = table.unpack(colors)
 	local named: { { any } } = {
 		{ "bg", bg }, { "bar", well }, { "line", line }, { "field", btn:Lerp(bg, 0.35) }, { "fieldLine", line },
 		{ "btn", btn }, { "btnLine", hot }, { "btnText", soft }, { "main", accent }, { "mainLine", accent:Lerp(text, 0.25) },
@@ -27,26 +27,26 @@ local function palette(hex: string): { [string]: Color3 }
 		{ "accent", accent }, { "good", Color3.fromHex("8fd493") }, { "bad", Color3.fromHex("f5978c") },
 	}
 	-- every name gets a colour of its own, a step of blue apart where two would match: setTheme finds names by colour
-	local out, used = {}, {}
+	local byName, used = {}, {}
 	for _, pair in ipairs(named) do
-		local c: Color3 = pair[2]
-		local r, g, b = math.round(c.R * 255), math.round(c.G * 255), math.round(c.B * 255)
-		local step = if b > 127 then -1 else 1
-		c = Color3.fromRGB(r, g, b)
-		while used[c:ToHex()] do
-			b += step
-			c = Color3.fromRGB(r, g, b)
+		local color: Color3 = pair[2]
+		local red, green, blue = math.round(color.R * 255), math.round(color.G * 255), math.round(color.B * 255)
+		local step = if blue > 127 then -1 else 1
+		color = Color3.fromRGB(red, green, blue)
+		while used[color:ToHex()] do
+			blue += step
+			color = Color3.fromRGB(red, green, blue)
 		end
-		used[c:ToHex()] = true
-		out[pair[1]] = c
+		used[color:ToHex()] = true
+		byName[pair[1]] = color
 	end
-	return out
+	return byName
 end
 
 local function themeOf(id: string): { [string]: Color3 }
-	for _, t in ipairs(UI.THEMES) do
-		if t.id == id then
-			return palette(t.hex)
+	for _, theme in ipairs(UI.THEMES) do
+		if theme.id == id then
+			return palette(theme.hex)
 		end
 	end
 	return palette(UI.THEMES[1].hex)
@@ -106,36 +106,36 @@ UI.scale = function(): number -- the HUD's size
 	return 1
 end
 
-local function corner(parent: Instance, r: number)
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, r)
-	c.Parent = parent
+local function corner(parent: Instance, radius: number)
+	local uiCorner = Instance.new("UICorner")
+	uiCorner.CornerRadius = UDim.new(0, radius)
+	uiCorner.Parent = parent
 end
 UI.corner = corner
 
 local function stroke(parent: Instance, color: Color3): UIStroke
-	local s = Instance.new("UIStroke")
-	s.Color = color
-	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	s.Parent = parent
-	return s
+	local uiStroke = Instance.new("UIStroke")
+	uiStroke.Color = color
+	uiStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	uiStroke.Parent = parent
+	return uiStroke
 end
 UI.stroke = stroke
 
 function UI.list(parent: Instance, gap: number, horizontal: boolean?): UIListLayout
-	local l = Instance.new("UIListLayout")
-	l.Padding = UDim.new(0, gap)
-	l.SortOrder = Enum.SortOrder.LayoutOrder
-	l.FillDirection = if horizontal then Enum.FillDirection.Horizontal else Enum.FillDirection.Vertical
-	l.Parent = parent
-	return l
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0, gap)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.FillDirection = if horizontal then Enum.FillDirection.Horizontal else Enum.FillDirection.Vertical
+	layout.Parent = parent
+	return layout
 end
 
 function UI.pad(parent: Instance, x: number, y: number)
-	local p = Instance.new("UIPadding")
-	p.PaddingLeft, p.PaddingRight = UDim.new(0, x), UDim.new(0, x)
-	p.PaddingTop, p.PaddingBottom = UDim.new(0, y), UDim.new(0, y)
-	p.Parent = parent
+	local padding = Instance.new("UIPadding")
+	padding.PaddingLeft, padding.PaddingRight = UDim.new(0, x), UDim.new(0, x)
+	padding.PaddingTop, padding.PaddingBottom = UDim.new(0, y), UDim.new(0, y)
+	padding.Parent = parent
 end
 
 local order = 0
@@ -145,62 +145,62 @@ local function nextOrder(): number
 end
 
 function UI.frame(parent: Instance, height: number?, color: Color3?): Frame
-	local f = Instance.new("Frame")
-	f.BackgroundColor3 = color or C.bg
-	f.BackgroundTransparency = if color then 0 else 1
-	f.BorderSizePixel = 0
-	f.Size = if height then UDim2.new(1, 0, 0, height) else UDim2.new(1, 0, 0, 0)
-	f.AutomaticSize = if height then Enum.AutomaticSize.None else Enum.AutomaticSize.Y
-	f.LayoutOrder = nextOrder()
-	f.Parent = parent
-	return f
+	local frame = Instance.new("Frame")
+	frame.BackgroundColor3 = color or C.bg
+	frame.BackgroundTransparency = if color then 0 else 1
+	frame.BorderSizePixel = 0
+	frame.Size = if height then UDim2.new(1, 0, 0, height) else UDim2.new(1, 0, 0, 0)
+	frame.AutomaticSize = if height then Enum.AutomaticSize.None else Enum.AutomaticSize.Y
+	frame.LayoutOrder = nextOrder()
+	frame.Parent = parent
+	return frame
 end
 
 function UI.text(parent: Instance, text: string, opts: { size: number?, color: Color3?, wrap: boolean?,
 	align: Enum.TextXAlignment?, width: UDim? }?): TextLabel
-	local o = opts or {}
-	local t = Instance.new("TextLabel")
-	t.BackgroundTransparency = 1
-	t.Text = text
-	t.FontFace = FONT
-	t.TextSize = o.size or SIZE
-	t.TextColor3 = o.color or C.text
-	t.TextXAlignment = o.align or Enum.TextXAlignment.Left
-	t.TextWrapped = o.wrap or false
-	t.Size = UDim2.new(o.width or UDim.new(1, 0), UDim.new(0, if o.wrap then 0 else UI.ROW))
-	t.AutomaticSize = if o.wrap then Enum.AutomaticSize.Y else Enum.AutomaticSize.None
-	t.TextTruncate = if o.wrap then Enum.TextTruncate.None else Enum.TextTruncate.AtEnd
-	t.LayoutOrder = nextOrder()
-	t.Parent = parent
-	return t
+	local options = opts or {}
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Text = text
+	label.FontFace = FONT
+	label.TextSize = options.size or SIZE
+	label.TextColor3 = options.color or C.text
+	label.TextXAlignment = options.align or Enum.TextXAlignment.Left
+	label.TextWrapped = options.wrap or false
+	label.Size = UDim2.new(options.width or UDim.new(1, 0), UDim.new(0, if options.wrap then 0 else UI.ROW))
+	label.AutomaticSize = if options.wrap then Enum.AutomaticSize.Y else Enum.AutomaticSize.None
+	label.TextTruncate = if options.wrap then Enum.TextTruncate.None else Enum.TextTruncate.AtEnd
+	label.LayoutOrder = nextOrder()
+	label.Parent = parent
+	return label
 end
 
 function UI.hint(parent: Instance, text: string): TextLabel
-	local t = UI.text(parent, text, { color = C.dim, wrap = true })
-	t.LineHeight = 1.25
-	return t
+	local label = UI.text(parent, text, { color = C.dim, wrap = true })
+	label.LineHeight = 1.25
+	return label
 end
 
 -- An icon drawn as the Blender side draws it: strokes in a box 24 wide (or `box`), y down, filling parent. A stroke is a list of
 -- points, or { circle = { x, y, r } }. Returns a function that recolours it.
 export type Stroke = { { number } } | { circle: { number } }
 function UI.icon(parent: Instance, strokes: { any }, color: Color3, width: number, box: number?): ((Color3) -> ())
-	local k = 1 / (box or 24) -- in parts of the parent, so icons grow with the HUD
+	local scale = 1 / (box or 24) -- in parts of the parent, so icons grow with the HUD
 	local paths: { any } = {}
-	for _, st in ipairs(strokes) do
-		local pts = {}
-		if st.circle then
-			local x, y, r = st.circle[1], st.circle[2], st.circle[3]
+	for _, entry in ipairs(strokes) do
+		local shape = {}
+		if entry.circle then
+			local circleX, circleY, radius = entry.circle[1], entry.circle[2], entry.circle[3]
 			for i = 0, 16 do
-				local a = i / 16 * math.pi * 2
-				table.insert(pts, { x + r * math.cos(a), y + r * math.sin(a) })
+				local angle = i / 16 * math.pi * 2
+				table.insert(shape, { circleX + radius * math.cos(angle), circleY + radius * math.sin(angle) })
 			end
 		else
-			pts = st
+			shape = entry
 		end
 		local points = {}
-		for _, p in ipairs(pts) do
-			table.insert(points, Path2DControlPoint.new(UDim2.fromScale(p[1] * k, p[2] * k)))
+		for _, point in ipairs(shape) do
+			table.insert(points, Path2DControlPoint.new(UDim2.fromScale(point[1] * scale, point[2] * scale)))
 		end
 		local path = Instance.new("Path2D")
 		path.Thickness = width
@@ -209,80 +209,80 @@ function UI.icon(parent: Instance, strokes: { any }, color: Color3, width: numbe
 		path.Parent = parent
 		table.insert(paths, path)
 	end
-	return function(c: Color3)
-		for _, p in ipairs(paths) do
-			p.Color3 = c
+	return function(newColor: Color3)
+		for _, point in ipairs(paths) do
+			point.Color3 = newColor
 		end
 	end
 end
 
 -- Lighter while the mouse is on it. on() says whether it is the chosen one, whose colour stays.
-local function hover(b: GuiButton, idle: () -> Color3, hot: () -> Color3)
-	b.MouseEnter:Connect(function()
-		b.BackgroundColor3 = hot()
+local function hover(button: GuiButton, idle: () -> Color3, hot: () -> Color3)
+	button.MouseEnter:Connect(function()
+		button.BackgroundColor3 = hot()
 	end)
-	b.MouseLeave:Connect(function()
-		b.BackgroundColor3 = idle()
+	button.MouseLeave:Connect(function()
+		button.BackgroundColor3 = idle()
 	end)
 end
 UI.hover = hover
 
-local function plain(b: TextButton, text: string)
-	b.AutoButtonColor = false
-	b.Text = text
-	b.FontFace = FONT
-	b.TextSize = SIZE
-	b.TextTruncate = Enum.TextTruncate.AtEnd
-	b.LayoutOrder = nextOrder()
+local function plain(button: TextButton, text: string)
+	button.AutoButtonColor = false
+	button.Text = text
+	button.FontFace = FONT
+	button.TextSize = SIZE
+	button.TextTruncate = Enum.TextTruncate.AtEnd
+	button.LayoutOrder = nextOrder()
 end
 
 -- A button. kind "main" is the one in the accent colour: at most one on a card.
 function UI.button(parent: Instance, text: string, onClick: () -> (), kind: string?): TextButton
-	local b = Instance.new("TextButton")
-	plain(b, text)
+	local button = Instance.new("TextButton")
+	plain(button, text)
 	local main = kind == "main"
-	b.TextColor3 = if main then C.mainText else C.text
-	b.BackgroundColor3 = if main then C.main else C.btn
-	b.Size = UDim2.new(1, 0, 0, UI.ROW)
-	corner(b, 6)
-	hover(b, function()
+	button.TextColor3 = if main then C.mainText else C.text
+	button.BackgroundColor3 = if main then C.main else C.btn
+	button.Size = UDim2.new(1, 0, 0, UI.ROW)
+	corner(button, 6)
+	hover(button, function()
 		return if main then C.main else C.btn
 	end, function()
 		return if main then C.mainLine else C.btnLine
 	end)
-	b.Parent = parent
-	b.Activated:Connect(onClick)
-	return b
+	button.Parent = parent
+	button.Activated:Connect(onClick)
+	return button
 end
 
 -- Several equal-width children in one row.
 function UI.row(parent: Instance, count: number): Frame
-	local f = UI.frame(parent, UI.ROW)
-	local g = Instance.new("UIGridLayout")
-	g.CellPadding = UDim2.fromOffset(UI.GAP, 0)
-	g.CellSize = UDim2.new(1 / count, -math.ceil(UI.GAP * (count - 1) / count), 1, 0)
-	g.SortOrder = Enum.SortOrder.LayoutOrder
-	g.Parent = f
-	return f
+	local frame = UI.frame(parent, UI.ROW)
+	local grid = Instance.new("UIGridLayout")
+	grid.CellPadding = UDim2.fromOffset(UI.GAP, 0)
+	grid.CellSize = UDim2.new(1 / count, -math.ceil(UI.GAP * (count - 1) / count), 1, 0)
+	grid.SortOrder = Enum.SortOrder.LayoutOrder
+	grid.Parent = frame
+	return frame
 end
 
 -- "Label value" line; returns the value label.
 function UI.pair(parent: Instance, label: string, value: string, labelWidth: number): TextLabel
-	local f = UI.frame(parent, UI.ROW)
-	UI.text(f, label, { color = C.dim, width = UDim.new(0, labelWidth) })
-	local v = UI.text(f, value, { width = UDim.new(1, -labelWidth) })
-	v.Position = UDim2.fromOffset(labelWidth, 0)
-	return v
+	local frame = UI.frame(parent, UI.ROW)
+	UI.text(frame, label, { color = C.dim, width = UDim.new(0, labelWidth) })
+	local valueLabel = UI.text(frame, value, { width = UDim.new(1, -labelWidth) })
+	valueLabel.Position = UDim2.fromOffset(labelWidth, 0)
+	return valueLabel
 end
 
 -- An on/off switch with a label; the whole row clicks. Returns a setter.
 function UI.switch(parent: Instance, label: string, value: boolean, onChange: (boolean) -> ()): ((boolean) -> (), GuiObject)
-	local f = Instance.new("TextButton")
-	plain(f, "")
-	f.BackgroundTransparency = 1
-	f.Size = UDim2.new(1, 0, 0, UI.ROW)
-	f.Parent = parent
-	local name = UI.text(f, label, { color = C.btnText, width = UDim.new(1, -40) })
+	local row = Instance.new("TextButton")
+	plain(row, "")
+	row.BackgroundTransparency = 1
+	row.Size = UDim2.new(1, 0, 0, UI.ROW)
+	row.Parent = parent
+	local name = UI.text(row, label, { color = C.btnText, width = UDim.new(1, -40) })
 	local track = Instance.new("Frame")
 	track.BorderSizePixel = 0
 	track.Size = UDim2.fromOffset(32, 18)
@@ -294,64 +294,64 @@ function UI.switch(parent: Instance, label: string, value: boolean, onChange: (b
 	knob.BorderSizePixel = 0
 	corner(knob, 6)
 	knob.Parent = track
-	track.Parent = f
+	track.Parent = row
 	local on = value
-	local function show(v: boolean)
-		on = v
-		track.BackgroundColor3 = if v then C.onTrack else C.bar
-		ring.Color = if v then C.onTrack else C.line
-		knob.BackgroundColor3 = if v then C.mainText else C.dim
-		knob.Position = UDim2.fromOffset(if v then 17 else 3, 3)
+	local function show(state: boolean)
+		on = state
+		track.BackgroundColor3 = if state then C.onTrack else C.bar
+		ring.Color = if state then C.onTrack else C.line
+		knob.BackgroundColor3 = if state then C.mainText else C.dim
+		knob.Position = UDim2.fromOffset(if state then 17 else 3, 3)
 	end
 	show(on)
-	f.MouseEnter:Connect(function()
+	row.MouseEnter:Connect(function()
 		name.TextColor3 = C.text
 	end)
-	f.MouseLeave:Connect(function()
+	row.MouseLeave:Connect(function()
 		name.TextColor3 = C.btnText
 	end)
-	f.Activated:Connect(function()
+	row.Activated:Connect(function()
 		show(not on)
 		onChange(on)
 	end)
-	return show, f
+	return show, row
 end
 
 -- Segmented choice, each piece as wide as its text needs. Returns a setter.
 function UI.segments(parent: Instance, items: { { id: string, label: string } }, value: string,
 	onPick: (string) -> ()): (string) -> ()
-	local f = UI.frame(parent, UI.ROW, C.bar)
-	corner(f, 6)
-	UI.pad(f, 3, 3)
-	local l = UI.list(f, 0, true)
-	l.HorizontalFlex = Enum.UIFlexAlignment.Fill
+	local frame = UI.frame(parent, UI.ROW, C.bar)
+	corner(frame, 6)
+	UI.pad(frame, 3, 3)
+	local layout = UI.list(frame, 0, true)
+	layout.HorizontalFlex = Enum.UIFlexAlignment.Fill
 	local buttons: { [string]: TextButton } = {}
-	local now = value
+	local chosen = value
 	local function show(id: string)
-		now = id
-		for key, b in pairs(buttons) do
-			b.BackgroundTransparency = if key == id then 0 else 1
-			b.TextColor3 = if key == id then C.segOnText else C.segText
+		chosen = id
+		for key, button in pairs(buttons) do
+			button.BackgroundTransparency = if key == id then 0 else 1
+			button.TextColor3 = if key == id then C.segOnText else C.segText
 		end
 	end
 	for _, item in ipairs(items) do
-		local b = Instance.new("TextButton")
-		plain(b, item.label)
-		b.TextTruncate = Enum.TextTruncate.None
-		b.BackgroundColor3 = C.segOn
-		b.AutomaticSize = Enum.AutomaticSize.X
-		b.Size = UDim2.new(0, 0, 1, 0)
-		UI.pad(b, 10, 0)
-		corner(b, 4)
-		b.Parent = f
-		buttons[item.id] = b
-		b.MouseEnter:Connect(function()
-			b.TextColor3 = C.segOnText
+		local button = Instance.new("TextButton")
+		plain(button, item.label)
+		button.TextTruncate = Enum.TextTruncate.None
+		button.BackgroundColor3 = C.segOn
+		button.AutomaticSize = Enum.AutomaticSize.X
+		button.Size = UDim2.new(0, 0, 1, 0)
+		UI.pad(button, 10, 0)
+		corner(button, 4)
+		button.Parent = frame
+		buttons[item.id] = button
+		button.MouseEnter:Connect(function()
+			button.TextColor3 = C.segOnText
 		end)
-		b.MouseLeave:Connect(function()
-			b.TextColor3 = if now == item.id then C.segOnText else C.segText
+		button.MouseLeave:Connect(function()
+			button.TextColor3 = if chosen == item.id then C.segOnText else C.segText
 		end)
-		b.Activated:Connect(function()
+		button.Activated:Connect(function()
 			show(item.id)
 			onPick(item.id)
 		end)
@@ -362,30 +362,30 @@ end
 
 -- A text field.
 function UI.field(parent: Instance, value: string, placeholder: string, height: number?): TextBox
-	local t = Instance.new("TextBox")
-	t.Text = value
-	t.PlaceholderText = placeholder
-	t.PlaceholderColor3 = C.dim
-	t.ClearTextOnFocus = false
-	t.ClipsDescendants = true
-	t.FontFace = FONT
-	t.TextSize = SIZE
-	t.TextColor3 = C.text
-	t.TextXAlignment = Enum.TextXAlignment.Left
-	t.BackgroundColor3 = C.bar
-	t.Size = UDim2.new(1, 0, 0, height or UI.ROW)
-	t.LayoutOrder = nextOrder()
-	corner(t, 6)
-	local s = stroke(t, C.line)
-	t.Focused:Connect(function()
-		s.Color = C.accent
+	local box = Instance.new("TextBox")
+	box.Text = value
+	box.PlaceholderText = placeholder
+	box.PlaceholderColor3 = C.dim
+	box.ClearTextOnFocus = false
+	box.ClipsDescendants = true
+	box.FontFace = FONT
+	box.TextSize = SIZE
+	box.TextColor3 = C.text
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.BackgroundColor3 = C.bar
+	box.Size = UDim2.new(1, 0, 0, height or UI.ROW)
+	box.LayoutOrder = nextOrder()
+	corner(box, 6)
+	local border = stroke(box, C.line)
+	box.Focused:Connect(function()
+		border.Color = C.accent
 	end)
-	t.FocusLost:Connect(function()
-		s.Color = C.line
+	box.FocusLost:Connect(function()
+		border.Color = C.line
 	end)
-	UI.pad(t, 10, if height then 8 else 0)
-	t.Parent = parent
-	return t
+	UI.pad(box, 10, if height then 8 else 0)
+	box.Parent = parent
+	return box
 end
 
 local closeMenu: (() -> ())? = nil
@@ -398,26 +398,26 @@ end
 -- A drop-down. options() is called each time it opens; its menu floats over the cards. Returns a function that sets
 -- the shown text.
 function UI.dropdown(parent: Instance, text: string, options: () -> { string }, onPick: (string) -> ()): (string) -> ()
-	local b = Instance.new("TextButton")
-	plain(b, "")
-	b.BackgroundColor3 = C.btn
-	b.Size = UDim2.new(1, 0, 0, UI.ROW)
-	corner(b, 6)
-	hover(b, function()
+	local button = Instance.new("TextButton")
+	plain(button, "")
+	button.BackgroundColor3 = C.btn
+	button.Size = UDim2.new(1, 0, 0, UI.ROW)
+	corner(button, 6)
+	hover(button, function()
 		return C.btn
 	end, function()
 		return C.btnLine
 	end)
-	b.Parent = parent
-	local label = UI.text(b, text, { width = UDim.new(1, -40) })
+	button.Parent = parent
+	local label = UI.text(button, text, { width = UDim.new(1, -40) })
 	label.Position = UDim2.fromOffset(12, 0)
 	local mark = Instance.new("Frame")
 	mark.BackgroundTransparency = 1
 	mark.Size = UDim2.fromOffset(12, 12)
 	mark.Position = UDim2.new(1, -22, 0.5, -6)
-	mark.Parent = b
+	mark.Parent = button
 	UI.icon(mark, { { { 5, 9 }, { 12, 16 }, { 19, 9 } } }, C.dim, 1.6)
-	b.Activated:Connect(function()
+	button.Activated:Connect(function()
 		local layer = UI.layer
 		if closeMenu or not layer then
 			UI.closeMenus()
@@ -433,10 +433,10 @@ function UI.dropdown(parent: Instance, text: string, options: () -> { string }, 
 		shade.AutoButtonColor = false
 		shade.BackgroundTransparency = 1
 		shade.Size = UDim2.fromScale(1, 1)
-		local h = math.min(#list, 8) * 28 + 8
-		local at = (b.AbsolutePosition - layer.AbsolutePosition) / scale
+		local menuHeight = math.min(#list, 8) * 28 + 8
+		local position = (button.AbsolutePosition - layer.AbsolutePosition) / scale
 		local tall = layer.AbsoluteSize.Y / scale
-		local below = at.Y + UI.ROW + 4
+		local below = position.Y + UI.ROW + 4
 		local menu = Instance.new("ScrollingFrame")
 		menu.Name = "Menu"
 		menu.BackgroundColor3 = C.bar
@@ -445,8 +445,8 @@ function UI.dropdown(parent: Instance, text: string, options: () -> { string }, 
 		menu.ScrollBarImageColor3 = C.dim
 		menu.CanvasSize = UDim2.new()
 		menu.AutomaticCanvasSize = Enum.AutomaticSize.Y
-		menu.Size = UDim2.fromOffset(b.AbsoluteSize.X / scale, h)
-		menu.Position = UDim2.fromOffset(at.X, if below + h <= tall - 4 then below else math.max(4, at.Y - 4 - h))
+		menu.Size = UDim2.fromOffset(button.AbsoluteSize.X / scale, menuHeight)
+		menu.Position = UDim2.fromOffset(position.X, if below + menuHeight <= tall - 4 then below else math.max(4, position.Y - 4 - menuHeight))
 		corner(menu, 6)
 		stroke(menu, C.line)
 		UI.pad(menu, 4, 4)
@@ -458,23 +458,23 @@ function UI.dropdown(parent: Instance, text: string, options: () -> { string }, 
 		end
 		shade.Activated:Connect(UI.closeMenus)
 		for _, name in ipairs(list) do
-			local o = Instance.new("TextButton")
-			plain(o, name)
-			o.TextColor3 = C.btnText
-			o.TextXAlignment = Enum.TextXAlignment.Left
-			o.BackgroundColor3 = C.btnLine
-			o.BackgroundTransparency = 1
-			o.Size = UDim2.new(1, 0, 0, 28)
-			UI.pad(o, 8, 0)
-			corner(o, 4)
-			o.Parent = menu
-			o.MouseEnter:Connect(function()
-				o.BackgroundTransparency = 0
+			local option = Instance.new("TextButton")
+			plain(option, name)
+			option.TextColor3 = C.btnText
+			option.TextXAlignment = Enum.TextXAlignment.Left
+			option.BackgroundColor3 = C.btnLine
+			option.BackgroundTransparency = 1
+			option.Size = UDim2.new(1, 0, 0, 28)
+			UI.pad(option, 8, 0)
+			corner(option, 4)
+			option.Parent = menu
+			option.MouseEnter:Connect(function()
+				option.BackgroundTransparency = 0
 			end)
-			o.MouseLeave:Connect(function()
-				o.BackgroundTransparency = 1
+			option.MouseLeave:Connect(function()
+				option.BackgroundTransparency = 1
 			end)
-			o.Activated:Connect(function()
+			option.Activated:Connect(function()
 				UI.closeMenus()
 				if name ~= "(none)" then
 					label.Text = name
@@ -484,14 +484,14 @@ function UI.dropdown(parent: Instance, text: string, options: () -> { string }, 
 		end
 		shade.Parent = layer
 	end)
-	return function(t: string)
-		label.Text = t
+	return function(shownText: string)
+		label.Text = shownText
 		UI.closeMenus() -- its names may be another Blender's
 	end
 end
 
 -- A slider with its value on the right. Returns a setter.
-function UI.slider(parent: Instance, label: string, lo: number, hi: number, step: number, value: number,
+function UI.slider(parent: Instance, label: string, low: number, high: number, step: number, value: number,
 	format: string, onChange: (number) -> ()): (number) -> ()
 	local f = UI.frame(parent, UI.ROW)
 	UI.text(f, label, { color = C.dim, width = UDim.new(0, 50) })
@@ -522,27 +522,27 @@ function UI.slider(parent: Instance, label: string, lo: number, hi: number, step
 	knob.Parent = bar
 	local shown = UI.text(f, "", { align = Enum.TextXAlignment.Right, width = UDim.new(0, 46) })
 	shown.Position = UDim2.new(1, -46, 0, 0)
-	local function show(v: number)
-		local a = math.clamp((v - lo) / (hi - lo), 0, 1)
-		knob.Position = UDim2.fromScale(a, 0.5)
-		fill.Size = UDim2.new(a, 0, 0, 6)
-		shown.Text = string.format(format, v)
+	local function show(current: number)
+		local progress = math.clamp((current - low) / (high - low), 0, 1)
+		knob.Position = UDim2.fromScale(progress, 0.5)
+		fill.Size = UDim2.new(progress, 0, 0, 6)
+		shown.Text = string.format(format, current)
 	end
 	show(value)
 	local dragging = false
-	local function at(x: number)
-		local a = math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
-		local v = math.clamp(math.round((lo + a * (hi - lo)) / step) * step, lo, hi)
-		show(v)
-		onChange(v)
+	local function at(mouseX: number)
+		local progress = math.clamp((mouseX - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+		local current = math.clamp(math.round((low + progress * (high - low)) / step) * step, low, high)
+		show(current)
+		onChange(current)
 	end
-	bar.MouseButton1Down:Connect(function(x)
+	bar.MouseButton1Down:Connect(function(mouseX)
 		dragging = true
-		at(x)
+		at(mouseX)
 	end)
-	bar.MouseMoved:Connect(function(x)
+	bar.MouseMoved:Connect(function(mouseX)
 		if dragging then
-			at(x)
+			at(mouseX)
 		end
 	end)
 	bar.MouseButton1Up:Connect(function()
@@ -600,37 +600,37 @@ function UI.player(parent: Instance, loop: boolean, calls: PlayerCalls)
 	head.Parent = bar
 
 	local row = UI.frame(parent, UI.ROW)
-	local function button(x: number, icon: any, onClick: () -> ()): (TextButton, Frame, (Color3) -> ())
-		local b = Instance.new("TextButton")
-		plain(b, "")
-		b.BackgroundColor3 = C.btn
-		b.Size = UDim2.fromOffset(34, UI.ROW)
-		b.Position = UDim2.fromOffset(x, 0)
-		corner(b, 6)
-		hover(b, function()
+	local function button(atX: number, icon: any, onClick: () -> ()): (TextButton, Frame, (Color3) -> ())
+		local control = Instance.new("TextButton")
+		plain(control, "")
+		control.BackgroundColor3 = C.btn
+		control.Size = UDim2.fromOffset(34, UI.ROW)
+		control.Position = UDim2.fromOffset(atX, 0)
+		corner(control, 6)
+		hover(control, function()
 			return C.btn
 		end, function()
 			return C.btnLine
 		end)
-		local i = Instance.new("Frame")
-		i.BackgroundTransparency = 1
-		i.Size = UDim2.fromOffset(16, 16)
-		i.Position = UDim2.new(0.5, -8, 0.5, -8)
-		i.Parent = b
-		local paint = UI.icon(i, icon, C.btnText, 1.6)
-		b.Parent = row
-		b.Activated:Connect(onClick)
-		return b, i, paint
+		local iconFrame = Instance.new("Frame")
+		iconFrame.BackgroundTransparency = 1
+		iconFrame.Size = UDim2.fromOffset(16, 16)
+		iconFrame.Position = UDim2.new(0.5, -8, 0.5, -8)
+		iconFrame.Parent = control
+		local paint = UI.icon(iconFrame, icon, C.btnText, 1.6)
+		control.Parent = row
+		control.Activated:Connect(onClick)
+		return control, iconFrame, paint
 	end
-	local function pauseMark(b: TextButton): Frame
-		local p = Instance.new("Frame")
-		p.BackgroundTransparency = 1
-		p.Size = UDim2.fromOffset(16, 16)
-		p.Position = UDim2.new(0.5, -8, 0.5, -8)
-		p.Visible = false
-		p.Parent = b
-		UI.icon(p, ICON.pause, C.text, 2.4)
-		return p
+	local function pauseMark(control: TextButton): Frame
+		local mark = Instance.new("Frame")
+		mark.BackgroundTransparency = 1
+		mark.Size = UDim2.fromOffset(16, 16)
+		mark.Position = UDim2.new(0.5, -8, 0.5, -8)
+		mark.Visible = false
+		mark.Parent = control
+		UI.icon(mark, ICON.pause, C.text, 2.4)
+		return mark
 	end
 	button(0, ICON.first, function()
 		calls.ends(false)
@@ -665,16 +665,16 @@ function UI.player(parent: Instance, loop: boolean, calls: PlayerCalls)
 	time.Position = UDim2.fromOffset(202, 0)
 
 	local length, dragging = 0, false
-	local function seekAt(x: number)
-		calls.seek(math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1) * length)
+	local function seekAt(atX: number)
+		calls.seek(math.clamp((atX - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1) * length)
 	end
-	bar.MouseButton1Down:Connect(function(x)
+	bar.MouseButton1Down:Connect(function(atX)
 		dragging = true
-		seekAt(x)
+		seekAt(atX)
 	end)
-	bar.MouseMoved:Connect(function(x)
+	bar.MouseMoved:Connect(function(atX)
 		if dragging then
-			seekAt(x)
+			seekAt(atX)
 		end
 	end)
 	bar.MouseButton1Up:Connect(function()
@@ -684,31 +684,31 @@ function UI.player(parent: Instance, loop: boolean, calls: PlayerCalls)
 		dragging = false
 	end)
 	return {
-		set = function(t: number, len: number, playing: boolean, back: boolean, fps: number)
-			length = len
-			local a = if len > 0 then math.clamp(t / len, 0, 1) else 0
-			fill.Size = UDim2.fromScale(a, 1)
-			head.Position = UDim2.new(a, -math.round(a * 2), 0, 0)
-			time.Text = string.format("%.2f / %.2fs    frame %d", t, len, math.round(t * fps))
+		set = function(seconds: number, total: number, playing: boolean, back: boolean, fps: number)
+			length = total
+			local progress = if total > 0 then math.clamp(seconds / total, 0, 1) else 0
+			fill.Size = UDim2.fromScale(progress, 1)
+			head.Position = UDim2.new(progress, -math.round(progress * 2), 0, 0)
+			time.Text = string.format("%.2f / %.2fs    frame %d", seconds, total, math.round(seconds * fps))
 			local forward, reverse = playing and not back, playing and back
 			playPause.Visible, playIcon.Visible = forward, not forward
 			backPause.Visible, backIcon.Visible = reverse, not reverse
 		end,
-		setKeys = function(times: { number }, len: number)
+		setKeys = function(times: { number }, total: number)
 			marks:ClearAllChildren()
-			if len <= 0 or #times > 200 then -- a baked animation has a key every frame: marks would fill the bar
+			if total <= 0 or #times > 200 then -- a baked animation has a key every frame: marks would fill the bar
 				return
 			end
-			for _, t in ipairs(times) do
-				local m = Instance.new("Frame") -- a diamond, as keys look in Blender
-				m.BorderSizePixel = 0
-				m.BackgroundColor3 = C.accent
-				m.AnchorPoint = Vector2.new(0.5, 0.5)
-				m.Size = UDim2.fromOffset(7, 7)
-				m.Rotation = 45
-				m.Position = UDim2.new(t / len, if t <= 0 then 6 elseif t >= len then -6 else 0, 0.5, 0)
-				m.ZIndex = 2
-				m.Parent = marks
+			for _, seconds in ipairs(times) do
+				local keyMark = Instance.new("Frame") -- a diamond, as keys look in Blender
+				keyMark.BorderSizePixel = 0
+				keyMark.BackgroundColor3 = C.accent
+				keyMark.AnchorPoint = Vector2.new(0.5, 0.5)
+				keyMark.Size = UDim2.fromOffset(7, 7)
+				keyMark.Rotation = 45
+				keyMark.Position = UDim2.new(seconds / total, if seconds <= 0 then 6 elseif seconds >= total then -6 else 0, 0.5, 0)
+				keyMark.ZIndex = 2
+				keyMark.Parent = marks
 			end
 		end,
 		setLoop = showLoop,
@@ -717,52 +717,52 @@ end
 
 -- A list that scrolls, filling a block: cols columns of rows `height` high. Returns the frame to put rows in.
 function UI.scroll(parent: Instance, cols: number, height: number?, tall: number?): ScrollingFrame
-	local s = Instance.new("ScrollingFrame")
-	s.BackgroundTransparency = 1
-	s.BorderSizePixel = 0
-	s.ScrollBarThickness = 4
-	s.ScrollBarImageColor3 = C.dim
-	s.CanvasSize = UDim2.new()
-	s.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	s.ScrollingDirection = Enum.ScrollingDirection.Y
-	s.VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar
-	s.Size = UDim2.new(1, 0, 0, tall or UI.TALL)
-	s.LayoutOrder = nextOrder()
-	local g = Instance.new("UIGridLayout")
-	g.CellPadding = UDim2.fromOffset(UI.GAP, if height then 2 else UI.GAP)
-	g.CellSize = UDim2.new(1 / cols, -math.ceil(UI.GAP * (cols - 1) / cols), 0, height or UI.ROW)
-	g.SortOrder = Enum.SortOrder.LayoutOrder
-	g:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() -- as tall as its rows, up to a block
-		s.Size = UDim2.new(1, 0, 0, math.clamp(g.AbsoluteContentSize.Y / UI.scale(), 0, tall or UI.TALL))
+	local list = Instance.new("ScrollingFrame")
+	list.BackgroundTransparency = 1
+	list.BorderSizePixel = 0
+	list.ScrollBarThickness = 4
+	list.ScrollBarImageColor3 = C.dim
+	list.CanvasSize = UDim2.new()
+	list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	list.ScrollingDirection = Enum.ScrollingDirection.Y
+	list.VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar
+	list.Size = UDim2.new(1, 0, 0, tall or UI.TALL)
+	list.LayoutOrder = nextOrder()
+	local grid = Instance.new("UIGridLayout")
+	grid.CellPadding = UDim2.fromOffset(UI.GAP, if height then 2 else UI.GAP)
+	grid.CellSize = UDim2.new(1 / cols, -math.ceil(UI.GAP * (cols - 1) / cols), 0, height or UI.ROW)
+	grid.SortOrder = Enum.SortOrder.LayoutOrder
+	grid:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() -- as tall as its rows, up to a block
+		list.Size = UDim2.new(1, 0, 0, math.clamp(grid.AbsoluteContentSize.Y / UI.scale(), 0, tall or UI.TALL))
 	end)
-	g.Parent = s
-	s.Parent = parent
-	return s
+	grid.Parent = list
+	list.Parent = parent
+	return list
 end
 
 -- One row of a list: its name, a note at the right, marked when it is the one picked.
 function UI.item(parent: Instance, name: string, note: string, on: boolean, onClick: () -> ()): TextButton
-	local b = Instance.new("TextButton")
-	plain(b, "")
-	b.BackgroundColor3 = if on then C.sel else C.btn
-	corner(b, 6)
-	hover(b, function()
+	local button = Instance.new("TextButton")
+	plain(button, "")
+	button.BackgroundColor3 = if on then C.sel else C.btn
+	corner(button, 6)
+	hover(button, function()
 		return if on then C.sel else C.btn
 	end, function()
 		return if on then C.sel else C.btnLine
 	end)
-	b.Parent = parent
-	local n = UI.text(b, note, { color = C.dim, align = Enum.TextXAlignment.Right, width = UDim.new(0, 170) })
-	n.Position = UDim2.new(1, -182, 0, 0)
-	local t = UI.text(b, name, { color = if on then C.text else C.btnText })
-	t.Position = UDim2.fromOffset(12, 0)
+	button.Parent = parent
+	local noteLabel = UI.text(button, note, { color = C.dim, align = Enum.TextXAlignment.Right, width = UDim.new(0, 170) })
+	noteLabel.Position = UDim2.new(1, -182, 0, 0)
+	local nameLabel = UI.text(button, name, { color = if on then C.text else C.btnText })
+	nameLabel.Position = UDim2.fromOffset(12, 0)
 	local function fit()
-		t.Size = UDim2.new(1, -24 - (if note ~= "" then n.TextBounds.X / UI.scale() + 8 else 0), 0, UI.ROW)
+		nameLabel.Size = UDim2.new(1, -24 - (if note ~= "" then noteLabel.TextBounds.X / UI.scale() + 8 else 0), 0, UI.ROW)
 	end
-	n:GetPropertyChangedSignal("TextBounds"):Connect(fit)
+	noteLabel:GetPropertyChangedSignal("TextBounds"):Connect(fit)
 	fit()
-	b.Activated:Connect(onClick)
-	return b
+	button.Activated:Connect(onClick)
+	return button
 end
 
 export type Channel = { name: string, depth: number, isBone: boolean }
@@ -781,8 +781,8 @@ function UI.boneList(parent: Instance, onCount: (number, number) -> (), onChange
 	local changed = false
 	local function count()
 		local on = 0
-		for _, c in ipairs(channels) do
-			on += if off[c.name] then 0 else 1
+		for _, channel in ipairs(channels) do
+			on += if off[channel.name] then 0 else 1
 		end
 		onCount(on, #channels)
 	end
@@ -795,8 +795,8 @@ function UI.boneList(parent: Instance, onCount: (number, number) -> (), onChange
 		end
 	end
 	local function all(isOff: boolean)
-		for i, c in ipairs(channels) do
-			off[c.name] = if isOff then true else nil
+		for i, channel in ipairs(channels) do
+			off[channel.name] = if isOff then true else nil
 			shows[i]()
 		end
 		changed = true
@@ -813,56 +813,56 @@ function UI.boneList(parent: Instance, onCount: (number, number) -> (), onChange
 	return function(list: { Channel }, offNow: { [string]: boolean })
 		channels, off, shows = list, table.clone(offNow), {}
 		paint, changed = nil, false
-		for _, c in ipairs(box:GetChildren()) do
-			if c:IsA("GuiObject") then
-				c:Destroy()
+		for _, child in ipairs(box:GetChildren()) do
+			if child:IsA("GuiObject") then
+				child:Destroy()
 			end
 		end
-		for i, c in ipairs(list) do
-			local b = Instance.new("TextButton")
-			plain(b, "")
-			b.BackgroundColor3 = C.btn
-			b.BackgroundTransparency = 1
-			b.LayoutOrder = i
-			corner(b, 4)
+		for i, channel in ipairs(list) do
+			local row = Instance.new("TextButton")
+			plain(row, "")
+			row.BackgroundColor3 = C.btn
+			row.BackgroundTransparency = 1
+			row.LayoutOrder = i
+			corner(row, 4)
 			local check = Instance.new("Frame")
 			check.BorderSizePixel = 0
 			check.Size = UDim2.fromOffset(12, 12)
 			check.Position = UDim2.fromOffset(5, 4)
 			corner(check, 3)
-			local s = stroke(check, C.line)
-			check.Parent = b
-			local name = UI.text(b, c.name, { width = UDim.new(1, -26) })
+			local border = stroke(check, C.line)
+			check.Parent = row
+			local name = UI.text(row, channel.name, { width = UDim.new(1, -26) })
 			name.Position = UDim2.fromOffset(24, 0)
 			name.Size = UDim2.new(1, -26, 0, 21)
-			b.Parent = box
+			row.Parent = box
 			local function show()
-				local isOff = off[c.name] == true
+				local isOff = off[channel.name] == true
 				check.BackgroundColor3 = if isOff then C.bar else C.onTrack
-				s.Color = if isOff then C.line else C.onTrack
+				border.Color = if isOff then C.line else C.onTrack
 				name.TextColor3 = if isOff then C.dim else C.btnText
 			end
 			shows[i] = show
 			show()
 			local function apply()
-				if paint ~= nil and (off[c.name] == true) ~= paint then
-					off[c.name] = if paint then true else nil
+				if paint ~= nil and (off[channel.name] == true) ~= paint then
+					off[channel.name] = if paint then true else nil
 					changed = true
 					show()
 				end
 			end
-			b.MouseButton1Down:Connect(function()
-				paint = off[c.name] ~= true
+			row.MouseButton1Down:Connect(function()
+				paint = off[channel.name] ~= true
 				apply()
 			end)
-			b.MouseEnter:Connect(function()
-				b.BackgroundTransparency = 0
+			row.MouseEnter:Connect(function()
+				row.BackgroundTransparency = 0
 				apply()
 			end)
-			b.MouseLeave:Connect(function()
-				b.BackgroundTransparency = 1
+			row.MouseLeave:Connect(function()
+				row.BackgroundTransparency = 1
 			end)
-			b.MouseButton1Up:Connect(finish)
+			row.MouseButton1Up:Connect(finish)
 		end
 		count()
 	end
@@ -870,42 +870,42 @@ end
 
 -- One dot per theme, in its own colour, with its name; the one in use is ringed.
 function UI.themes(parent: Instance, value: string, onPick: (string) -> ())
-	local f = UI.frame(parent, 60)
+	local frame = UI.frame(parent, 60)
 	local rings: { [string]: UIStroke } = {}
 	local function show(id: string)
-		for key, s in pairs(rings) do
-			s.Transparency = if key == id then 0 else 1
+		for key, ringStroke in pairs(rings) do
+			ringStroke.Transparency = if key == id then 0 else 1
 		end
 	end
-	for i, t in ipairs(UI.THEMES) do
-		local b = Instance.new("TextButton")
-		plain(b, "")
-		b.Name = t.id
-		b.BackgroundTransparency = 1
-		b.Size = UDim2.new(1 / #UI.THEMES, 0, 1, 0)
-		b.Position = UDim2.fromScale((i - 1) / #UI.THEMES, 0)
+	for index, theme in ipairs(UI.THEMES) do
+		local button = Instance.new("TextButton")
+		plain(button, "")
+		button.Name = theme.id
+		button.BackgroundTransparency = 1
+		button.Size = UDim2.new(1 / #UI.THEMES, 0, 1, 0)
+		button.Position = UDim2.fromScale((index - 1) / #UI.THEMES, 0)
 		local ring = Instance.new("Frame")
 		ring.BackgroundTransparency = 1
 		ring.Size = UDim2.fromOffset(32, 32)
 		ring.Position = UDim2.new(0.5, -16, 0, 1)
 		corner(ring, 16)
-		rings[t.id] = stroke(ring, C.text)
-		ring.Parent = b
+		rings[theme.id] = stroke(ring, C.text)
+		ring.Parent = button
 		local dot = Instance.new("Frame")
 		dot:SetAttribute("Fixed", true) -- keeps its colour when the theme changes
 		dot.BorderSizePixel = 0
-		dot.BackgroundColor3 = if t.id == "Gray" then Color3.fromHex("8f9196") else palette(t.hex).accent
+		dot.BackgroundColor3 = if theme.id == "Gray" then Color3.fromHex("8f9196") else palette(theme.hex).accent
 		dot.Size = UDim2.fromOffset(22, 22)
 		dot.Position = UDim2.fromOffset(5, 5)
 		corner(dot, 11)
 		dot.Parent = ring
-		local name = UI.text(b, t.id, { color = C.btnText, align = Enum.TextXAlignment.Center })
+		local name = UI.text(button, theme.id, { color = C.btnText, align = Enum.TextXAlignment.Center })
 		name.Position = UDim2.fromOffset(0, 34)
 		name.Size = UDim2.new(1, 0, 0, 24)
-		b.Parent = f
-		b.Activated:Connect(function()
-			show(t.id)
-			onPick(t.id)
+		button.Parent = frame
+		button.Activated:Connect(function()
+			show(theme.id)
+			onPick(theme.id)
 		end)
 	end
 	show(value)

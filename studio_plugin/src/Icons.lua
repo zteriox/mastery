@@ -3,54 +3,54 @@
 -- head with its stud. The Blender side has the same body and the same line shapes in rig_kit/dock_icons.py: change both.
 type Point = { number }
 
-local function arc(cx: number, cy: number, r: number, a0: number, a1: number): { Point }
-	local n = math.max(3, math.floor(math.abs(a1 - a0) / 15))
-	local out = {}
-	for i = 0, n do
-		local a = math.rad(a0 + (a1 - a0) * i / n)
-		table.insert(out, { cx + r * math.cos(a), cy + r * math.sin(a) })
+local function arc(middleX: number, middleY: number, radius: number, startDeg: number, endDeg: number): { Point }
+	local steps = math.max(3, math.floor(math.abs(endDeg - startDeg) / 15))
+	local points = {}
+	for i = 0, steps do
+		local angle = math.rad(startDeg + (endDeg - startDeg) * i / steps)
+		table.insert(points, { middleX + radius * math.cos(angle), middleY + radius * math.sin(angle) })
 	end
-	return out
+	return points
 end
 
 -- A line with its corners rounded by r (less where a side is short).
-local function rounded(pts: { Point }, r: number, closed: boolean?): { Point }
-	local n = #pts
-	local out: { Point } = {}
-	for i, p in ipairs(pts) do
-		if not closed and (i == 1 or i == n) then
-			table.insert(out, p)
+local function rounded(points: { Point }, radius: number, closed: boolean?): { Point }
+	local count = #points
+	local line: { Point } = {}
+	for i, point in ipairs(points) do
+		if not closed and (i == 1 or i == count) then
+			table.insert(line, point)
 			continue
 		end
-		local x, y = p[1], p[2]
-		local from, to = pts[(i - 2) % n + 1], pts[i % n + 1]
-		local ax, ay, bx, by = from[1] - x, from[2] - y, to[1] - x, to[2] - y
-		local la, lb = math.sqrt(ax * ax + ay * ay), math.sqrt(bx * bx + by * by)
-		local d = math.min(r, la / 2, lb / 2)
+		local x, y = point[1], point[2]
+		local from, to = points[(i - 2) % count + 1], points[i % count + 1]
+		local beforeX, beforeY, afterX, afterY = from[1] - x, from[2] - y, to[1] - x, to[2] - y
+		local beforeLength, afterLength = math.sqrt(beforeX * beforeX + beforeY * beforeY), math.sqrt(afterX * afterX + afterY * afterY)
+		local cut = math.min(radius, beforeLength / 2, afterLength / 2)
 		for step = 0, 4 do
-			local t = step / 4
-			local a, c = (1 - t) ^ 2 * d / la, t * t * d / lb
-			table.insert(out, { x + ax * a + bx * c, y + ay * a + by * c })
+			local along = step / 4
+			local startWeight, endWeight = (1 - along) ^ 2 * cut / beforeLength, along * along * cut / afterLength
+			table.insert(line, { x + beforeX * startWeight + afterX * endWeight, y + beforeY * startWeight + afterY * endWeight })
 		end
 	end
 	if closed then -- a little past the start, so the join closes
-		table.insert(out, out[1])
-		table.insert(out, out[2])
+		table.insert(line, line[1])
+		table.insert(line, line[2])
 	end
-	return out
+	return line
 end
 
-local function box(x0: number, y0: number, x1: number, y1: number, r: number): { Point }
-	return rounded({ { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } }, r, true)
+local function box(x0: number, y0: number, x1: number, y1: number, radius: number): { Point }
+	return rounded({ { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } }, radius, true)
 end
 
 -- Points along the sword (from its guard to the tip) and across it.
-local function sword(pts: { Point }): { Point }
-	local out = {}
-	for _, p in ipairs(pts) do
-		table.insert(out, { 9 + (p[1] + p[2]) * 0.7071, 15 - (p[1] - p[2]) * 0.7071 })
+local function sword(points: { Point }): { Point }
+	local placed = {}
+	for _, point in ipairs(points) do
+		table.insert(placed, { 9 + (point[1] + point[2]) * 0.7071, 15 - (point[1] - point[2]) * 0.7071 })
 	end
-	return out
+	return placed
 end
 local pommel = sword({ { -6.9, 0 } })[1]
 

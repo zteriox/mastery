@@ -20,6 +20,7 @@ from bpy_extras.io_utils import ImportHelper
 
 from . import controls, curves, dock_icons, hud, rigs, switching
 from .controls import CTRL, rig_of
+from .rig_names import bone_of_ring, old_ring_name, ring_name
 
 INTERP = ("CONSTANT", "LINEAR", "BEZIER")
 VIDEO = (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".gif")
@@ -51,24 +52,24 @@ _clips = {"list": None, "offset": 0, "pick": ""}   # read from disk once, then a
 
 def clips(again=False):
     if _clips["list"] is None or again:
-        out, root = [], folder("clips")
-        for fn in os.listdir(root):
-            path = os.path.join(root, fn)
-            if fn.lower().endswith(".json"):
+        found, root = [], folder("clips")
+        for file_name in os.listdir(root):
+            path = os.path.join(root, file_name)
+            if file_name.lower().endswith(".json"):
                 try:
-                    with open(path, encoding="utf-8") as f:
-                        d = json.load(f)
-                    out.append({"path": path, "name": d.get("name", fn[:-5]), "fps": float(d["fps"]),
-                                "length": float(d["length"]), "tags": d.get("tags", ""), "when": os.path.getmtime(path),
-                                "curves": len(d["curves"])})
+                    with open(path, encoding="utf-8") as file:
+                        clip_data = json.load(file)
+                    found.append({"path": path, "name": clip_data.get("name", file_name[:-5]), "fps": float(clip_data["fps"]),
+                                "length": float(clip_data["length"]), "tags": clip_data.get("tags", ""), "when": os.path.getmtime(path),
+                                "curves": len(clip_data["curves"])})
                 except (OSError, ValueError, KeyError, TypeError, AttributeError):
                     continue   # not a clip
-        _clips["list"] = sorted(out, key=lambda c: -c["when"])
+        _clips["list"] = sorted(found, key=lambda clip: -clip["when"])
     return _clips["list"]
 
 
 def picked():
-    return next((c for c in clips() if c["path"] == _clips["pick"]), None)
+    return next((clip for clip in clips() if clip["path"] == _clips["pick"]), None)
 
 
 def save_clip(obj, name, tags="", only_selected=False):
@@ -80,109 +81,114 @@ def save_clip(obj, name, tags="", only_selected=False):
     names = set(curves.selected_names(obj)) if only_selected else set()
     for tag, parts in switching.limbs_of(obj).items():
         if names & set(switching.controls_for(obj, tag, True)):
-            names |= {switching.fk_name(obj, n) for n in parts}
+            names |= {switching.fk_name(obj, part) for part in parts}
 
     def read():
-        fcs = [fc for fc in curves.bone_fcurves(obj) if not curves.bone_of(fc).startswith(controls.IK_CTRL)
-               and (not names or curves.bone_of(fc) in names)]
-        return _write_clip(obj, name, tags, fcs, "rk_own" in obj)
+        fcurve_list = [fcurve for fcurve in curves.bone_fcurves(obj) if not curves.bone_of(fcurve).startswith(controls.IK_CTRL)
+               and (not names or curves.bone_of(fcurve) in names)]
+        return _write_clip(obj, name, tags, fcurve_list, "rk_own" in obj)
     return switching.as_fk(obj, read)
 
 
-def _write_clip(obj, name, tags, fcs, free=False):
-    span = curves.key_range(fcs)
+def _write_clip(obj, name, tags, fcurve_list, free=False):
+    span = curves.key_range(fcurve_list)
     if span is None:
         raise RuntimeError("Nothing to save: the rig has no keyframes.")
-    lo = span[0]
-    data = {"name": name, "tags": tags, "fps": curves.scene_fps(), "length": span[1] - lo,
+    first_frame = span[0]
+    data = {"name": name, "tags": tags, "fps": curves.scene_fps(), "length": span[1] - first_frame,
             "legs": "free" if free or controls.own_controls(obj) else "torso",   # what they hang on
             "created": time.strftime("%Y-%m-%d %H:%M"), "curves": []}
-    for fc in fcs:
+    for fcurve in fcurve_list:
         data["curves"].append({
-            "path": fc.data_path, "index": fc.array_index, "group": fc.group.name if fc.group else "",
-            "keys": [[round(k.co.x - lo, 4), k.co.y, INTERP.index(k.interpolation) if k.interpolation in INTERP else 2,
-                      round(k.handle_left.x - lo, 4), k.handle_left.y, round(k.handle_right.x - lo, 4), k.handle_right.y,
-                      k.handle_left_type, k.handle_right_type, k.easing] for k in fc.keyframe_points]})
+            "path": fcurve.data_path, "index": fcurve.array_index, "group": fcurve.group.name if fcurve.group else "",
+            "keys": [[round(key.co.x - first_frame, 4), key.co.y, INTERP.index(key.interpolation) if key.interpolation in INTERP else 2,
+                      round(key.handle_left.x - first_frame, 4), key.handle_left.y, round(key.handle_right.x - first_frame, 4), key.handle_right.y,
+                      key.handle_left_type, key.handle_right_type, key.easing] for key in fcurve.keyframe_points]})
     safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name).strip(" .") or "Clip"
-    path, i = os.path.join(folder("clips"), safe + ".json"), 2
+    path, number = os.path.join(folder("clips"), safe + ".json"), 2
     while os.path.exists(path):
-        path, i = os.path.join(folder("clips"), "%s %d.json" % (safe, i)), i + 1
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f)
+        path, number = os.path.join(folder("clips"), "%s %d.json" % (safe, number)), number + 1
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump(data, file)
     return path
 
 
 def _bone_here(obj, name):
     """The clip's bone on this rig: itself, or its control / the bone under it."""
     bones = obj.data.bones
-    other = name[len(CTRL):] if name.startswith(CTRL) else CTRL + name
-    if CTRL + name in bones:    # the rig has controls: those are what moves it
-        return CTRL + name
-    return name if name in bones else other if other in bones else None
+    bone = name
+    if name.startswith(CTRL):   # a ring: CTRL-Leg.L, or CTRL-Left Leg from before 0.17
+        bone = bone_of_ring(name, bones) or name[len(CTRL):]
+    if bone in bones:
+        for ring in (ring_name(bone), old_ring_name(bone)):   # the rig has controls: those are what moves it
+            if ring in bones:
+                return ring
+        return bone
+    return name if name in bones else None
 
 
 def paste_clip(obj, path, frame, mode, only_selected=False, match_fps=True):
     """mode: 'HERE' keys on top of what is there, 'REPLACE' clears those frames first, 'NEW' a fresh action.
     -> (curves pasted, bones this rig doesn't have, length in frames)"""
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
-    k = curves.scene_fps() / float(data["fps"]) if match_fps else 1.0
-    length = float(data["length"]) * k
+    with open(path, encoding="utf-8") as file:
+        data = json.load(file)
+    time_scale = curves.scene_fps() / float(data["fps"]) if match_fps else 1.0
+    length = float(data["length"]) * time_scale
     wanted = curves.selected_names(obj) if only_selected else None
     if mode == 'NEW':
-        ad = obj.animation_data_create()
-        if ad.action is not None:
-            ad.action.use_fake_user = True
-        ad.action = None
+        anim = obj.animation_data_create()
+        if anim.action is not None:
+            anim.action.use_fake_user = True
+        anim.action = None
         curves.ensure_action(obj, data.get("name", "Clip"))
-    if "rk_limbs" in obj and not any(c["path"].startswith('["rk_') for c in data["curves"]):   # (clips up to 0.9 had modes)
-        came = {_bone_here(obj, c["path"].split('"')[1]) for c in data["curves"] if c["path"].startswith('pose.bones["')}
-        tags = [t for t, parts in switching.limbs_of(obj).items()
-                if any(switching.fk_name(obj, p) in came and (not wanted or switching.fk_name(obj, p) in wanted) for p in parts)]
-        return switching.place(obj, lambda skip: _put_clip(obj, data, frame, mode, wanted, k, length, skip), tags,
+    if "rk_limbs" in obj and not any(curve_data["path"].startswith('["rk_') for curve_data in data["curves"]):   # (clips up to 0.9 had modes)
+        came = {_bone_here(obj, curve_data["path"].split('"')[1]) for curve_data in data["curves"] if curve_data["path"].startswith('pose.bones["')}
+        tags = [tag for tag, parts in switching.limbs_of(obj).items()
+                if any(switching.fk_name(obj, part) in came and (not wanted or switching.fk_name(obj, part) in wanted) for part in parts)]
+        return switching.place(obj, lambda skip: _put_clip(obj, data, frame, mode, wanted, time_scale, length, skip), tags,
                                data.get("legs") == "free", int(math.floor(frame)), int(math.ceil(frame + length)))
-    return _put_clip(obj, data, frame, mode, wanted, k, length)
+    return _put_clip(obj, data, frame, mode, wanted, time_scale, length)
 
 
-def _put_clip(obj, data, frame, mode, wanted, k, length, skip=()):
-    n, missing = 0, set()
-    for c in data["curves"]:
-        dp, bone = c["path"], None
-        if dp.startswith('pose.bones["'):
-            src = dp[len('pose.bones["'):].split('"]', 1)[0]
-            bone = _bone_here(obj, src)
+def _put_clip(obj, data, frame, mode, wanted, time_scale, length, skip=()):
+    pasted, missing = 0, set()
+    for curve_data in data["curves"]:
+        data_path, bone = curve_data["path"], None
+        if data_path.startswith('pose.bones["'):
+            source_bone = data_path[len('pose.bones["'):].split('"]', 1)[0]
+            bone = _bone_here(obj, source_bone)
             if bone is None:
-                missing.add(src)
+                missing.add(source_bone)
                 continue
             if wanted and bone not in wanted:
                 continue
             if bone in skip:
-                n += 1
+                pasted += 1
                 continue
-            dp = dp.replace('pose.bones["%s"]' % src, 'pose.bones["%s"]' % bone, 1)
-            rot = dp.rsplit(".", 1)[-1]
-            if rot == "rotation_quaternion":
+            data_path = data_path.replace('pose.bones["%s"]' % source_bone, 'pose.bones["%s"]' % bone, 1)
+            channel = data_path.rsplit(".", 1)[-1]
+            if channel == "rotation_quaternion":
                 obj.pose.bones[bone].rotation_mode = 'QUATERNION'
-            elif rot == "rotation_euler" and obj.pose.bones[bone].rotation_mode == 'QUATERNION':
+            elif channel == "rotation_euler" and obj.pose.bones[bone].rotation_mode == 'QUATERNION':
                 obj.pose.bones[bone].rotation_mode = 'XYZ'
-        elif not (dp.startswith('["') and dp[2:-2] in obj):
+        elif not (data_path.startswith('["') and data_path[2:-2] in obj):
             continue
-        fc = curves.ensure_fcurve(obj, dp, c["index"], bone or c.get("group") or None)
-        pts = fc.keyframe_points
+        fcurve = curves.ensure_fcurve(obj, data_path, curve_data["index"], bone or curve_data.get("group") or None)
+        points = fcurve.keyframe_points
         if mode == 'REPLACE':
-            for i in range(len(pts) - 1, -1, -1):   # back to front: removing one moves the later ones
-                if frame - 0.5 <= pts[i].co.x <= frame + length + 0.5:
-                    pts.remove(pts[i], fast=True)
-            fc.update()
-        for key in c["keys"]:
-            p = pts.insert(frame + key[0] * k, key[1], options={'FAST'})
-            p.interpolation = INTERP[key[2]]
-            p.handle_left_type, p.handle_right_type = key[7], key[8]
-            p.handle_left, p.handle_right = (frame + key[3] * k, key[4]), (frame + key[5] * k, key[6])
-            p.easing = key[9]
-        fc.update()
-        n += 1
-    return n, sorted(missing), length
+            for index in range(len(points) - 1, -1, -1):   # back to front: removing one moves the later ones
+                if frame - 0.5 <= points[index].co.x <= frame + length + 0.5:
+                    points.remove(points[index], fast=True)
+            fcurve.update()
+        for key in curve_data["keys"]:
+            point = points.insert(frame + key[0] * time_scale, key[1], options={'FAST'})
+            point.interpolation = INTERP[key[2]]
+            point.handle_left_type, point.handle_right_type = key[7], key[8]
+            point.handle_left, point.handle_right = (frame + key[3] * time_scale, key[4]), (frame + key[5] * time_scale, key[6])
+            point.easing = key[9]
+        fcurve.update()
+        pasted += 1
+    return pasted, sorted(missing), length
 
 
 # ---------------------------------------------------------------- reference video
@@ -190,64 +196,64 @@ def _put_clip(obj, data, frame, mode, wanted, k, length, skip=()):
 def _real_speed(owner, path, scene, fps, frames, start):
     """Drive an ImageUser's offset so the frame shown is the one for this moment."""
     owner.path_resolve(path).frame_duration = int(math.ceil(frames * 240.0 / fps)) + 1   # room for any scene rate
-    drv = owner.driver_add(path + ".frame_offset").driver
-    drv.type = 'SCRIPTED'
+    driver = owner.driver_add(path + ".frame_offset").driver
+    driver.type = 'SCRIPTED'
     for name, prop in (("fps", "render.fps"), ("base", "render.fps_base")):
-        v = drv.variables.new()
-        v.name = name
-        v.targets[0].id_type = 'SCENE'
-        v.targets[0].id = scene
-        v.targets[0].data_path = prop
-    drv.expression = "min(floor((frame - %d) * %r * base / fps), %d) + %d - frame" % (start, fps, frames - 1, start)
+        variable = driver.variables.new()
+        variable.name = name
+        variable.targets[0].id_type = 'SCENE'
+        variable.targets[0].id = scene
+        variable.targets[0].data_path = prop
+    driver.expression = "min(floor((frame - %d) * %r * base / fps), %d) + %d - frame" % (start, fps, frames - 1, start)
 
 
 def add_video(context, path, camera=False, sound=True, fit=True):
     """Put a video behind the rig (and behind the camera). -> (its fps, its length in scene frames, the empty)"""
     scene = context.scene
     clip = bpy.data.movieclips.load(path)
-    fps, frames, (w, h) = float(clip.fps) or 30.0, int(clip.frame_duration), clip.size
+    fps, frames, (width, height) = float(clip.fps) or 30.0, int(clip.frame_duration), clip.size
     bpy.data.movieclips.remove(clip)
-    if not w or not frames:
+    if not width or not frames:
         raise RuntimeError("Blender can't read that video.")
-    img = bpy.data.images.load(path, check_existing=True)
-    img.source = 'MOVIE'
+    image = bpy.data.images.load(path, check_existing=True)
+    image.source = 'MOVIE'
     start = scene.frame_start
     length = int(math.ceil(frames * curves.scene_fps(scene) / fps))
-    e = bpy.data.objects.new("REF " + os.path.splitext(os.path.basename(path))[0], None)
-    e.empty_display_type = 'IMAGE'
-    e.data = img
-    e.empty_display_size = 6.0 * max(1.0, w / h)
-    e.location, e.rotation_euler = (0.0, 8.0, 3.0), (math.radians(90), 0.0, 0.0)
-    e.use_empty_image_alpha = True
-    e.color[3] = 0.85
-    e.image_user.frame_start = start
-    e.image_user.use_auto_refresh = True
-    e["rigkit_reference"] = path
-    scene.collection.objects.link(e)
-    _real_speed(e, "image_user", scene, fps, frames, start)
+    empty = bpy.data.objects.new("REF " + os.path.splitext(os.path.basename(path))[0], None)
+    empty.empty_display_type = 'IMAGE'
+    empty.data = image
+    empty.empty_display_size = 6.0 * max(1.0, width / height)
+    empty.location, empty.rotation_euler = (0.0, 8.0, 3.0), (math.radians(90), 0.0, 0.0)
+    empty.use_empty_image_alpha = True
+    empty.color[3] = 0.85
+    empty.image_user.frame_start = start
+    empty.image_user.use_auto_refresh = True
+    empty["rigkit_reference"] = path
+    scene.collection.objects.link(empty)
+    _real_speed(empty, "image_user", scene, fps, frames, start)
     if camera and scene.camera is not None:
-        cam = scene.camera.data
-        cam.show_background_images = True
-        bg = cam.background_images.new()
-        bg.image, bg.alpha = img, 0.6
-        bg.image_user.frame_start = start
-        bg.image_user.use_auto_refresh = True
-        _real_speed(cam, "background_images[%d].image_user" % (len(cam.background_images) - 1), scene, fps, frames, start)
+        camera_data = scene.camera.data
+        camera_data.show_background_images = True
+        background = camera_data.background_images.new()
+        background.image, background.alpha = image, 0.6
+        background.image_user.frame_start = start
+        background.image_user.use_auto_refresh = True
+        _real_speed(camera_data, "background_images[%d].image_user" % (len(camera_data.background_images) - 1), scene, fps, frames, start)
     if sound:
         try:
-            se = scene.sequence_editor or scene.sequence_editor_create()
-            se.strips.new_sound(os.path.basename(path), path, 1, start)
+            sequencer = scene.sequence_editor or scene.sequence_editor_create()
+            sequencer.strips.new_sound(os.path.basename(path), path, 1, start)
             scene.sync_mode = 'AUDIO_SYNC'
         except RuntimeError:
             pass   # a video without sound
     if fit:
         scene.frame_end = max(scene.frame_end, start + length - 1)
-    return fps, length, e
+    return fps, length, empty
 
 
 def references():
     """Videos in the References folder and its sub-folders."""
-    return sorted(os.path.join(r, f) for r, _, fs in os.walk(folder("references")) for f in fs if f.lower().endswith(VIDEO))
+    return sorted(os.path.join(root, file) for root, _, files in os.walk(folder("references")) for file in files if file.lower().endswith(VIDEO))
 
 
 _ref = {"idea": "", "clip": ""}
@@ -260,14 +266,14 @@ def shuffle(context):
     if not found:
         _ref["clip"] = ""
         return None
-    words = [w for w in _ref["idea"].split() if len(w) > 3]
-    fits = [p for p in found if any(w in os.path.basename(p).lower() for w in words)]
-    path = random.choice([p for p in (fits or found) if os.path.basename(p) != _ref["clip"]] or found)
-    for o in [o for o in context.scene.objects if o.get("rigkit_shuffled")]:
-        img = o.data
-        bpy.data.objects.remove(o)
-        if img is not None and img.users == 0:
-            bpy.data.images.remove(img)
+    words = [word for word in _ref["idea"].split() if len(word) > 3]
+    fits = [video for video in found if any(word in os.path.basename(video).lower() for word in words)]
+    path = random.choice([video for video in (fits or found) if os.path.basename(video) != _ref["clip"]] or found)
+    for obj in [obj for obj in context.scene.objects if obj.get("rigkit_shuffled")]:
+        image = obj.data
+        bpy.data.objects.remove(obj)
+        if image is not None and image.users == 0:
+            bpy.data.images.remove(image)
     add_video(context, path, sound=False)[2]["rigkit_shuffled"] = 1
     _ref["clip"] = os.path.basename(path)
     return path
@@ -297,8 +303,8 @@ class RIGKIT_OT_clip_save(bpy.types.Operator):
         obj = rig_of(context)
         try:
             path = save_clip(obj, self.name.strip() or "Clip", self.tags.strip(), self.only_selected)
-        except (RuntimeError, OSError) as e:
-            self.report({'ERROR'}, str(e))
+        except (RuntimeError, OSError) as error:
+            self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
         clips(again=True)
         _clips["pick"], _clips["offset"] = path, 0
@@ -320,17 +326,17 @@ class RIGKIT_OT_clip_paste(bpy.types.Operator):
         wm, clip = context.window_manager, picked()
         obj = rig_of(context)
         try:
-            n, missing, length = paste_clip(obj, clip["path"], context.scene.frame_current, wm.rigkit_paste,
+            pasted, missing, length = paste_clip(obj, clip["path"], context.scene.frame_current, wm.rigkit_paste,
                                             match_fps=wm.rigkit_paste_fps)
-        except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
-            self.report({'ERROR'}, "Could not read %s: %s" % (clip["name"], e))
+        except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
+            self.report({'ERROR'}, "Could not read %s: %s" % (clip["name"], error))
             return {'CANCELLED'}
         context.scene.frame_set(context.scene.frame_current)
         text = "Pasted %s: %d frames" % (clip["name"], round(length))
         if missing:
             text += ". Not on this rig: " + ", ".join(missing[:5])
         self.report({'WARNING' if missing else 'INFO'}, text)
-        return {'FINISHED'} if n else {'CANCELLED'}
+        return {'FINISHED'} if pasted else {'CANCELLED'}
 
 
 class RIGKIT_OT_clip_delete(bpy.types.Operator):
@@ -349,8 +355,8 @@ class RIGKIT_OT_clip_delete(bpy.types.Operator):
     def execute(self, context):
         try:
             os.remove(picked()["path"])
-        except OSError as e:
-            self.report({'ERROR'}, str(e))
+        except OSError as error:
+            self.report({'ERROR'}, str(error))
         clips(again=True)
         return {'FINISHED'}
 
@@ -381,8 +387,8 @@ class RIGKIT_OT_reference_add(bpy.types.Operator, ImportHelper):
     def execute(self, context):
         try:
             fps, length, _ = add_video(context, self.filepath, self.camera, self.sound, self.fit)
-        except RuntimeError as e:
-            self.report({'ERROR'}, str(e))
+        except RuntimeError as error:
+            self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
         self.report({'INFO'}, "%.3g fps video, %d frames here" % (fps, length))
         return {'FINISHED'}
@@ -397,8 +403,8 @@ class RIGKIT_OT_reference_shuffle(bpy.types.Operator):
     def execute(self, context):
         try:
             path = shuffle(context)
-        except RuntimeError as e:
-            self.report({'ERROR'}, str(e))
+        except RuntimeError as error:
+            self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
         if path is None:
             self.report({'INFO'}, "%s. Put videos in the References folder to see one here" % _ref["idea"].capitalize())
@@ -423,59 +429,59 @@ class RIGKIT_OT_reference_search(bpy.types.Operator):
 PASTE = (('HERE', "Add here"), ('REPLACE', "Replace"), ('NEW', "New action"))
 
 
-def _scroll(d):
-    _clips["offset"] = max(0, _clips["offset"] + d)
+def _scroll(step):
+    _clips["offset"] = max(0, _clips["offset"] + step)
 
 
 def _pick(path):
     return lambda: _clips.update(pick=path)
 
 
-def build(B, context):
+def build(builder, context):
     wm = context.window_manager
-    B.pages("lib:page", (('CLIPS', "Clips"), ('RIGS', "Rigs"), ('REF', "Reference")), wm.rigkit_library,
-            lambda v: setattr(wm, "rigkit_library", v))
-    {'CLIPS': _build_clips, 'RIGS': rigs.build_page, 'REF': _build_reference}[wm.rigkit_library](B, context)
+    builder.pages("lib:page", (('CLIPS', "Clips"), ('RIGS', "Rigs"), ('REF', "Reference")), wm.rigkit_library,
+            lambda value: setattr(wm, "rigkit_library", value))
+    {'CLIPS': _build_clips, 'RIGS': rigs.build_page, 'REF': _build_reference}[wm.rigkit_library](builder, context)
 
 
-def _build_clips(B, context):
+def _build_clips(builder, context):
     wm = context.window_manager
-    no = {"disabled": True}
-    can = RIGKIT_OT_clip_save.poll(context)
+    disabled = {"disabled": True}
+    can_save = RIGKIT_OT_clip_save.poll(context)
     items = clips()
-    c = picked()
+    clip = picked()
     rows = [{"text": i["name"] + ("  #" + i["tags"] if i["tags"] else ""), "note": "%.1fs" % (i["length"] / max(i["fps"], 1.0)),
              "on": i["path"] == _clips["pick"], "pick": _pick(i["path"])} for i in items]
-    B.listing("Clips · %d" % len(items), "lib", rows, 210.0, _clips["offset"], _scroll,
+    builder.listing("Clips · %d" % len(items), "lib", rows, 210.0, _clips["offset"], _scroll,
               empty="Saved clips show up here, ready to paste on any rig.")
-    B.block("Paste", 276.0)
-    B.segmented("lib:paste", PASTE, wm.rigkit_paste, lambda v: setattr(wm, "rigkit_paste", v))
-    B.switch("lib:fps", "Keep its real speed", wm.rigkit_paste_fps,
+    builder.block("Paste", 276.0)
+    builder.segmented("lib:paste", PASTE, wm.rigkit_paste, lambda value: setattr(wm, "rigkit_paste", value))
+    builder.switch("lib:fps", "Keep its real speed", wm.rigkit_paste_fps,
              lambda: setattr(wm, "rigkit_paste_fps", not wm.rigkit_paste_fps))
-    ready = c is not None and rig_of(context) is not None
-    B.buttons([("lib:go", "Paste at frame %d" % context.scene.frame_current, ("op", "rig_kit.clip_paste", {}),
-                {"style": "primary"} if ready else no)])
-    B.block("Your clips", 190.0)
-    B.buttons([("lib:save", "Save this animation", ("op", "rig_kit.clip_save", {}),
-                ({} if ready else {"style": "primary"}) if can else no)])
-    B.buttons([("lib:folder", "Folder", ("op", "rig_kit.library_folder", {"kind": "clips"}), {}),
+    ready = clip is not None and rig_of(context) is not None
+    builder.buttons([("lib:go", "Paste at frame %d" % context.scene.frame_current, ("op", "rig_kit.clip_paste", {}),
+                {"style": "primary"} if ready else disabled)])
+    builder.block("Your clips", 190.0)
+    builder.buttons([("lib:save", "Save this animation", ("op", "rig_kit.clip_save", {}),
+                ({} if ready else {"style": "primary"}) if can_save else disabled)])
+    builder.buttons([("lib:folder", "Folder", ("op", "rig_kit.library_folder", {"kind": "clips"}), {}),
                ("lib:refresh", "Refresh", lambda: clips(again=True), {})], cols=2)
-    B.buttons([("lib:delete", "Delete", ("op", "rig_kit.clip_delete", {}), {} if c is not None else no)])
+    builder.buttons([("lib:delete", "Delete", ("op", "rig_kit.clip_delete", {}), {} if clip is not None else disabled)])
 
 
-def _build_reference(B, context):
-    B.block("Reference video", 170.0)
-    B.buttons([("ref:add", "Add a video", ("op", "rig_kit.reference_add", {}), {"style": "primary"}),
+def _build_reference(builder, context):
+    builder.block("Reference video", 170.0)
+    builder.buttons([("ref:add", "Add a video", ("op", "rig_kit.reference_add", {}), {"style": "primary"}),
                ("ref:folder", "References folder", ("op", "rig_kit.library_folder", {"kind": "references"}), {})])
-    B.block("Practise a move", 170.0)
-    B.buttons([("ref:shuffle", "Shuffle a move", ("op", "rig_kit.reference_shuffle", {}), {}),
+    builder.block("Practise a move", 170.0)
+    builder.buttons([("ref:shuffle", "Shuffle a move", ("op", "rig_kit.reference_shuffle", {}), {}),
                ("ref:search", "Find on YouTube", ("op", "rig_kit.reference_search", {}), {})])
     if _ref["idea"]:
-        B.block("Your move", 220.0)
-        B.text(_ref["idea"].capitalize(), color="text")
+        builder.block("Your move", 220.0)
+        builder.text(_ref["idea"].capitalize(), color="text")
         if _ref["clip"]:
-            B.text(_ref["clip"])
-    B.note("Videos play at their real speed, whatever the frame rate.")
+            builder.text(_ref["clip"])
+    builder.note("Videos play at their real speed, whatever the frame rate.")
 
 
 CLASSES = (RIGKIT_OT_clip_save, RIGKIT_OT_clip_paste, RIGKIT_OT_clip_delete, RIGKIT_OT_library_folder,

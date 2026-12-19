@@ -9,109 +9,120 @@ From Draco's Roblox Blender Link add-on (2026-12-15), on Blender 5's slotted act
 """
 import math
 import time
+from dataclasses import dataclass
+from typing import NamedTuple, Optional
 
 import bpy
 
 from . import curves, dock_icons, hud
 from .controls import rig_of
 
-STEP = 0.5
+STEP = 0.5   # frames between the samples Smooth compares against
 BACKUP = "rigkit_step_backup"   # on the rig: the smooth action a stepped one is sampled from
 FPS = (24, 30, 60, 120)
 
 
-def _keys(fc):
-    return sorted(fc.keyframe_points, key=lambda k: k.co.x)
+def _keys(fcurve):
+    """The curve's keys in time order."""
+    return sorted(fcurve.keyframe_points, key=lambda key: key.co.x)
 
 
-def _sample(fc, lo, hi):
-    return [fc.evaluate(lo + i * STEP) for i in range(int(round((hi - lo) / STEP)) + 1)]
+def _sample(fcurve, first_frame, last_frame):
+    """The curve's value every STEP frames from first_frame to last_frame."""
+    count = int(round((last_frame - first_frame) / STEP)) + 1
+    return [fcurve.evaluate(first_frame + i * STEP) for i in range(count)]
 
 
-def _move(k, v):
-    d = v - k.co.y
-    k.co.y = v
-    k.handle_left.y += d
-    k.handle_right.y += d
+def _set_value(key, value):
+    """Move a key up or down to value, its handles with it."""
+    value_change = value - key.co.y
+    key.co.y = value
+    key.handle_left.y += value_change
+    key.handle_right.y += value_change
 
 
-def clean_curve(fc, bump, overshoot, optimize, exact, soften):
-    """-> (bumps flattened, overshoots clamped, keys removed)"""
-    keys = _keys(fc)
+def clean_curve(fcurve, bump, overshoot, optimize, exact, soften):
+    """Smooth one curve. -> (bumps flattened, overshoots clamped, keys removed)"""
+    keys = _keys(fcurve)
     if len(keys) < 3:
         return 0, 0, 0
-    lo, hi = keys[0].co.x, keys[-1].co.x
-    before = _sample(fc, lo, hi)
-    span = max(max(before) - min(before), 1e-9)
-    tol = max(exact * span, 1e-6)
+    first_frame, last_frame = keys[0].co.x, keys[-1].co.x
+    before = _sample(fcurve, first_frame, last_frame)
+    value_range = max(max(before) - min(before), 1e-9)
+    tolerance = max(exact * value_range, 1e-6)
     bumps = clamped = removed = 0
     for _ in range(3 if bump > 0 else 0):   # flattening one wobble can leave a smaller one
-        hit = 0
-        for a, k, b in zip(keys, keys[1:], keys[2:]):
-            if (k.co.y - a.co.y) * (b.co.y - k.co.y) < 0:
-                line = a.co.y + (b.co.y - a.co.y) * (k.co.x - a.co.x) / max(b.co.x - a.co.x, 1e-9)
-                if abs(k.co.y - line) < bump * span:
-                    _move(k, line)
-                    hit += 1
-        fc.update()
-        bumps += hit
-        if not hit:
+        flattened = 0
+        for previous, key, following in zip(keys, keys[1:], keys[2:]):
+            if (key.co.y - previous.co.y) * (following.co.y - key.co.y) < 0:
+                line = previous.co.y + (following.co.y - previous.co.y) * (key.co.x - previous.co.x) \
+                    / max(following.co.x - previous.co.x, 1e-9)
+                if abs(key.co.y - line) < bump * value_range:
+                    _set_value(key, line)
+                    flattened += 1
+        fcurve.update()
+        bumps += flattened
+        if not flattened:
             break
     if overshoot:
-        for a, b in zip(keys, keys[1:]):
-            if a.interpolation != 'BEZIER':
+        for key, following in zip(keys, keys[1:]):
+            if key.interpolation != 'BEZIER':
                 continue
-            low, high = sorted((a.co.y, b.co.y))
-            vs = [fc.evaluate(a.co.x + (b.co.x - a.co.x) * j / 8) for j in range(1, 8)]
-            if max(max(vs) - high, low - min(vs)) > tol:
-                a.handle_right_type = b.handle_left_type = 'AUTO_CLAMPED'
-                if a.handle_left_type in {'AUTO', 'FREE', 'ALIGNED'}:
-                    a.handle_left_type = 'AUTO_CLAMPED'
-                if b.handle_right_type in {'AUTO', 'FREE', 'ALIGNED'}:
-                    b.handle_right_type = 'AUTO_CLAMPED'
+            low, high = sorted((key.co.y, following.co.y))
+            between = [fcurve.evaluate(key.co.x + (following.co.x - key.co.x) * j / 8) for j in range(1, 8)]
+            if max(max(between) - high, low - min(between)) > tolerance:
+                key.handle_right_type = following.handle_left_type = 'AUTO_CLAMPED'
+                if key.handle_left_type in {'AUTO', 'FREE', 'ALIGNED'}:
+                    key.handle_left_type = 'AUTO_CLAMPED'
+                if following.handle_right_type in {'AUTO', 'FREE', 'ALIGNED'}:
+                    following.handle_right_type = 'AUTO_CLAMPED'
                 clamped += 1
-        fc.update()
+        fcurve.update()
     if soften > 0:
-        ys = [k.co.y for k in keys]
+        values = [key.co.y for key in keys]
         for i in range(1, len(keys) - 1):
-            _move(keys[i], ys[i] + ((ys[i - 1] + ys[i + 1]) / 2 - ys[i]) * soften)
-        fc.update()
+            _set_value(keys[i], values[i] + ((values[i - 1] + values[i + 1]) / 2 - values[i]) * soften)
+        fcurve.update()
     if optimize:
-        ref = _sample(fc, lo, hi)
-        pts = fc.keyframe_points
+        reference = _sample(fcurve, first_frame, last_frame)
+        points = fcurve.keyframe_points
         i = 1
-        while i < len(pts) - 1:
-            k = pts[i]
-            a, b = pts[max(0, i - 2)].co.x, pts[min(len(pts) - 1, i + 2)].co.x
-            was = (k.co.x, k.co.y, k.interpolation, k.easing, k.handle_left_type, k.handle_right_type,
-                   tuple(k.handle_left), tuple(k.handle_right))
-            pts.remove(k)
-            fc.update()
-            js = range(max(0, int((a - lo) / STEP)), min(len(ref) - 1, math.ceil((b - lo) / STEP)) + 1)
-            if any(abs(fc.evaluate(lo + j * STEP) - ref[j]) > tol for j in js):
-                k = pts.insert(was[0], was[1], options={'FAST'})
-                k.interpolation, k.easing, k.handle_left_type, k.handle_right_type = was[2:6]
-                k.handle_left, k.handle_right = was[6:]
-                fc.update()
+        while i < len(points) - 1:
+            key = points[i]
+            near_first = points[max(0, i - 2)].co.x
+            near_last = points[min(len(points) - 1, i + 2)].co.x
+            was = (key.co.x, key.co.y, key.interpolation, key.easing, key.handle_left_type, key.handle_right_type,
+                   tuple(key.handle_left), tuple(key.handle_right))
+            points.remove(key)
+            fcurve.update()
+            samples = range(max(0, int((near_first - first_frame) / STEP)),
+                            min(len(reference) - 1, math.ceil((near_last - first_frame) / STEP)) + 1)
+            if any(abs(fcurve.evaluate(first_frame + j * STEP) - reference[j]) > tolerance for j in samples):
+                key = points.insert(was[0], was[1], options={'FAST'})
+                key.interpolation, key.easing, key.handle_left_type, key.handle_right_type = was[2:6]
+                key.handle_left, key.handle_right = was[6:]
+                fcurve.update()
                 i += 1
             else:
                 removed += 1
     return bumps, clamped, removed
 
 
-def split_between(fcs):
+def split_between(fcurve_list):
     """A key halfway between every two. -> how many"""
-    n = 0
-    for fc in fcs:
-        keys = _keys(fc)
-        for f in [round((a.co.x + b.co.x) / 2) for a, b in zip(keys, keys[1:]) if b.co.x - a.co.x >= 2]:
-            n += curves.split(fc, f)
-    return n
+    added = 0
+    for fcurve in fcurve_list:
+        keys = _keys(fcurve)
+        halfways = [round((key.co.x + following.co.x) / 2) for key, following in zip(keys, keys[1:])
+                    if following.co.x - key.co.x >= 2]
+        for frame in halfways:
+            added += curves.split(fcurve, frame)
+    return added
 
 
-def split_here(fcs, frame):
+def split_here(fcurve_list, frame):
     """A key on every curve at frame, the motion unchanged. -> how many"""
-    return sum(curves.split(fc, frame) for fc in fcs)
+    return sum(curves.split(fcurve, frame) for fcurve in fcurve_list)
 
 
 # ---------------------------------------------------------------- stepped
@@ -122,22 +133,24 @@ def is_stepped(obj):
 
 def step(obj, every, keep):
     """Hold a pose every `every` frames, sampled from the smooth animation (kept aside the first time)."""
-    ad = obj.animation_data
+    anim = obj.animation_data
     if not is_stepped(obj):
-        backup = ad.action.copy()
-        backup.name = ad.action.name + " (smooth)"
+        backup = anim.action.copy()
+        backup.name = anim.action.name + " (smooth)"
         backup.use_fake_user = True
         obj[BACKUP] = backup.name
-    src = list(curves.action_fcurves(bpy.data.actions[obj[BACKUP]]))
-    span = curves.key_range(src)
-    if span is None:
+    smooth_curves = list(curves.action_fcurves(bpy.data.actions[obj[BACKUP]]))
+    keyed = curves.key_range(smooth_curves)
+    if keyed is None:
         return
-    lo, hi = int(round(span[0])), int(round(span[1]))
-    base = set(range(lo, hi + 1, max(1, every))) | {hi}
-    for s in src:
-        frames = sorted(base | ({int(round(k.co.x)) for k in s.keyframe_points} if keep else set()))
-        fc = curves.ensure_fcurve(obj, s.data_path, s.array_index, s.group.name if s.group else None)
-        curves.write_keys(fc, frames, [s.evaluate(f) for f in frames], 'CONSTANT')
+    first_frame, last_frame = int(round(keyed[0])), int(round(keyed[1]))
+    held_frames = set(range(first_frame, last_frame + 1, max(1, every))) | {last_frame}
+    for smooth in smooth_curves:
+        own_keys = {int(round(key.co.x)) for key in smooth.keyframe_points} if keep else set()
+        frames = sorted(held_frames | own_keys)
+        fcurve = curves.ensure_fcurve(obj, smooth.data_path, smooth.array_index,
+                                      smooth.group.name if smooth.group else None)
+        curves.write_keys(fcurve, frames, [smooth.evaluate(frame) for frame in frames], 'CONSTANT')
 
 
 def unstep(obj, keep):
@@ -147,13 +160,13 @@ def unstep(obj, keep):
     if keep:
         bpy.data.actions.remove(backup)
         return
-    ad = obj.animation_data
-    old, name = ad.action, ad.action.name
-    ad.action = backup
-    ad.action_slot = backup.slots[0]
+    anim = obj.animation_data
+    stepped, name = anim.action, anim.action.name
+    anim.action = backup
+    anim.action_slot = backup.slots[0]
     backup.use_fake_user = False
-    if old.users == 0:
-        bpy.data.actions.remove(old)
+    if stepped.users == 0:
+        bpy.data.actions.remove(stepped)
     backup.name = name
 
 
@@ -166,34 +179,35 @@ def change_fps(scene, fps):
         return
     start = scene.frame_start
 
-    def at(f):
-        return start + (f - start) * ratio
-    for act in bpy.data.actions:
-        for fc in curves.action_fcurves(act):
-            pts = list(fc.keyframe_points)
-            xs = [at(k.co.x) for k in pts]
-            if len({round(x) for x in xs}) == len(xs):   # whole frames, unless two keys would land on one
-                xs = [float(round(x)) for x in xs]
-            data = [(k.handle_left.x - k.co.x, k.handle_left.y, k.handle_right.x - k.co.x, k.handle_right.y) for k in pts]
-            for k, x, (lx, ly, rx, ry) in zip(pts, xs, data):
-                k.co.x = x
-                k.handle_left = (x + lx * ratio, ly)
-                k.handle_right = (x + rx * ratio, ry)
-            fc.update()
-    for m in scene.timeline_markers:
-        m.frame = int(round(at(m.frame)))
+    def scaled(frame):
+        return start + (frame - start) * ratio
+    for action in bpy.data.actions:
+        for fcurve in curves.action_fcurves(action):
+            points = list(fcurve.keyframe_points)
+            new_frames = [scaled(key.co.x) for key in points]
+            if len({round(frame) for frame in new_frames}) == len(new_frames):   # whole frames, unless two keys would land on one
+                new_frames = [float(round(frame)) for frame in new_frames]
+            handles = [(key.handle_left.x - key.co.x, key.handle_left.y, key.handle_right.x - key.co.x, key.handle_right.y)
+                       for key in points]
+            for key, frame, (left_offset, left_value, right_offset, right_value) in zip(points, new_frames, handles):
+                key.co.x = frame
+                key.handle_left = (frame + left_offset * ratio, left_value)
+                key.handle_right = (frame + right_offset * ratio, right_value)
+            fcurve.update()
+    for marker in scene.timeline_markers:
+        marker.frame = int(round(scaled(marker.frame)))
     for obj in scene.objects:
         for track in obj.animation_data.nla_tracks if obj.animation_data else []:
-            for strip in sorted(track.strips, key=lambda s: s.frame_start, reverse=ratio > 1):
-                a, b = at(strip.frame_start), at(strip.frame_end)
+            for strip in sorted(track.strips, key=lambda strip: strip.frame_start, reverse=ratio > 1):
+                new_start, new_end = scaled(strip.frame_start), scaled(strip.frame_end)
                 if ratio > 1:
-                    strip.frame_end, strip.frame_start = b, a
+                    strip.frame_end, strip.frame_start = new_end, new_start
                 else:
-                    strip.frame_start, strip.frame_end = a, b
-    for s in scene.sequence_editor.strips_all if scene.sequence_editor else []:
-        if hasattr(s, "frame_start"):
-            s.frame_start = int(round(at(s.frame_start)))
-    end, now = int(round(at(scene.frame_end))), int(round(at(scene.frame_current)))
+                    strip.frame_start, strip.frame_end = new_start, new_end
+    for strip in scene.sequence_editor.strips_all if scene.sequence_editor else []:
+        if hasattr(strip, "frame_start"):
+            strip.frame_start = int(round(scaled(strip.frame_start)))
+    end, now = int(round(scaled(scene.frame_end))), int(round(scaled(scene.frame_current)))
     scene.render.fps, scene.render.fps_base = int(fps), 1.0
     scene.frame_end = end
     scene.frame_set(now)
@@ -201,78 +215,112 @@ def change_fps(scene, fps):
 
 # ---------------------------------------------------------------- a section
 
-def _rewrite(fc, rows):
-    """Replace a curve's keys: rows of (frame, value, left handle, right handle, its types, interpolation, easing)."""
-    pts = fc.keyframe_points
-    pts.clear()
-    pts.add(len(rows))
-    for k, (x, y, left, right, types, interpolation, easing) in zip(pts, sorted(rows, key=lambda r: r[0])):
-        k.co = (x, y)
-        k.interpolation, k.easing = interpolation, easing
-        k.handle_left_type = k.handle_right_type = 'FREE'
-        k.handle_left, k.handle_right = left, right
-        k.handle_left_type, k.handle_right_type = types
-    fc.update()
+class KeyRow(NamedTuple):
+    """Everything about one key, to write it back changed."""
+    frame: float
+    value: float
+    handle_left: tuple
+    handle_right: tuple
+    handle_types: tuple   # (left, right)
+    interpolation: str
+    easing: str
 
 
-def _rows(fc):
-    return [(k.co.x, k.co.y, tuple(k.handle_left), tuple(k.handle_right), (k.handle_left_type, k.handle_right_type),
-             k.interpolation, k.easing) for k in _keys(fc)]
+def _rewrite(fcurve, rows):
+    """Replace a curve's keys with rows (KeyRow), in time order."""
+    points = fcurve.keyframe_points
+    points.clear()
+    points.add(len(rows))
+    for key, row in zip(points, sorted(rows, key=lambda row: row.frame)):
+        key.co = (row.frame, row.value)
+        key.interpolation, key.easing = row.interpolation, row.easing
+        key.handle_left_type = key.handle_right_type = 'FREE'
+        key.handle_left, key.handle_right = row.handle_left, row.handle_right
+        key.handle_left_type, key.handle_right_type = row.handle_types
+    fcurve.update()
 
 
-def retime(fcs, action, a, b, length):
-    """Make frames a..b last length frames. What comes after moves along; keys stay on whole frames."""
-    k, shift = length / (b - a), length - (b - a)
-
-    def at(x):
-        return x if x <= a else a + (x - a) * k if x <= b else x + shift
-    for fc in fcs:
-        done = {}
-        for x, y, left, right, types, ip, ease in _rows(fc):
-            to = at(x) if x <= a or x > b or abs(x - round(x)) > 0.01 else round(at(x))
-            grow = [(k if a < (x + s * 0.01) < b else 1.0) for s in (-1, 1)]
-            done[round(to, 2)] = (to, y, (to + (left[0] - x) * grow[0], left[1]), (to + (right[0] - x) * grow[1], right[1]), types, ip, ease)
-        _rewrite(fc, list(done.values()))   # (two keys squeezed onto one frame: the later one wins)
-    for m in action.pose_markers:
-        m.frame = round(at(m.frame))
+def _rows(fcurve):
+    """The curve's keys as KeyRows, in time order."""
+    return [KeyRow(key.co.x, key.co.y, tuple(key.handle_left), tuple(key.handle_right),
+                   (key.handle_left_type, key.handle_right_type), key.interpolation, key.easing)
+            for key in _keys(fcurve)]
 
 
-def reverse(fcs, a, b):
-    """Play frames a..b backwards."""
-    for fc in fcs:
-        rows = _rows(fc)
-        if not rows or rows[-1][0] < a or rows[0][0] > b:
+def retime(fcurve_list, action, first_frame, last_frame, length):
+    """Make frames first_frame..last_frame last `length` frames. What comes after moves along; keys stay on whole
+    frames."""
+    stretch, extra = length / (last_frame - first_frame), length - (last_frame - first_frame)
+
+    def moved(frame):
+        if frame <= first_frame:
+            return frame
+        if frame <= last_frame:
+            return first_frame + (frame - first_frame) * stretch
+        return frame + extra
+    for fcurve in fcurve_list:
+        by_frame = {}
+        for row in _rows(fcurve):
+            frame = row.frame
+            outside = frame <= first_frame or frame > last_frame or abs(frame - round(frame)) > 0.01
+            new_frame = moved(frame) if outside else round(moved(frame))
+            left_grow, right_grow = [(stretch if first_frame < (frame + side * 0.01) < last_frame else 1.0)
+                                     for side in (-1, 1)]
+            by_frame[round(new_frame, 2)] = row._replace(
+                frame=new_frame,
+                handle_left=(new_frame + (row.handle_left[0] - frame) * left_grow, row.handle_left[1]),
+                handle_right=(new_frame + (row.handle_right[0] - frame) * right_grow, row.handle_right[1]))
+        _rewrite(fcurve, list(by_frame.values()))   # (two keys squeezed onto one frame: the later one wins)
+    for marker in action.pose_markers:
+        marker.frame = round(moved(marker.frame))
+
+
+def reverse(fcurve_list, first_frame, last_frame):
+    """Play frames first_frame..last_frame backwards."""
+    mirror = first_frame + last_frame   # a frame f lands on mirror - f
+    for fcurve in fcurve_list:
+        rows = _rows(fcurve)
+        if not rows or rows[-1].frame < first_frame or rows[0].frame > last_frame:
             continue
-        for f in (a, b):   # so the curve is the same outside
-            curves.split(fc, f)
-        rows = _rows(fc)
-        inside = [r for r in rows if a - 0.01 <= r[0] <= b + 0.01]
-        keep = [r for r in rows if not a - 0.01 <= r[0] <= b + 0.01]
+        for frame in (first_frame, last_frame):   # so the curve is the same outside
+            curves.split(fcurve, frame)
+        rows = _rows(fcurve)
+        inside = [row for row in rows if first_frame - 0.01 <= row.frame <= last_frame + 0.01]
+        outside = [row for row in rows if not first_frame - 0.01 <= row.frame <= last_frame + 0.01]
         turned = []
-        for i, (x, y, left, right, types, ip, ease) in enumerate(inside):
-            to = a + b - x
+        for i, row in enumerate(inside):
             before = inside[i - 1] if i else None   # an interpolation belongs to the key it starts from
-            ip, ease = (before[5], {'EASE_IN': 'EASE_OUT', 'EASE_OUT': 'EASE_IN'}.get(before[6], before[6])) if before else inside[-1][5:]
-            turned.append((to, y, (a + b - right[0], right[1]), (a + b - left[0], left[1]), types[::-1], ip, ease))
-        _rewrite(fc, keep + turned)
+            if before is not None:
+                interpolation = before.interpolation
+                easing = {'EASE_IN': 'EASE_OUT', 'EASE_OUT': 'EASE_IN'}.get(before.easing, before.easing)
+            else:
+                interpolation, easing = inside[-1].interpolation, inside[-1].easing
+            turned.append(KeyRow(mirror - row.frame, row.value,
+                                 (mirror - row.handle_right[0], row.handle_right[1]),
+                                 (mirror - row.handle_left[0], row.handle_left[1]),
+                                 row.handle_types[::-1], interpolation, easing))
+        _rewrite(fcurve, outside + turned)
 
 
-def shift(fcs, d):
-    """Move keys d frames, but not a curve's first and last, nor one onto another. -> how many"""
-    n = 0
-    for fc in fcs:
-        rows = _rows(fc)
-        taken = {round(r[0], 2) for r in rows}
-        for i in (range(len(rows) - 2, 0, -1) if d > 0 else range(1, len(rows) - 1)):
-            x, y, left, right, *rest = rows[i]
-            if round(x + d, 2) in taken or not rows[0][0] < x + d < rows[-1][0]:
+def shift(fcurve_list, by):
+    """Move keys `by` frames, but not a curve's first and last, nor one onto another. -> how many"""
+    moved = 0
+    for fcurve in fcurve_list:
+        rows = _rows(fcurve)
+        taken = {round(row.frame, 2) for row in rows}
+        for i in (range(len(rows) - 2, 0, -1) if by > 0 else range(1, len(rows) - 1)):
+            row = rows[i]
+            new_frame = row.frame + by
+            if round(new_frame, 2) in taken or not rows[0].frame < new_frame < rows[-1].frame:
                 continue
-            taken.discard(round(x, 2))
-            taken.add(round(x + d, 2))
-            rows[i] = (x + d, y, (left[0] + d, left[1]), (right[0] + d, right[1]), *rest)
-            n += 1
-        _rewrite(fc, rows)
-    return n
+            taken.discard(round(row.frame, 2))
+            taken.add(round(new_frame, 2))
+            rows[i] = row._replace(frame=new_frame,
+                                   handle_left=(row.handle_left[0] + by, row.handle_left[1]),
+                                   handle_right=(row.handle_right[0] + by, row.handle_right[1]))
+            moved += 1
+        _rewrite(fcurve, rows)
+    return moved
 
 
 # ---------------------------------------------------------------- operators
@@ -286,6 +334,7 @@ class _KeysOp:
         return obj is not None and bool(curves.bone_fcurves(obj))
 
     def curves(self, context):
+        """The curves the card works on: the selected bones', or every bone's."""
         return curves.bone_fcurves(rig_of(context), context.window_manager.rigkit_keys.selected)
 
 
@@ -295,12 +344,13 @@ class RIGKIT_OT_keys_smooth(_KeysOp, bpy.types.Operator):
     bl_label = "Smooth Animation"
 
     def execute(self, context):
-        p = context.window_manager.rigkit_keys
-        fcs = self.curves(context)
-        n = sum(len(fc.keyframe_points) for fc in fcs)
-        done = [clean_curve(fc, p.bump / 100, p.overshoot, p.optimize, p.exact / 100, p.soften / 100) for fc in fcs]
-        b, o, r = (sum(d[i] for d in done) for i in range(3))
-        _said["smooth"] = "%d bumps, %d overshoots, keys %d → %d" % (b, o, n, n - r)
+        settings = context.window_manager.rigkit_keys
+        fcurve_list = self.curves(context)
+        key_count = sum(len(fcurve.keyframe_points) for fcurve in fcurve_list)
+        results = [clean_curve(fcurve, settings.bump / 100, settings.overshoot, settings.optimize,
+                               settings.exact / 100, settings.soften / 100) for fcurve in fcurve_list]
+        bumps, overshoots, removed = (sum(result[i] for result in results) for i in range(3))
+        _said["smooth"] = "%d bumps, %d overshoots, keys %d → %d" % (bumps, overshoots, key_count, key_count - removed)
         self.report({'INFO'}, _said["smooth"])
         return {'FINISHED'}
 
@@ -313,9 +363,9 @@ class RIGKIT_OT_keys_split(_KeysOp, bpy.types.Operator):
     here: bpy.props.BoolProperty()
 
     def execute(self, context):
-        fcs = self.curves(context)
-        n = split_here(fcs, context.scene.frame_current) if self.here else split_between(fcs)
-        self.report({'INFO'}, "Added %d keys" % n)
+        fcurve_list = self.curves(context)
+        added = split_here(fcurve_list, context.scene.frame_current) if self.here else split_between(fcurve_list)
+        self.report({'INFO'}, "Added %d keys" % added)
         return {'FINISHED'}
 
 
@@ -327,9 +377,9 @@ class RIGKIT_OT_keys_step(_KeysOp, bpy.types.Operator):
     action: bpy.props.EnumProperty(items=[('ON', "On", ""), ('OFF', "Back to smooth", ""), ('KEEP', "Keep steps", "")])
 
     def execute(self, context):
-        obj, p = rig_of(context), context.window_manager.rigkit_keys
+        obj, settings = rig_of(context), context.window_manager.rigkit_keys
         if self.action == 'ON':
-            step(obj, p.every, p.keep)
+            step(obj, settings.every, settings.keep)
         elif is_stepped(obj):
             unstep(obj, self.action == 'KEEP')
         return {'FINISHED'}
@@ -338,13 +388,14 @@ class RIGKIT_OT_keys_step(_KeysOp, bpy.types.Operator):
 class _SectionOp(_KeysOp):
     """On every part of the rig, with the modes its controls are in."""
     def section(self, context):
-        obj, p = rig_of(context), context.window_manager.rigkit_keys
-        a, b = section(obj, p)
-        if b - a < 1:
+        """-> (rig, first frame, last frame) of the section, or RuntimeError with what's wrong."""
+        obj, settings = rig_of(context), context.window_manager.rigkit_keys
+        first_frame, last_frame = section(obj, settings)
+        if last_frame - first_frame < 1:
             raise RuntimeError("The section has to end after it starts")
         if is_stepped(obj):
             raise RuntimeError("Go back to smooth first: stepped keys are made from your smooth ones")
-        return obj, a, b
+        return obj, first_frame, last_frame
 
 
 class RIGKIT_OT_keys_retime(_SectionOp, bpy.types.Operator):
@@ -354,15 +405,15 @@ class RIGKIT_OT_keys_retime(_SectionOp, bpy.types.Operator):
 
     def execute(self, context):
         try:
-            obj, a, b = self.section(context)
-        except RuntimeError as e:
-            self.report({'ERROR'}, str(e))
+            obj, first_frame, last_frame = self.section(context)
+        except RuntimeError as error:
+            self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
-        p = context.window_manager.rigkit_keys
-        new = p.length or b - a
-        retime(curves.fcurves(obj), obj.animation_data.action, a, b, new)
-        p.start, p.end, p.length = a, a + new, 0
-        self.report({'INFO'}, "%d frames → %d" % (b - a, new))
+        settings = context.window_manager.rigkit_keys
+        new_length = settings.length or last_frame - first_frame
+        retime(curves.fcurves(obj), obj.animation_data.action, first_frame, last_frame, new_length)
+        settings.start, settings.end, settings.length = first_frame, first_frame + new_length, 0
+        self.report({'INFO'}, "%d frames → %d" % (last_frame - first_frame, new_length))
         return {'FINISHED'}
 
 
@@ -373,12 +424,12 @@ class RIGKIT_OT_keys_reverse(_SectionOp, bpy.types.Operator):
 
     def execute(self, context):
         try:
-            obj, a, b = self.section(context)
-        except RuntimeError as e:
-            self.report({'ERROR'}, str(e))
+            obj, first_frame, last_frame = self.section(context)
+        except RuntimeError as error:
+            self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
-        reverse(curves.bone_fcurves(obj), a, b)
-        self.report({'INFO'}, "Frames %d to %d play backwards" % (a, b))
+        reverse(curves.bone_fcurves(obj), first_frame, last_frame)
+        self.report({'INFO'}, "Frames %d to %d play backwards" % (first_frame, last_frame))
         return {'FINISHED'}
 
 
@@ -397,8 +448,8 @@ class RIGKIT_OT_keys_shift(_KeysOp, bpy.types.Operator):
         if is_stepped(obj):
             self.report({'ERROR'}, "Go back to smooth first: stepped keys are made from your smooth ones")
             return {'CANCELLED'}
-        n = shift(curves.bone_fcurves(obj, True), self.by)
-        self.report({'INFO'}, "%s by %d" % ("Later" if self.by > 0 else "Earlier", abs(self.by)) if n else "No room to shift")
+        moved = shift(curves.bone_fcurves(obj, True), self.by)
+        self.report({'INFO'}, "%s by %d" % ("Later" if self.by > 0 else "Earlier", abs(self.by)) if moved else "No room to shift")
         return {'FINISHED'}
 
 
@@ -445,45 +496,48 @@ class RigKitKeys(bpy.types.PropertyGroup):
 
 
 def _nudge(name):
-    def run(d):
-        p = bpy.context.window_manager.rigkit_keys
-        setattr(p, name, getattr(p, name) + d)
+    """A stepper's action: add its step to the setting `name`."""
+    def run(change):
+        settings = bpy.context.window_manager.rigkit_keys
+        setattr(settings, name, getattr(settings, name) + change)
         hud.tag_redraw()
     return run
 
 
 def _flip(name):
+    """A switch's action: turn the setting `name` on or off."""
     def run():
-        p = bpy.context.window_manager.rigkit_keys
-        setattr(p, name, not getattr(p, name))
+        settings = bpy.context.window_manager.rigkit_keys
+        setattr(settings, name, not getattr(settings, name))
     return run
 
 
-def section(obj, p):
-    """The frames to work on: what was set, or the whole animation."""
-    if p.end > p.start:
-        return p.start, p.end
-    span = curves.key_range(curves.bone_fcurves(obj)) or (0, 0)
-    return math.floor(span[0]), math.ceil(span[1])
+def section(obj, settings):
+    """The frames to work on, (first, last): what was set, or the whole animation."""
+    if settings.end > settings.start:
+        return settings.start, settings.end
+    keyed = curves.key_range(curves.bone_fcurves(obj)) or (0, 0)
+    return math.floor(keyed[0]), math.ceil(keyed[1])
 
 
 def _mark(which):
     """Start or end the section on this frame."""
     def run():
-        p, f, obj = bpy.context.window_manager.rigkit_keys, bpy.context.scene.frame_current, rig_of(bpy.context)
-        a, b = section(obj, p)
+        settings, frame, obj = bpy.context.window_manager.rigkit_keys, bpy.context.scene.frame_current, rig_of(bpy.context)
+        first_frame, last_frame = section(obj, settings)
         if which == "start":
-            a, b = f, b if b > f else f + 1
+            first_frame, last_frame = frame, last_frame if last_frame > frame else frame + 1
         else:
-            a, b = a if a < f else f - 1, f
-        p.start, p.end, p.length = a, b, 0
+            first_frame, last_frame = first_frame if first_frame < frame else frame - 1, frame
+        settings.start, settings.end, settings.length = first_frame, last_frame, 0
     return run
 
 
-def _longer(d):
-    p, obj = bpy.context.window_manager.rigkit_keys, rig_of(bpy.context)
-    a, b = section(obj, p)
-    p.length = max(1, (p.length or b - a) + d)
+def _longer(change):
+    """The Length stepper: the section's new length, `change` frames longer."""
+    settings, obj = bpy.context.window_manager.rigkit_keys, rig_of(bpy.context)
+    first_frame, last_frame = section(obj, settings)
+    settings.length = max(1, (settings.length or last_frame - first_frame) + change)
     hud.tag_redraw()
 
 
@@ -495,19 +549,78 @@ _NAMES = {"location": "Move", "rotation_euler": "Turn", "rotation_quaternion": "
           "rotation_axis_angle": "Turn (axis)", "scale": "Size"}
 
 
-def _busiest(obj, pb):
+def _key_coords(fcurve):
+    """-> (frames, values) of the curve's keys, read in one go."""
+    coords = [0.0] * (2 * len(fcurve.keyframe_points))
+    fcurve.keyframe_points.foreach_get("co", coords)
+    return coords[0::2], coords[1::2]
+
+
+def _busiest(obj, pose_bone):
     """The bone's curve that moves the most: the one the card shows and edits."""
-    best, span = None, 0.0
-    for fc in curves.fcurves(obj):
-        n = len(fc.keyframe_points)
-        if n < 2 or curves.bone_of(fc) != pb.name:
+    best, best_reach = None, 0.0
+    for fcurve in curves.fcurves(obj):
+        if len(fcurve.keyframe_points) < 2 or curves.bone_of(fcurve) != pose_bone.name:
             continue
-        co = [0.0] * (2 * n)
-        fc.keyframe_points.foreach_get("co", co)
-        reach = (max(co[1::2]) - min(co[1::2])) / (1.0 if "location" in fc.data_path else 2.0)
-        if best is None or reach > span:
-            best, span = fc, reach
+        _frames, values = _key_coords(fcurve)
+        reach = (max(values) - min(values)) / (1.0 if "location" in fcurve.data_path else 2.0)
+        if best is None or reach > best_reach:
+            best, best_reach = fcurve, reach
     return best
+
+
+class GraphView(NamedTuple):
+    """The curve the Keys graph showed last, and the frames and values its box spans."""
+    action: object        # the curve's owner (an Action), to find the curve again
+    data_path: str
+    array_index: int
+    first_frame: float
+    last_frame: float
+    low: float
+    high: float
+
+
+class FrozenView(NamedTuple):
+    """The graph's box while a key is held: it doesn't refit, so the key stays under the mouse."""
+    fcurve: object
+    first_frame: float
+    last_frame: float
+    low: float
+    high: float
+
+
+class GraphZoom(NamedTuple):
+    """What the wheel zoomed the graph to."""
+    channel: tuple        # (data_path, array_index): another channel shows the whole curve again
+    frames: tuple         # (first, last)
+    values: Optional[tuple]   # (low, high), or None: fit the values to the frames shown
+
+
+class KeyOnChannel(NamedTuple):
+    """One channel's key that moves with the held one, as it was at the press."""
+    fcurve: object
+    index: int            # in fcurve.keyframe_points
+    coords: tuple
+    handle_left: tuple
+    handle_right: tuple
+
+
+@dataclass
+class HeldKey:
+    """What a drag on a key remembers."""
+    index: int            # of the key in the shown curve
+    fcurve: object        # the shown curve: the only one whose value changes
+    group: list           # KeyOnChannel: the bone's keys on that frame, all moving in time together
+    frame_at_press: float
+    value_at_press: float
+    frame_low: float      # it stays between the neighbouring keys of every channel it moves
+    frame_high: float
+    obj: object
+    frame_scale: float    # frames across the graph at the press: the graph growing doesn't speed the key up
+    value_scale: float    # values up the graph at the press
+    gain: float = 1.0     # 0.1 while Shift is held
+    anchor: tuple = (0.0, 0.0, 0.0, 0.0)   # (across, up, frame change, value change) where the gain last changed
+    last_change: tuple = (0.0, 0.0)   # (frame change, value change) of the last move
 
 
 class KeyGraph:
@@ -519,87 +632,100 @@ class KeyGraph:
     channel of the bone). Esc or right-click while dragging: put it back. One undo step per drag.
 
     While a key is held the graph's frame and value range stay as they were at the press, so the key stays under
-    the mouse, and only that key's F-Curves are touched on each mouse move."""
+    the mouse, and only that key's F-Curves are touched on each mouse move.
+
+    The mouse comes in as `across, up`: 0..1 inside the graph's rect, from its left / bottom."""
 
     PICK = 9.0   # pixels: how near a key a press must be to take it
 
     def __init__(self):
-        self.hold = None      # what a drag on a key remembers
+        self.hold = None      # HeldKey while a key is dragged
         self.scrub = None     # (first frame, last frame) while scrubbing
-        self.view = None      # the frozen (curve, first frame, last frame, low, high) while a key is held
+        self.frozen = None    # FrozenView while a key is held
+        self.shown = None     # GraphView: what the last picture showed
         self.last_press = 0.0
         self.said = ""
-        self.zoom = None      # (channel, (first, last frame), (low, high) or None = fit): the wheel's zoom
+        self.zoom = None      # GraphZoom, or None: the whole curve
 
     # ---- what the card shows
 
-    def picture(self, obj, pb, scene):
+    def picture(self, obj, pose_bone, scene):
         """(its line, its keys, the playhead), all in 0..1, and the channel's name."""
-        fc = self._fc() if self.view is not None else _busiest(obj, pb)
-        if fc is None:
+        fcurve = self._shown_fcurve() if self.frozen is not None else _busiest(obj, pose_bone)
+        if fcurve is None:
             return [], [], None, ""
-        n = len(fc.keyframe_points)
-        co = [0.0] * (2 * n)
-        fc.keyframe_points.foreach_get("co", co)
-        xs, ys = co[0::2], co[1::2]
-        chan = (fc.data_path, fc.array_index)
-        if self.zoom is not None and self.zoom[0] != chan:
+        key_count = len(fcurve.keyframe_points)
+        frames, values = _key_coords(fcurve)
+        channel = (fcurve.data_path, fcurve.array_index)
+        if self.zoom is not None and self.zoom.channel != channel:
             self.zoom = None   # another bone or channel: the whole curve again
-        if self.view is not None:
-            _fc, a, b, lo, hi = self.view
+        if self.frozen is not None:
+            first_frame, last_frame, low, high = self.frozen[1:]
         else:
-            a, b = min(xs), max(xs)
-            if b <= a:
+            first_frame, last_frame = min(frames), max(frames)
+            if last_frame <= first_frame:
                 return [], [], None, ""
             if self.zoom is not None:
-                a, b = self.zoom[1]
-            if self.zoom is not None and self.zoom[2] is not None:
-                lo, hi = self.zoom[2]
+                first_frame, last_frame = self.zoom.frames
+            if self.zoom is not None and self.zoom.values is not None:
+                low, high = self.zoom.values
             else:   # the values fit what is shown (zoomed in on time, the curve grows to fill the graph)
-                raw = [fc.evaluate(a + (b - a) * i / 128.0) for i in range(129)]
-                seen = [y for x, y in zip(xs, ys) if a <= x <= b]
-                lo, hi = min(raw + seen), max(raw + seen)
-                pad = (hi - lo) * 0.06
-                lo, hi = lo - pad, hi + pad
-        size = hi - lo
-        norm = (lambda v: (v - lo) / size) if size > 1e-6 else (lambda v: 0.5)
-        if self.view is not None or (self.zoom is not None and self.zoom[2] is not None):
-            raw = [fc.evaluate(a + (b - a) * i / 128.0) for i in range(129)]
-        line = [(i / 128.0, norm(y)) for i, y in enumerate(raw)]
+                samples = self._samples(fcurve, first_frame, last_frame)
+                seen = [value for frame, value in zip(frames, values) if first_frame <= frame <= last_frame]
+                low, high = min(samples + seen), max(samples + seen)
+                margin = (high - low) * 0.06
+                low, high = low - margin, high + margin
+        value_span = high - low
+        to_up = (lambda value: (value - low) / value_span) if value_span > 1e-6 else (lambda value: 0.5)
+        if self.frozen is not None or (self.zoom is not None and self.zoom.values is not None):
+            samples = self._samples(fcurve, first_frame, last_frame)
+        line = [(i / 128.0, to_up(value)) for i, value in enumerate(samples)]
         now = scene.frame_current
-        keys = [((x - a) / (b - a), norm(v), abs(x - now) < 0.5) for x, v in zip(xs, ys)] if n <= 150 else []
-        self.shown = (fc.id_data, fc.data_path, fc.array_index, a, b, lo, hi)
-        prop = fc.data_path.rsplit(".", 1)[-1]
-        name = "%s %s" % (_NAMES.get(prop, prop), _AXES[fc.array_index] if fc.array_index < 4 else fc.array_index)
-        return line, keys, (now - a) / (b - a) if a <= now <= b else None, name
+        frame_span = last_frame - first_frame
+        keys = [((frame - first_frame) / frame_span, to_up(value), abs(frame - now) < 0.5)
+                for frame, value in zip(frames, values)] if key_count <= 150 else []
+        self.shown = GraphView(fcurve.id_data, fcurve.data_path, fcurve.array_index, first_frame, last_frame, low, high)
+        prop = fcurve.data_path.rsplit(".", 1)[-1]
+        axis = _AXES[fcurve.array_index] if fcurve.array_index < 4 else fcurve.array_index
+        name = "%s %s" % (_NAMES.get(prop, prop), axis)
+        playhead = (now - first_frame) / frame_span if first_frame <= now <= last_frame else None
+        return line, keys, playhead, name
 
-    def _fc(self):
-        sh = getattr(self, "shown", None)
-        if sh is None:
+    @staticmethod
+    def _samples(fcurve, first_frame, last_frame):
+        """The curve's value at 129 even steps from first_frame to last_frame: the drawn line."""
+        return [fcurve.evaluate(first_frame + (last_frame - first_frame) * i / 128.0) for i in range(129)]
+
+    def _shown_fcurve(self):
+        """The curve the last picture showed, found again (None if it's gone)."""
+        shown = self.shown
+        if shown is None:
             return None
-        act, path, index = sh[:3]
         try:
-            for fc in curves.action_fcurves(act) if isinstance(act, bpy.types.Action) else ():
-                if fc.data_path == path and fc.array_index == index:
-                    return fc
+            if isinstance(shown.action, bpy.types.Action):
+                for fcurve in curves.action_fcurves(shown.action):
+                    if fcurve.data_path == shown.data_path and fcurve.array_index == shown.array_index:
+                        return fcurve
         except Exception:
             pass
         obj = rig_of(bpy.context)
-        return next((fc for fc in curves.fcurves(obj) if fc.data_path == path and fc.array_index == index), None) \
-            if obj is not None else None
+        if obj is None:
+            return None
+        return next((fcurve for fcurve in curves.fcurves(obj)
+                     if fcurve.data_path == shown.data_path and fcurve.array_index == shown.array_index), None)
 
-    def lit(self, keys, mouse, rect, s):
+    def lit(self, keys, mouse, rect, scale):
         """Index of the key to light: the held one, else the one under the mouse."""
         if self.hold is not None:
-            return self.hold["i"]
+            return self.hold.index
         if mouse is None:
             return None
-        x0, y0, w, h = rect
-        best, near = None, self.PICK * s
-        for i, (a, b, _here) in enumerate(keys):
-            d = math.hypot(x0 + a * w - mouse[0], y0 + b * h - mouse[1])
-            if d < near:
-                best, near = i, d
+        left, bottom, width, height = rect
+        best, best_distance = None, self.PICK * scale
+        for i, (across, up, _is_now) in enumerate(keys):
+            distance = math.hypot(left + across * width - mouse[0], bottom + up * height - mouse[1])
+            if distance < best_distance:
+                best, best_distance = i, distance
         return best
 
     def readout(self):
@@ -608,171 +734,173 @@ class KeyGraph:
 
     # ---- the mouse
 
-    def wheel(self, context, event, u, v, d):
+    def wheel(self, context, event, across, up, wheel_step):
         """Wheel: zoom the time around the mouse (the values follow). Ctrl+wheel: zoom the values only.
-        Shift+wheel: slide along the time. Zoomed all the way out: the whole curve again."""
-        sh = getattr(self, "shown", None)
-        fc = self._fc()
-        if sh is None or fc is None or self.hold is not None:
+        Shift+wheel: slide along the time. Zoomed all the way out: the whole curve again.
+        wheel_step: 1 = wheel up (in), -1 = wheel down (out)."""
+        shown = self.shown
+        fcurve = self._shown_fcurve()
+        if shown is None or fcurve is None or self.hold is not None:
             return
-        _act, path, index, a, b, lo, hi = sh
-        n = len(fc.keyframe_points)
-        co = [0.0] * (2 * n)
-        fc.keyframe_points.foreach_get("co", co)
-        A, Bf = min(co[0::2]), max(co[0::2])
-        full = max(Bf - A, 1.0)
-        u, v = max(0.0, min(1.0, u)), max(0.0, min(1.0, v))
-        k = 0.8 if d > 0 else 1.25
-        vals = self.zoom[2] if self.zoom is not None else None
+        first_frame, last_frame, low, high = shown.first_frame, shown.last_frame, shown.low, shown.high
+        frames, _values = _key_coords(fcurve)
+        curve_first, curve_last = min(frames), max(frames)
+        whole_span = max(curve_last - curve_first, 1.0)
+        across, up = max(0.0, min(1.0, across)), max(0.0, min(1.0, up))
+        factor = 0.8 if wheel_step > 0 else 1.25
+        values = self.zoom.values if self.zoom is not None else None
         if event.ctrl:
-            mid = lo + v * (hi - lo)
-            vals = (mid - (mid - lo) * k, mid + (hi - mid) * k)
+            middle = low + up * (high - low)
+            values = (middle - (middle - low) * factor, middle + (high - middle) * factor)
         elif event.shift:
-            step = (b - a) * 0.15 * (-1 if d > 0 else 1)
-            a, b = a + step, b + step
+            slide = (last_frame - first_frame) * 0.15 * (-1 if wheel_step > 0 else 1)
+            first_frame, last_frame = first_frame + slide, last_frame + slide
         else:
-            f = a + u * (b - a)
-            a, b = f - (f - a) * k, f + (b - f) * k
-            if b - a < 4.0:   # no closer than four frames
-                a, b = f - 2.0, f + 2.0
-        if b - a >= full and not event.ctrl:   # all the way out: the whole curve, values fitted again
+            frame = first_frame + across * (last_frame - first_frame)
+            first_frame, last_frame = frame - (frame - first_frame) * factor, frame + (last_frame - frame) * factor
+            if last_frame - first_frame < 4.0:   # no closer than four frames
+                first_frame, last_frame = frame - 2.0, frame + 2.0
+        if last_frame - first_frame >= whole_span and not event.ctrl:   # all the way out: the whole curve, values fitted again
             self.zoom = None
             self.said = ""
             return
         # stay over the curve: no sliding off its ends further than a tenth of what is shown
-        over = (b - a) * 0.1
-        if a < A - over:
-            a, b = A - over, A - over + (b - a)
-        if b > Bf + over:
-            a, b = Bf + over - (b - a), Bf + over
-        self.zoom = ((path, index), (a, b), vals)
-        self.said = "Frames %d to %d" % (round(a), round(b))
+        overhang = (last_frame - first_frame) * 0.1
+        if first_frame < curve_first - overhang:
+            first_frame, last_frame = curve_first - overhang, curve_first - overhang + (last_frame - first_frame)
+        if last_frame > curve_last + overhang:
+            first_frame, last_frame = curve_last + overhang - (last_frame - first_frame), curve_last + overhang
+        self.zoom = GraphZoom((shown.data_path, shown.array_index), (first_frame, last_frame), values)
+        self.said = "Frames %d to %d" % (round(first_frame), round(last_frame))
 
-    def _value_text(self, fc, v):
-        if "rotation_euler" in fc.data_path:
-            return "%.1f°" % math.degrees(v)
-        return "%.3f" % v
+    def _value_text(self, fcurve, value):
+        if "rotation_euler" in fcurve.data_path:
+            return "%.1f°" % math.degrees(value)
+        return "%.3f" % value
 
-    def press(self, context, event, u, v, rect, s):
-        fc = self._fc()
-        sh = getattr(self, "shown", None)
-        if fc is None or sh is None:
+    def press(self, context, event, across, up, rect, scale):
+        """Take the key under the mouse, or delete it (Alt), add one (double-click) or start scrubbing."""
+        fcurve = self._shown_fcurve()
+        shown = self.shown
+        if fcurve is None or shown is None:
             return
-        _act, _path, _index, a, b, lo, hi = sh
-        x0, y0, w, h = rect
-        n = len(fc.keyframe_points)
-        co = [0.0] * (2 * n)
-        fc.keyframe_points.foreach_get("co", co)
-        size = (hi - lo) or 1.0
-        pick, near = None, self.PICK * s
-        for i in range(n):
-            px = x0 + (co[2 * i] - a) / (b - a) * w
-            py = y0 + (co[2 * i + 1] - lo) / size * h
-            d = math.hypot(px - event.mouse_region_x, py - event.mouse_region_y)
-            if d < near:
-                pick, near = i, d
+        first_frame, last_frame, low, high = shown.first_frame, shown.last_frame, shown.low, shown.high
+        left, bottom, width, height = rect
+        frames, values = _key_coords(fcurve)
+        value_span = (high - low) or 1.0
+        picked, best_distance = None, self.PICK * scale
+        for i, (key_frame, key_value) in enumerate(zip(frames, values)):
+            key_x = left + (key_frame - first_frame) / (last_frame - first_frame) * width
+            key_y = bottom + (key_value - low) / value_span * height
+            distance = math.hypot(key_x - event.mouse_region_x, key_y - event.mouse_region_y)
+            if distance < best_distance:
+                picked, best_distance = i, distance
         now = time.monotonic()
-        double = now - self.last_press < 0.35
+        is_double = now - self.last_press < 0.35
         self.last_press = now
-        frame = a + max(0.0, min(1.0, u)) * (b - a)
+        mouse_frame = first_frame + max(0.0, min(1.0, across)) * (last_frame - first_frame)
         obj = rig_of(context)
-        bone = curves.bone_of(fc)
-        if pick is not None and event.alt:
-            f = co[2 * pick]
-            gone = 0
-            for c in curves.bone_fcurves(obj):
-                if curves.bone_of(c) != bone:
+        bone = curves.bone_of(fcurve)
+        if picked is not None and event.alt:
+            frame = frames[picked]
+            deleted = 0
+            for channel in curves.bone_fcurves(obj):
+                if curves.bone_of(channel) != bone:
                     continue
-                kp = next((k for k in c.keyframe_points if abs(k.co[0] - f) < 0.5), None)
-                if kp is not None and len(c.keyframe_points) > 1:
-                    c.keyframe_points.remove(kp)
-                    c.update()
-                    gone += 1
+                key = next((key for key in channel.keyframe_points if abs(key.co[0] - frame) < 0.5), None)
+                if key is not None and len(channel.keyframe_points) > 1:
+                    channel.keyframe_points.remove(key)
+                    channel.update()
+                    deleted += 1
             self._changed(context, obj)
-            self.said = "Deleted the key on frame %d" % round(f) if gone else ""
+            self.said = "Deleted the key on frame %d" % round(frame) if deleted else ""
             _undo("Delete key")
             return
-        if pick is None and double:
-            f = round(frame)
-            added = sum(curves.split(c, f) for c in curves.bone_fcurves(obj) if curves.bone_of(c) == bone)
+        if picked is None and is_double:
+            frame = round(mouse_frame)
+            added = sum(curves.split(channel, frame) for channel in curves.bone_fcurves(obj)
+                        if curves.bone_of(channel) == bone)
             self._changed(context, obj)
-            self.said = "Key on frame %d" % f if added else ""
+            self.said = "Key on frame %d" % frame if added else ""
             _undo("Add key")
             return
-        if pick is None:
-            self.scrub = (a, b)
-            self._scrub(context, u)
+        if picked is None:
+            self.scrub = (first_frame, last_frame)
+            self._scrub(context, across)
             return
         # hold the key: the bone's keys on that frame move in time with it, the shown one also up and down
-        f0 = co[2 * pick]
+        frame_at_press = frames[picked]
         group = []
-        for c in curves.bone_fcurves(obj):
-            if curves.bone_of(c) != bone:
+        for channel in curves.bone_fcurves(obj):
+            if curves.bone_of(channel) != bone:
                 continue
-            for j, k in enumerate(c.keyframe_points):
-                if abs(k.co[0] - f0) < 0.5:
-                    group.append((c, j, tuple(k.co), tuple(k.handle_left), tuple(k.handle_right)))
+            for j, key in enumerate(channel.keyframe_points):
+                if abs(key.co[0] - frame_at_press) < 0.5:
+                    group.append(KeyOnChannel(channel, j, tuple(key.co), tuple(key.handle_left), tuple(key.handle_right)))
                     break
-        lo_f, hi_f = -math.inf, math.inf   # it stays between the neighbouring keys of every channel it moves
-        for c, j, _co, _l, _r in group:
-            kps = c.keyframe_points
-            if j > 0:
-                lo_f = max(lo_f, kps[j - 1].co[0] + 1.0)
-            if j < len(kps) - 1:
-                hi_f = min(hi_f, kps[j + 1].co[0] - 1.0)
-        self.view = (fc, a, b, lo, hi)
-        self.hold = {"i": pick, "fc": fc, "group": group, "f0": f0, "v0": co[2 * pick + 1], "u0": u, "v": v,
-                     "range": (lo_f, hi_f), "obj": obj, "gain": 1.0, "scale": (b - a, (hi - lo) or 1.0), "anchor": (u, v, 0.0, 0.0),
-                     "last": (0.0, 0.0)}
-        self.said = "Frame %d · %s" % (round(f0), self._value_text(fc, co[2 * pick + 1]))
+        frame_low, frame_high = -math.inf, math.inf   # it stays between the neighbouring keys of every channel it moves
+        for moving in group:
+            points = moving.fcurve.keyframe_points
+            if moving.index > 0:
+                frame_low = max(frame_low, points[moving.index - 1].co[0] + 1.0)
+            if moving.index < len(points) - 1:
+                frame_high = min(frame_high, points[moving.index + 1].co[0] - 1.0)
+        self.frozen = FrozenView(fcurve, first_frame, last_frame, low, high)
+        self.hold = HeldKey(index=picked, fcurve=fcurve, group=group, frame_at_press=frame_at_press,
+                            value_at_press=values[picked], frame_low=frame_low, frame_high=frame_high, obj=obj,
+                            frame_scale=last_frame - first_frame, value_scale=(high - low) or 1.0,
+                            anchor=(across, up, 0.0, 0.0))
+        self.said = "Frame %d · %s" % (round(frame_at_press), self._value_text(fcurve, values[picked]))
 
-    def _scrub(self, context, u):
-        a, b = self.scrub
-        f = int(round(a + max(0.0, min(1.0, u)) * (b - a)))
-        if context.scene.frame_current != f:
-            context.scene.frame_current = f
-        self.said = "Frame %d" % f
+    def _scrub(self, context, across):
+        first_frame, last_frame = self.scrub
+        frame = int(round(first_frame + max(0.0, min(1.0, across)) * (last_frame - first_frame)))
+        if context.scene.frame_current != frame:
+            context.scene.frame_current = frame
+        self.said = "Frame %d" % frame
 
-    def move(self, context, event, u, v):
+    def move(self, context, event, across, up):
+        """Scrub, or move the held key (and the bone's keys on its frame) with the mouse."""
         if self.scrub is not None:
-            self._scrub(context, u)
+            self._scrub(context, across)
             return
-        H = self.hold
-        if H is None:
+        held = self.hold
+        if held is None:
             return
-        _fc, a, b, lo, hi = self.view
+        frozen = self.frozen
         # Shift: ten times finer. When it goes down or up the drag carries on from where it is (no jump).
         gain = 0.1 if event.shift else 1.0
-        if gain != H["gain"]:
-            H["anchor"], H["gain"] = (u, v) + H["last"], gain
-        ua, va, dfa, dva = H["anchor"]
-        fs, vs = H["scale"]   # the press's scale: the graph growing to make room doesn't speed the key up
-        df, dv = dfa + (u - ua) * fs * gain, dva + (v - va) * vs * gain
+        if gain != held.gain:
+            held.anchor, held.gain = (across, up) + held.last_change, gain
+        anchor_across, anchor_up, anchor_frame_change, anchor_value_change = held.anchor
+        frame_change = anchor_frame_change + (across - anchor_across) * held.frame_scale * gain
+        value_change = anchor_value_change + (up - anchor_up) * held.value_scale * gain
         if event.ctrl:
-            df = 0.0
-        lo_f, hi_f = H["range"]
-        new_f = max(lo_f, min(hi_f, round(H["f0"] + df)))
-        H["last"] = (df, dv)
-        self._apply(H, new_f - H["f0"], dv)
+            frame_change = 0.0
+        new_frame = max(held.frame_low, min(held.frame_high, round(held.frame_at_press + frame_change)))
+        held.last_change = (frame_change, value_change)
+        self._apply(held, new_frame - held.frame_at_press, value_change)
         # pushed past an edge of the graph: the graph makes room, so the key stays in sight at that edge
-        val = H["v0"] + dv
-        self.view = (_fc, min(a, new_f), max(b, new_f), min(lo, val), max(hi, val))
-        self._changed(context, H["obj"])
-        self.said = "Frame %d · %s" % (round(new_f), self._value_text(H["fc"], H["v0"] + dv))
+        new_value = held.value_at_press + value_change
+        self.frozen = FrozenView(frozen.fcurve, min(frozen.first_frame, new_frame), max(frozen.last_frame, new_frame),
+                                 min(frozen.low, new_value), max(frozen.high, new_value))
+        self._changed(context, held.obj)
+        self.said = "Frame %d · %s" % (round(new_frame), self._value_text(held.fcurve, new_value))
 
     @staticmethod
-    def _apply(H, df, dv):
-        shown = H["fc"]
+    def _apply(held, frame_change, value_change):
+        """Put the held keys where the press left them, moved by frame_change (all) and value_change (the shown
+        channel only)."""
         touched = set()
-        for c, j, co, hl, hr in H["group"]:
-            k = c.keyframe_points[j]
-            dy = dv if c == shown else 0.0
-            k.co = (co[0] + df, co[1] + dy)
-            k.handle_left = (hl[0] + df, hl[1] + dy)
-            k.handle_right = (hr[0] + df, hr[1] + dy)
-            touched.add(c)
-        for c in touched:
-            c.update()
+        for moving in held.group:
+            key = moving.fcurve.keyframe_points[moving.index]
+            channel_value_change = value_change if moving.fcurve == held.fcurve else 0.0
+            key.co = (moving.coords[0] + frame_change, moving.coords[1] + channel_value_change)
+            key.handle_left = (moving.handle_left[0] + frame_change, moving.handle_left[1] + channel_value_change)
+            key.handle_right = (moving.handle_right[0] + frame_change, moving.handle_right[1] + channel_value_change)
+            touched.add(moving.fcurve)
+        for fcurve in touched:
+            fcurve.update()
 
     @staticmethod
     def _changed(context, obj):
@@ -785,13 +913,15 @@ class KeyGraph:
             pass
 
     def release(self, context, cancel):
-        H, self.hold, self.view, scrub, self.scrub = self.hold, None, None, self.scrub, None
-        if H is not None:
+        """Let go: cancel puts the held key back; a real change is one undo step."""
+        held, scrub = self.hold, self.scrub
+        self.hold, self.frozen, self.scrub = None, None, None
+        if held is not None:
             if cancel:
-                self._apply(H, 0.0, 0.0)
-                self._changed(context, H["obj"])
+                self._apply(held, 0.0, 0.0)
+                self._changed(context, held.obj)
                 self.said = ""
-            elif H["last"] != (0.0, 0.0):
+            elif held.last_change != (0.0, 0.0):
                 _undo("Edit key")
         elif scrub is not None:
             self.said = ""
@@ -808,68 +938,82 @@ def _undo(message):
 GRAPH = KeyGraph()
 
 
-def build(B, context):
+def build(builder, context):
     wm = context.window_manager
-    p = wm.rigkit_keys
+    settings = wm.rigkit_keys
     obj = rig_of(context)
-    ok = obj is not None and bool(curves.bone_fcurves(obj))
-    no = {} if ok else {"disabled": True}
-    scope = ("keys:scope", ((True, "Selected bones"), (False, "All bones")), p.selected, lambda v: setattr(p, "selected", v))
-    B.pages("keys:page", KEYS_PAGES, wm.rigkit_keys_page, lambda v: setattr(wm, "rigkit_keys_page", v))
+    has_keys = obj is not None and bool(curves.bone_fcurves(obj))
+    disabled = {} if has_keys else {"disabled": True}
+    scope = ("keys:scope", ((True, "Selected bones"), (False, "All bones")), settings.selected,
+             lambda value: setattr(settings, "selected", value))
+    builder.pages("keys:page", KEYS_PAGES, wm.rigkit_keys_page, lambda value: setattr(wm, "rigkit_keys_page", value))
     if wm.rigkit_keys_page == 'SMOOTH':
-        pb = context.active_pose_bone if obj is not None and context.active_object == obj else None
-        line, keys, now, chan = GRAPH.picture(obj, pb, context.scene) if ok and pb is not None else ([], [], None, "")
-        say = GRAPH.readout() if GRAPH.hold is not None or GRAPH.scrub is not None else ""
-        B.block((hud.plain(pb.name) + (" · " + (say or chan) if (say or chan) else "")) if pb is not None else "Keys",
-                240.0)
-        B.curve(line, keys, now, empty="No keys on this bone" if ok else "Select a rig with keys", edit=GRAPH,
-                key="graph:keys")
-        B.segmented(*scope)
-        B.block("Amount", 170.0)
-        B.steppers([("keys:bump", "Bumps", "%d%%" % p.bump, _nudge("bump"))])
-        B.steppers([("keys:exact", "Exact", "%d%%" % p.exact, _nudge("exact"))])
-        B.steppers([("keys:soften", "Soften", "%d%%" % p.soften, _nudge("soften"))])
-        B.block("Clean up", 196.0)
-        B.switch("keys:over", "Fix overshoot", p.overshoot, _flip("overshoot"))
-        B.switch("keys:opt", "Remove spare keys", p.optimize, _flip("optimize"))
-        B.buttons([("keys:smooth", "Smooth keys", ("op", "rig_kit.keys_smooth", {}), {"style": "primary"} if ok else no)])
-        B.note(_said["smooth"] or ("Drag a key on the graph: Shift finer, Ctrl only up / down. Double-click adds a "
-                                   "key, Alt-click deletes one. Wheel zooms (Ctrl: the values, Shift: slides)." if line else ""))
+        pose_bone = context.active_pose_bone if obj is not None and context.active_object == obj else None
+        if has_keys and pose_bone is not None:
+            line, keys, playhead, channel_name = GRAPH.picture(obj, pose_bone, context.scene)
+        else:
+            line, keys, playhead, channel_name = [], [], None, ""
+        readout = GRAPH.readout() if GRAPH.hold is not None or GRAPH.scrub is not None else ""
+        subtitle = readout or channel_name
+        title = (hud.plain(pose_bone.name) + (" · " + subtitle if subtitle else "")) if pose_bone is not None else "Keys"
+        builder.block(title, 240.0)
+        builder.curve(line, keys, playhead, empty="No keys on this bone" if has_keys else "Select a rig with keys",
+                      edit=GRAPH, key="graph:keys")
+        builder.segmented(*scope)
+        builder.block("Amount", 170.0)
+        builder.steppers([("keys:bump", "Bumps", "%d%%" % settings.bump, _nudge("bump"))])
+        builder.steppers([("keys:exact", "Exact", "%d%%" % settings.exact, _nudge("exact"))])
+        builder.steppers([("keys:soften", "Soften", "%d%%" % settings.soften, _nudge("soften"))])
+        builder.block("Clean up", 196.0)
+        builder.switch("keys:over", "Fix overshoot", settings.overshoot, _flip("overshoot"))
+        builder.switch("keys:opt", "Remove spare keys", settings.optimize, _flip("optimize"))
+        builder.buttons([("keys:smooth", "Smooth keys", ("op", "rig_kit.keys_smooth", {}),
+                          {"style": "primary"} if has_keys else disabled)])
+        builder.note(_said["smooth"] or ("Drag a key on the graph: Shift finer, Ctrl only up / down. Double-click adds a "
+                                         "key, Alt-click deletes one. Wheel zooms (Ctrl: the values, Shift: slides)."
+                                         if line else ""))
         return
     if wm.rigkit_keys_page == 'SECTION':
-        a, b = section(obj, p) if ok else (0, 0)
-        no = {} if ok else {"disabled": True}
-        B.block("Section", 200.0)
-        B.pair("Frames", "%d to %d" % (a, b) if ok else "none")
-        B.buttons([("keys:start", "Start here", _mark("start"), no), ("keys:end", "End here", _mark("end"), no)], cols=2)
-        B.buttons([("keys:all", "Whole animation", lambda: (setattr(p, "start", 0), setattr(p, "end", 0), setattr(p, "length", 0)), no)])
-        B.block("Its timing", 220.0)
-        B.steppers([("keys:length", "Length", "%d frames" % (p.length or b - a), _longer if ok else (lambda d: None))])
-        B.buttons([("keys:retime", "Retime", ("op", "rig_kit.keys_retime", {}),
-                    {"style": "primary"} if ok and p.length not in (0, b - a) else {"disabled": True})])
-        B.buttons([("keys:reverse", "Play it backwards", ("op", "rig_kit.keys_reverse", {}), no)])
-        B.block("Shift selected parts", 190.0)
-        B.buttons([("keys:shift:%d" % d, label, ("op", "rig_kit.keys_shift", {"by": d}), no)
-                   for d, label in ((-1, "1 earlier"), (1, "1 later"), (-2, "2 earlier"), (2, "2 later"))], cols=2)
-        B.note("Arms a frame or two behind the body give a hit its drag.")
+        first_frame, last_frame = section(obj, settings) if has_keys else (0, 0)
+        disabled = {} if has_keys else {"disabled": True}
+        builder.block("Section", 200.0)
+        builder.pair("Frames", "%d to %d" % (first_frame, last_frame) if has_keys else "none")
+        builder.buttons([("keys:start", "Start here", _mark("start"), disabled),
+                         ("keys:end", "End here", _mark("end"), disabled)], cols=2)
+        builder.buttons([("keys:all", "Whole animation",
+                          lambda: (setattr(settings, "start", 0), setattr(settings, "end", 0), setattr(settings, "length", 0)),
+                          disabled)])
+        builder.block("Its timing", 220.0)
+        builder.steppers([("keys:length", "Length", "%d frames" % (settings.length or last_frame - first_frame),
+                           _longer if has_keys else (lambda change: None))])
+        can_retime = has_keys and settings.length not in (0, last_frame - first_frame)
+        builder.buttons([("keys:retime", "Retime", ("op", "rig_kit.keys_retime", {}),
+                          {"style": "primary"} if can_retime else {"disabled": True})])
+        builder.buttons([("keys:reverse", "Play it backwards", ("op", "rig_kit.keys_reverse", {}), disabled)])
+        builder.block("Shift selected parts", 190.0)
+        builder.buttons([("keys:shift:%d" % by, label, ("op", "rig_kit.keys_shift", {"by": by}), disabled)
+                         for by, label in ((-1, "1 earlier"), (1, "1 later"), (-2, "2 earlier"), (2, "2 later"))], cols=2)
+        builder.note("Arms a frame or two behind the body give a hit its drag.")
         return
-    B.block("Add keys", 240.0)
-    B.segmented(*scope)
-    B.buttons([("keys:between", "Between keys", ("op", "rig_kit.keys_split", {"here": False}), no),
-               ("keys:here", "On this frame", ("op", "rig_kit.keys_split", {"here": True}), no)])
-    on = ok and is_stepped(obj)
-    B.block("Stepped · on" if on else "Stepped", 240.0 if on else 190.0)
-    B.steppers([("keys:every", "Hold", "%d frames" % p.every, _nudge("every"))])
-    B.switch("keys:keep", "Keep my key poses", p.keep, _flip("keep"))
-    B.buttons([("keys:smoothed", "Back to smooth", ("op", "rig_kit.keys_step", {"action": 'OFF'}), {"style": "primary"}),
-               ("keys:keepsteps", "Keep steps", ("op", "rig_kit.keys_step", {"action": 'KEEP'}), {})] if on else
-              [("keys:step", "Make it stepped", ("op", "rig_kit.keys_step", {"action": 'ON'}),
-                {"style": "primary"} if ok else no)], cols=2 if on else 1)
-    B.block("Frame rate", 196.0)
+    builder.block("Add keys", 240.0)
+    builder.segmented(*scope)
+    builder.buttons([("keys:between", "Between keys", ("op", "rig_kit.keys_split", {"here": False}), disabled),
+                     ("keys:here", "On this frame", ("op", "rig_kit.keys_split", {"here": True}), disabled)])
+    stepped = has_keys and is_stepped(obj)
+    builder.block("Stepped · on" if stepped else "Stepped", 240.0 if stepped else 190.0)
+    builder.steppers([("keys:every", "Hold", "%d frames" % settings.every, _nudge("every"))])
+    builder.switch("keys:keep", "Keep my key poses", settings.keep, _flip("keep"))
+    if stepped:
+        builder.buttons([("keys:smoothed", "Back to smooth", ("op", "rig_kit.keys_step", {"action": 'OFF'}), {"style": "primary"}),
+                         ("keys:keepsteps", "Keep steps", ("op", "rig_kit.keys_step", {"action": 'KEEP'}), {})], cols=2)
+    else:
+        builder.buttons([("keys:step", "Make it stepped", ("op", "rig_kit.keys_step", {"action": 'ON'}),
+                          {"style": "primary"} if has_keys else disabled)], cols=1)
+    builder.block("Frame rate", 196.0)
     fps = curves.scene_fps(context.scene)
-    B.segmented("keys:fps", [(f, str(f)) for f in FPS], round(fps) if abs(fps - round(fps)) < 0.01 else None,
-                {f: ("op", "rig_kit.keys_fps", {"fps": f}) for f in FPS})
-    B.text("The animation keeps the same timing.")
+    builder.segmented("keys:fps", [(rate, str(rate)) for rate in FPS], round(fps) if abs(fps - round(fps)) < 0.01 else None,
+                      {rate: ("op", "rig_kit.keys_fps", {"fps": rate}) for rate in FPS})
+    builder.text("The animation keeps the same timing.")
 
 
 class RIGKIT_PT_keys(bpy.types.Panel):
@@ -881,10 +1025,10 @@ class RIGKIT_PT_keys(bpy.types.Panel):
     bl_category = "Mastery"
 
     def draw(self, context):
-        p = context.window_manager.rigkit_keys
+        settings = context.window_manager.rigkit_keys
         col = self.layout.column(align=True)
         for name in ("selected", "bump", "exact", "soften", "overshoot", "optimize"):
-            col.prop(p, name)
+            col.prop(settings, name)
         col.operator("rig_kit.keys_smooth", text="Smooth", icon='SMOOTHCURVE')
         row = self.layout.row(align=True)
         row.operator("rig_kit.keys_split", text="Between keys").here = False

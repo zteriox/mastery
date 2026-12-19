@@ -40,20 +40,20 @@ type Pose = { turn: number, k: number, x: number, y: number } -- turn: 0 lies, 1
 export type Block = { frame: Frame, body: Frame, title: TextLabel, width: number, page: string?, shown: boolean }
 
 local function holder(parent: Instance, name: string): Frame
-	local f = Instance.new("Frame")
-	f.Name = name
-	f.BackgroundTransparency = 1
-	f.BorderSizePixel = 0
-	f.Parent = parent
-	return f
+	local frame = Instance.new("Frame")
+	frame.Name = name
+	frame.BackgroundTransparency = 1
+	frame.BorderSizePixel = 0
+	frame.Parent = parent
+	return frame
 end
 
 function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) -> ())
 	local self = setmetatable({}, Hud)
 	self.save = save
-	local at = setting("HudAt", {}) :: any
-	self.x, self.y = at.x or setting("HudX", 0) :: number, at.y or setting("HudY", 0) :: number
-	self.side = at.side or "" :: string -- "" lying, "L" or "R" standing at that wall
+	local kept = setting("HudAt", {}) :: any
+	self.x, self.y = kept.x or setting("HudX", 0) :: number, kept.y or setting("HudY", 0) :: number
+	self.side = kept.side or "" :: string -- "" lying, "L" or "R" standing at that wall
 	-- the swing: what is left of the way for turn, k, x, y (of the held spot) and how fast that changes, at the time start
 	self.swing = nil :: any
 	self.lean = nil :: any -- the side the open tile leaves the dock on: { way (1 up / right, -1 down / left), off, vel, start }
@@ -223,61 +223,61 @@ end
 
 -- The face of the dock or a tile, filling it. Only this turns: Studio draws no icon (Path2D) inside anything that is turned.
 function Hud:_plate(parent: GuiObject, corner: number, color: Color3): Frame
-	local f = Instance.new("Frame")
-	f.Name = "Plate"
-	f.AnchorPoint = Vector2.new(0.5, 0.5)
-	f.Position = UDim2.fromScale(0.5, 0.5)
-	f.Size = UDim2.fromScale(1, 1)
-	f.BackgroundColor3 = color
-	f.BorderSizePixel = 0
-	UI.corner(f, corner)
-	f.Parent = parent
-	return f
+	local frame = Instance.new("Frame")
+	frame.Name = "Plate"
+	frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	frame.Position = UDim2.fromScale(0.5, 0.5)
+	frame.Size = UDim2.fromScale(1, 1)
+	frame.BackgroundColor3 = color
+	frame.BorderSizePixel = 0
+	UI.corner(frame, corner)
+	frame.Parent = parent
+	return frame
 end
 
 -- A corner of the card: a small bow along it, seen when the mouse is there; the two right ones are always there, faintly.
 function Hud:_grip(right: boolean, top: boolean)
-	local g = Instance.new("TextButton")
-	g.Name = "Grip"
-	g.Text = ""
-	g.AutoButtonColor = false
-	g.BackgroundTransparency = 1
-	g.Size = UDim2.fromOffset(GRIP, GRIP)
-	g.AnchorPoint = Vector2.new(if right then 1 else 0, if top then 0 else 1)
-	g.ZIndex = 6
-	g.Parent = self.card
-	local pic = holder(g, "Bow")
-	pic.Size = UDim2.fromScale(1, 1)
-	local sx, sy, r = if right then 1 else -1, if top then -1 else 1, 7
-	local cx, cy = if right then GRIP - 5 - r else 5 + r, if top then 5 + r else GRIP - 5 - r
-	local pts = {}
+	local button = Instance.new("TextButton")
+	button.Name = "Grip"
+	button.Text = ""
+	button.AutoButtonColor = false
+	button.BackgroundTransparency = 1
+	button.Size = UDim2.fromOffset(GRIP, GRIP)
+	button.AnchorPoint = Vector2.new(if right then 1 else 0, if top then 0 else 1)
+	button.ZIndex = 6
+	button.Parent = self.card
+	local bow = holder(button, "Bow")
+	bow.Size = UDim2.fromScale(1, 1)
+	local sideX, sideY, radius = if right then 1 else -1, if top then -1 else 1, 7
+	local middleX, middleY = if right then GRIP - 5 - radius else 5 + radius, if top then 5 + radius else GRIP - 5 - radius
+	local points = {}
 	for i = 0, 6 do
-		local a = i / 12 * math.pi
-		table.insert(pts, { cx + sx * r * math.cos(a), cy + sy * r * math.sin(a) })
+		local angle = i / 12 * math.pi
+		table.insert(points, { middleX + sideX * radius * math.cos(angle), middleY + sideY * radius * math.sin(angle) })
 	end
-	local paint = UI.icon(pic, { pts }, C.dim, 1.5, GRIP)
-	local item = { button = g, right = right, top = top, paint = paint, pic = pic, hot = false }
+	local paint = UI.icon(bow, { points }, C.dim, 1.5, GRIP)
+	local item = { button = button, right = right, top = top, paint = paint, pic = bow, hot = false }
 	local function show()
 		local held = self.sizing and self.sizing.grip == item
-		pic.Visible = right or item.hot or held
+		bow.Visible = right or item.hot or held
 		paint(if item.hot or held then C.accent else C.line)
-		for _, p in ipairs(pic:GetChildren()) do
-			if p:IsA("Path2D") then
-				p.Thickness = if item.hot or held then 2.5 else 1.5
+		for _, path in ipairs(bow:GetChildren()) do
+			if path:IsA("Path2D") then
+				path.Thickness = if item.hot or held then 2.5 else 1.5
 			end
 		end
 	end
 	item.show = show
 	show()
-	g.MouseEnter:Connect(function()
+	button.MouseEnter:Connect(function()
 		item.hot = true
 		show()
 	end)
-	g.MouseLeave:Connect(function()
+	button.MouseLeave:Connect(function()
 		item.hot = false
 		show()
 	end)
-	g.InputBegan:Connect(function(input)
+	button.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			self:_size(item, input)
 		end
@@ -288,14 +288,14 @@ end
 -- Hold a corner: the card's width keeps to the mouse. A card in the middle over its dock grows on both sides, so its
 -- corner goes half as far as its width.
 function Hud:_size(grip: any, input: InputObject)
-	local mx = self:_mouse(input.Position)
-	local cw = self.card.Size.X.Offset
-	local middle = self.side == "" and math.abs(self.fade.Position.X.Offset + FADE_M + cw / 2 - (self.dockAt.x + self.dockAt.w / 2)) < 2
-	local d = { grip = grip, was = self.cardW, w = cw - 2 * PAD_X, mx = mx, most = self.cardMost or CARD_MIN,
+	local mouseX = self:_mouse(input.Position)
+	local cardWidth = self.card.Size.X.Offset
+	local middle = self.side == "" and math.abs(self.fade.Position.X.Offset + FADE_M + cardWidth / 2 - (self.dockAt.x + self.dockAt.w / 2)) < 2
+	local resize = { grip = grip, was = self.cardW, w = cardWidth - 2 * PAD_X, mx = mouseX, most = self.cardMost or CARD_MIN,
 		way = (if grip.right then 1 else -1) * (if middle then 2 else 1) }
-	self.sizing = d
-	for _, g in ipairs(self.grips) do
-		g.show()
+	self.sizing = resize
+	for _, otherGrip in ipairs(self.grips) do
+		otherGrip.show()
 	end
 	local sheet = Instance.new("TextButton")
 	sheet.Text = ""
@@ -306,8 +306,8 @@ function Hud:_size(grip: any, input: InputObject)
 	sheet.Parent = self.root
 	sheet.InputChanged:Connect(function(moved)
 		if moved.UserInputType == Enum.UserInputType.MouseMovement then
-			local w = d.w + (self:_mouse(moved.Position) - d.mx) * d.way
-			self.cardW = if w >= d.most then 0 else math.max(MIN_W, w) -- out all the way: its own width, for every tool
+			local width = resize.w + (self:_mouse(moved.Position) - resize.mx) * resize.way
+			self.cardW = if width >= resize.most then 0 else math.max(MIN_W, width) -- out all the way: its own width, for every tool
 			self.glide = true
 			self:layout()
 		end
@@ -316,8 +316,8 @@ function Hud:_size(grip: any, input: InputObject)
 		if sheet.Parent then
 			sheet:Destroy()
 			self.sizing = nil
-			for _, g in ipairs(self.grips) do
-				g.show()
+			for _, otherGrip in ipairs(self.grips) do
+				otherGrip.show()
 			end
 			self.save("CardW", self.cardW)
 			self.glide = true
@@ -345,14 +345,14 @@ function Hud:_drag(handle: GuiObject)
 		if handle == self.face and (input.Position.Y - handle.AbsolutePosition.Y) / self:_s() > PAD_T + 36 then
 			return
 		end
-		for _, t in ipairs(self.tools) do
-			local box = t.pageBox
-			if (t.hot and handle == self.dock) or (handle == self.face and box and t.id == self.openId
+		for _, tool in ipairs(self.tools) do
+			local box = tool.pageBox
+			if (tool.hot and handle == self.dock) or (handle == self.face and box and tool.id == self.openId
 				and input.Position.X >= box.AbsolutePosition.X and input.Position.X <= box.AbsolutePosition.X + box.AbsoluteSize.X) then
 				return -- a click on a tool or a page
 			end
 		end
-		local d = self:_grab(self:_mouse(input.Position))
+		local drag = self:_grab(self:_mouse(input.Position))
 		self.dragging = true -- no names of the tools that pass under the mouse
 		local sheet = Instance.new("TextButton")
 		sheet.Text = ""
@@ -363,7 +363,7 @@ function Hud:_drag(handle: GuiObject)
 		sheet.Parent = self.root
 		sheet.InputChanged:Connect(function(moved)
 			if moved.UserInputType == Enum.UserInputType.MouseMovement then
-				self:_dragTo(d, self:_mouse(moved.Position))
+				self:_dragTo(drag, self:_mouse(moved.Position))
 			end
 		end)
 		local function stop()
@@ -386,65 +386,65 @@ function Hud:_drag(handle: GuiObject)
 	end)
 end
 
-function Hud:_mouse(at: Vector3): (number, number)
-	local p = (Vector2.new(at.X, at.Y) - self.root.AbsolutePosition) / self:_s()
-	return p.X, p.Y
+function Hud:_mouse(position: Vector3): (number, number)
+	local inRoot = (Vector2.new(position.X, position.Y) - self.root.AbsolutePosition) / self:_s()
+	return inRoot.X, inRoot.Y
 end
 
 -- { edge of the view: how far the mouse is from it }, { edge: how close counts as near }
-function Hud:_walls(mx: number, my: number): ({ [string]: number }, { [string]: number })
-	local vw, vh = self.root.Size.X.Offset, self.root.Size.Y.Offset
-	local nx, ny = math.min(NEAR, vw * 0.2), math.min(NEAR, vh * 0.2)
-	return { L = mx, R = vw - mx, T = my, B = vh - my }, { L = nx, R = nx, T = ny, B = ny }
+function Hud:_walls(mouseX: number, mouseY: number): ({ [string]: number }, { [string]: number })
+	local viewW, viewH = self.root.Size.X.Offset, self.root.Size.Y.Offset
+	local nearX, nearY = math.min(NEAR, viewW * 0.2), math.min(NEAR, viewH * 0.2)
+	return { L = mouseX, R = viewW - mouseX, T = mouseY, B = viewH - mouseY }, { L = nearX, R = nearX, T = nearY, B = nearY }
 end
 
 -- What a drag remembers: the spot on the dock that is held (none: held by its card), and where it began.
-function Hud:_grab(mx: number, my: number): any
-	local b: Box = self.dockAt
-	local d = { offX = b.x - mx, offY = b.y - my, from = self:_walls(mx, my), left = {} } :: any
-	if mx >= b.x and mx <= b.x + b.w and my >= b.y and my <= b.y + b.h then
-		local u, v = (mx - b.x) / b.w, (my - b.y) / b.h
-		d.along, d.across = if self.side ~= "" then v else u, if self.side ~= "" then u else 1 - v
+function Hud:_grab(mouseX: number, mouseY: number): any
+	local dockBox: Box = self.dockAt
+	local drag = { offX = dockBox.x - mouseX, offY = dockBox.y - mouseY, from = self:_walls(mouseX, mouseY), left = {} } :: any
+	if mouseX >= dockBox.x and mouseX <= dockBox.x + dockBox.w and mouseY >= dockBox.y and mouseY <= dockBox.y + dockBox.h then
+		local acrossX, acrossY = (mouseX - dockBox.x) / dockBox.w, (mouseY - dockBox.y) / dockBox.h
+		drag.along, drag.across = if self.side ~= "" then acrossY else acrossX, if self.side ~= "" then acrossX else 1 - acrossY
 	end
-	return d
+	return drag
 end
 
 -- { edge: how far the dock sticks out from the mouse towards it }
-function Hud:_held(d: any): { [string]: number }
-	local b: Box = self:_place().box
-	if not d.along then
-		return { L = -d.offX, R = b.w + d.offX, T = -d.offY, B = b.h + d.offY }
+function Hud:_held(drag: any): { [string]: number }
+	local dockBox: Box = self:_place().box
+	if not drag.along then
+		return { L = -drag.offX, R = dockBox.w + drag.offX, T = -drag.offY, B = dockBox.h + drag.offY }
 	elseif self.side ~= "" then
-		return { L = d.across * b.w, R = (1 - d.across) * b.w, T = d.along * b.h, B = (1 - d.along) * b.h }
+		return { L = drag.across * dockBox.w, R = (1 - drag.across) * dockBox.w, T = drag.along * dockBox.h, B = (1 - drag.along) * dockBox.h }
 	end
-	return { L = d.along * b.w, R = (1 - d.along) * b.w, T = (1 - d.across) * b.h, B = d.across * b.h }
+	return { L = drag.along * dockBox.w, R = (1 - drag.along) * dockBox.w, T = (1 - drag.across) * dockBox.h, B = drag.across * dockBox.h }
 end
 
 -- Which way the dock goes with the mouse here, and the edge that turned it. An edge turns it when the mouse is near, or
 -- when the dock itself is pushed against it. In a corner the clearly nearer edge wins; near none, or with no clear
 -- winner, it stays as it is. An edge the drag began beside only counts once the mouse has left it, or goes for it.
-function Hud:_sideAt(d: any, mx: number, my: number): (string, string?)
-	local vw, vh = self.root.Size.X.Offset, self.root.Size.Y.Offset
-	local far, near = self:_walls(mx, my)
-	local held = self:_held(d)
+function Hud:_sideAt(drag: any, mouseX: number, mouseY: number): (string, string?)
+	local viewW, viewH = self.root.Size.X.Offset, self.root.Size.Y.Offset
+	local distance, near = self:_walls(mouseX, mouseY)
+	local held = self:_held(drag)
 	local meant = {} :: { [string]: boolean }
-	for e, dist in pairs(far) do
-		local pushed = math.min(held[e] - PUSH, REACH * (if e == "L" or e == "R" then vw else vh))
-		if dist > math.max(near[e], pushed) then
-			d.left[e] = true
+	for edge, dist in pairs(distance) do
+		local pushed = math.min(held[edge] - PUSH, REACH * (if edge == "L" or edge == "R" then viewW else viewH))
+		if dist > math.max(near[edge], pushed) then
+			drag.left[edge] = true
 		else
-			meant[e] = d.left[e] or d.from[e] - dist > 20
+			meant[edge] = drag.left[edge] or drag.from[edge] - dist > 20
 		end
 	end
-	local function wins(e: string, a: string, b: string): boolean
-		return meant[e] and (far[a] > near[a] or far[e] + CORNER <= far[a]) and (far[b] > near[b] or far[e] + CORNER <= far[b])
+	local function wins(edge: string, otherA: string, otherB: string): boolean
+		return meant[edge] and (distance[otherA] > near[otherA] or distance[edge] + CORNER <= distance[otherA]) and (distance[otherB] > near[otherB] or distance[edge] + CORNER <= distance[otherB])
 	end
-	local past = mx - vw / 2
+	local past = mouseX - viewW / 2
 	local half = if past < 0 then "L" else "R"
 	if self.side ~= "" then
-		local e = if wins("B", "L", "R") then "B" elseif wins("T", "L", "R") then "T" else nil
-		if e then
-			return "", e
+		local edge = if wins("B", "L", "R") then "B" elseif wins("T", "L", "R") then "T" else nil
+		if edge then
+			return "", edge
 		end
 		return if math.abs(past) < 20 then self.side else half, nil -- at the wall on the mouse's half of the view
 	end
@@ -456,146 +456,146 @@ end
 
 -- Put the dock where the mouse holds it. When it was pushed against an edge and turned there, it is already at that edge
 -- and waits for the mouse to catch up, or to go back.
-function Hud:_follow(d: any, mx: number, my: number)
-	local vw, vh = self.root.Size.X.Offset, self.root.Size.Y.Offset
-	local b: Box = self:_place().box
-	local x, y = mx + d.offX, my + d.offY
-	if d.along then
+function Hud:_follow(drag: any, mouseX: number, mouseY: number)
+	local viewW, viewH = self.root.Size.X.Offset, self.root.Size.Y.Offset
+	local dockBox: Box = self:_place().box
+	local x, y = mouseX + drag.offX, mouseY + drag.offY
+	if drag.along then
 		local standing = self.side ~= ""
-		x = mx - (if standing then d.across else d.along) * b.w
-		y = my - (if standing then d.along else 1 - d.across) * b.h
+		x = mouseX - (if standing then drag.across else drag.along) * dockBox.w
+		y = mouseY - (if standing then drag.along else 1 - drag.across) * dockBox.h
 	end
-	local e = d.ahead
-	if e then
-		local gap = if e == "L" then x elseif e == "R" then vw - x - b.w elseif e == "T" then y else vh - y - b.h
+	local edge = drag.ahead
+	if edge then
+		local gap = if edge == "L" then x elseif edge == "R" then viewW - x - dockBox.w elseif edge == "T" then y else viewH - y - dockBox.h
 		if gap <= REST then
-			d.ahead = nil
-		elseif e == "L" or e == "R" then
-			x = if e == "L" then REST else vw - REST - b.w
+			drag.ahead = nil
+		elseif edge == "L" or edge == "R" then
+			x = if edge == "L" then REST else viewW - REST - dockBox.w
 		else
-			y = if e == "T" then REST else vh - REST - b.h
+			y = if edge == "T" then REST else viewH - REST - dockBox.h
 		end
 	end
-	self.x, self.y = self:_stored({ x = x, y = y, w = b.w, h = b.h })
+	self.x, self.y = self:_stored({ x = x, y = y, w = dockBox.w, h = dockBox.h })
 end
 
-function Hud:_dragTo(d: any, mx: number, my: number)
-	local side, edge = self:_sideAt(d, mx, my)
-	local far, near = self:_walls(mx, my)
+function Hud:_dragTo(drag: any, mouseX: number, mouseY: number)
+	local side, edge = self:_sideAt(drag, mouseX, mouseY)
+	local distance, near = self:_walls(mouseX, mouseY)
 	if edge then
-		if not d.along then
-			d.along, d.across = 0.5, 0.5 -- held by the card, which goes elsewhere: the dock comes to the mouse
+		if not drag.along then
+			drag.along, drag.across = 0.5, 0.5 -- held by the card, which goes elsewhere: the dock comes to the mouse
 		end
-		d.from, d.left, d.turned = far, {}, far[edge]
-		d.ahead = if far[edge] > near[edge] then edge else nil
-	elseif d.ahead and far[d.ahead] > d.turned + PUSH then
-		d.ahead = nil -- pulled away again: back to the mouse
+		drag.from, drag.left, drag.turned = distance, {}, distance[edge]
+		drag.ahead = if distance[edge] > near[edge] then edge else nil
+	elseif drag.ahead and distance[drag.ahead] > drag.turned + PUSH then
+		drag.ahead = nil -- pulled away again: back to the mouse
 	elseif side == self.side then
-		self:_follow(d, mx, my)
+		self:_follow(drag, mouseX, mouseY)
 		self:layout()
 		return
 	end
-	local hold = Vector2.new(((d.along or 0.5) - 0.5) * self:_place().long, ((d.across or 0.5) - 0.5) * DOCK_H)
+	local hold = Vector2.new(((drag.along or 0.5) - 0.5) * self:_place().long, ((drag.across or 0.5) - 0.5) * DOCK_H)
 	self:_swing(function()
 		self.side = side
-		self:_follow(d, mx, my)
+		self:_follow(drag, mouseX, mouseY)
 	end, hold)
 end
 
 -- A place for the dock as it is remembered: from the middle of the edge it belongs to, y up.
-function Hud:_stored(b: Box): (number, number)
-	local vw, vh = self.root.Size.X.Offset, self.root.Size.Y.Offset
+function Hud:_stored(dockBox: Box): (number, number)
+	local viewW, viewH = self.root.Size.X.Offset, self.root.Size.Y.Offset
 	if self.side ~= "" then
-		return (if self.side == "L" then b.x else vw - b.x - b.w) - REST, vh / 2 - b.y - b.h / 2
+		return (if self.side == "L" then dockBox.x else viewW - dockBox.x - dockBox.w) - REST, viewH / 2 - dockBox.y - dockBox.h / 2
 	end
-	return b.x + b.w / 2 - vw / 2, vh - b.y - b.h - REST
+	return dockBox.x + dockBox.w / 2 - viewW / 2, viewH - dockBox.y - dockBox.h - REST
 end
 
 -- A critically damped spring after t seconds: what is left of the way, and its speed.
-local function spring(off: number, vel: number, t: number): (number, number)
-	if t >= STILL then
+local function spring(offset: number, velocity: number, seconds: number): (number, number)
+	if seconds >= STILL then
 		return 0, 0
 	end
-	local c, e = vel + SPRING * off, math.exp(-SPRING * math.max(t, 0))
-	return (off + c * t) * e, (vel - SPRING * c * t) * e
+	local carry, decay = velocity + SPRING * offset, math.exp(-SPRING * math.max(seconds, 0))
+	return (offset + carry * seconds) * decay, (velocity - SPRING * carry * seconds) * decay
 end
 
 -- From the dock's middle to a spot on it (X along it, Y across it towards its card) when it has turned this far.
-local function spotAt(turn: number, k: number, spot: Vector2): (number, number)
-	local c, s = math.cos(turn * math.pi / 2), math.sin(turn * math.pi / 2)
-	return k * (spot.X * c + spot.Y * s), k * (spot.X * s - spot.Y * c)
+local function spotAt(turn: number, scale: number, spot: Vector2): (number, number)
+	local cosTurn, sinTurn = math.cos(turn * math.pi / 2), math.sin(turn * math.pi / 2)
+	return scale * (spot.X * cosTurn + spot.Y * sinTurn), scale * (spot.X * sinTurn - spot.Y * cosTurn)
 end
 
 -- Where the dock belongs.
 function Hud:_place(): Place
-	local vw, vh = self.root.Size.X.Offset, self.root.Size.Y.Offset
-	local edge = 4
-	local function within(v: number, size: number, view: number): number
-		return math.clamp(v, edge, math.max(edge, view - edge - size))
+	local viewW, viewH = self.root.Size.X.Offset, self.root.Size.Y.Offset
+	local margin = 4
+	local function within(value: number, size: number, view: number): number
+		return math.clamp(value, margin, math.max(margin, view - margin - size))
 	end
 	local long, group = 20 - SLOT_GAP, nil
-	for _, t in ipairs(self.tools) do
-		long += SLOT + SLOT_GAP + (if group and t.group ~= group then SPLIT else 0)
-		group = t.group
+	for _, tool in ipairs(self.tools) do
+		long += SLOT + SLOT_GAP + (if group and tool.group ~= group then SPLIT else 0)
+		group = tool.group
 	end
 	local standing, left = self.side ~= "", self.side == "L"
-	local k = math.clamp(((if standing then vh else vw) - 2 * edge) / long, 0.3, 1)
+	local scale = math.clamp(((if standing then viewH else viewW) - 2 * margin) / long, 0.3, 1)
 	local box: Box
 	if standing then
-		local dw, dh = DOCK_H * k, long * k
-		box = { x = within(if left then REST + self.x else vw - REST - self.x - dw, dw, vw),
-			y = within(vh / 2 - self.y - dh / 2, dh, vh), w = dw, h = dh }
+		local dockW, dockH = DOCK_H * scale, long * scale
+		box = { x = within(if left then REST + self.x else viewW - REST - self.x - dockW, dockW, viewW),
+			y = within(viewH / 2 - self.y - dockH / 2, dockH, viewH), w = dockW, h = dockH }
 	else
-		local dw, dh = long * k, DOCK_H * k
-		box = { x = within(vw / 2 + self.x - dw / 2, dw, vw), y = within(vh - REST - self.y - dh, dh, vh), w = dw, h = dh }
+		local dockW, dockH = long * scale, DOCK_H * scale
+		box = { x = within(viewW / 2 + self.x - dockW / 2, dockW, viewW), y = within(viewH - REST - self.y - dockH, dockH, viewH), w = dockW, h = dockH }
 	end
-	return { box = box, k = k, long = long, turn = if standing then 1 else 0 }
+	return { box = box, k = scale, long = long, turn = if standing then 1 else 0 }
 end
 
 -- The dock as it is drawn now: in its place, or on the way there.
 function Hud:_pose(place: Place): Pose
-	local b = place.box
-	local x, y = b.x + b.w / 2, b.y + b.h / 2
-	local sw = self.swing
-	local t = if sw then os.clock() - sw.start else STILL
-	if t >= STILL then
+	local dockBox = place.box
+	local x, y = dockBox.x + dockBox.w / 2, dockBox.y + dockBox.h / 2
+	local swing = self.swing
+	local seconds = if swing then os.clock() - swing.start else STILL
+	if seconds >= STILL then
 		return { turn = place.turn, k = place.k, x = x, y = y }
 	end
-	local turn, k = place.turn + spring(sw.off.turn, sw.vel.turn, t), place.k + spring(sw.off.k, sw.vel.k, t)
-	local hx, hy = spotAt(place.turn, place.k, sw.hold)
-	local ox, oy = spotAt(turn, k, sw.hold)
-	x += hx + spring(sw.off.x, sw.vel.x, t) - ox
-	y += hy + spring(sw.off.y, sw.vel.y, t) - oy
+	local turn, scale = place.turn + spring(swing.off.turn, swing.vel.turn, seconds), place.k + spring(swing.off.k, swing.vel.k, seconds)
+	local heldX, heldY = spotAt(place.turn, place.k, swing.hold)
+	local heldNowX, heldNowY = spotAt(turn, scale, swing.hold)
+	x += heldX + spring(swing.off.x, swing.vel.x, seconds) - heldNowX
+	y += heldY + spring(swing.off.y, swing.vel.y, seconds) - heldNowY
 	-- no end of it leaves the view on the way
-	local c, s = math.abs(math.cos(turn * math.pi / 2)), math.abs(math.sin(turn * math.pi / 2))
-	local hw, hh = (c * place.long + s * DOCK_H) * k / 2 + 4, (s * place.long + c * DOCK_H) * k / 2 + 4
-	local vw, vh = self.root.Size.X.Offset, self.root.Size.Y.Offset
-	x = if vw > 2 * hw then math.clamp(x, hw, vw - hw) else vw / 2
-	y = if vh > 2 * hh then math.clamp(y, hh, vh - hh) else vh / 2
-	return { turn = turn, k = k, x = x, y = y }
+	local absCos, absSin = math.abs(math.cos(turn * math.pi / 2)), math.abs(math.sin(turn * math.pi / 2))
+	local halfW, halfH = (absCos * place.long + absSin * DOCK_H) * scale / 2 + 4, (absSin * place.long + absCos * DOCK_H) * scale / 2 + 4
+	local viewW, viewH = self.root.Size.X.Offset, self.root.Size.Y.Offset
+	x = if viewW > 2 * halfW then math.clamp(x, halfW, viewW - halfW) else viewW / 2
+	y = if viewH > 2 * halfH then math.clamp(y, halfH, viewH - halfH) else viewH / 2
+	return { turn = turn, k = scale, x = x, y = y }
 end
 
 -- Run change(), which gives the dock another place, and have it swing there from where it is drawn now. hold: the spot
 -- on it that keeps to the mouse, from its middle (along it, across it).
 function Hud:_swing(change: () -> (), hold: Vector2)
-	local now, sw = os.clock(), self.swing
-	local was: Pose = self:_pose(self:_place())
-	local vel = { turn = 0, k = 0, x = 0, y = 0 }
-	if sw then
-		for name in pairs(vel) do
-			local _, v = spring(sw.off[name], sw.vel[name], now - sw.start)
-			vel[name] = v
+	local now, swing = os.clock(), self.swing
+	local from: Pose = self:_pose(self:_place())
+	local velocity = { turn = 0, k = 0, x = 0, y = 0 }
+	if swing then
+		for name in pairs(velocity) do
+			local _, speed = spring(swing.off[name], swing.vel[name], now - swing.start)
+			velocity[name] = speed
 		end
 	end
 	change()
-	local to: Place = self:_place()
-	local b = to.box
-	local px, py = spotAt(was.turn, was.k, hold)
-	local qx, qy = spotAt(to.turn, to.k, hold)
-	local turned = was.turn ~= to.turn
-	local mine = { start = now, hold = hold, vel = vel, card = not turned, off = { turn = was.turn - to.turn, k = was.k - to.k,
-		x = was.x + px - (b.x + b.w / 2 + qx), y = was.y + py - (b.y + b.h / 2 + qy) } }
-	self.swing = mine
+	local target: Place = self:_place()
+	local dockBox = target.box
+	local heldX, heldY = spotAt(from.turn, from.k, hold)
+	local targetHeldX, targetHeldY = spotAt(target.turn, target.k, hold)
+	local turned = from.turn ~= target.turn
+	local newSwing = { start = now, hold = hold, vel = velocity, card = not turned, off = { turn = from.turn - target.turn, k = from.k - target.k,
+		x = from.x + heldX - (dockBox.x + dockBox.w / 2 + targetHeldX), y = from.y + heldY - (dockBox.y + dockBox.h / 2 + targetHeldY) } }
+	self.swing = newSwing
 	self:layout()
 	self:_run(STILL)
 end
@@ -609,12 +609,12 @@ function Hud:_run(seconds: number)
 	self.running = true
 	task.defer(function() -- after the caller has started its glides, or this frame would put them there at once
 		while self.gui.Parent do
-			local sw = self.swing
-			if sw and not sw.card and os.clock() - sw.start >= SWUNG then
-				sw.card = true
+			local swing = self.swing
+			if swing and not swing.card and os.clock() - swing.start >= SWUNG then
+				swing.card = true
 				self:layout(true) -- its card slides in
 			end
-			if sw and os.clock() - sw.start >= STILL then
+			if swing and os.clock() - swing.start >= STILL then
 				self.swing = nil
 			end
 			if os.clock() >= self.until_ then
@@ -637,11 +637,11 @@ end
 -- Remember where the dock really is, so dragging past an edge leaves no slack.
 function Hud:_settle()
 	self.x, self.y = self:_stored(self.dockAt)
-	local at = { x = self.x, y = self.y, side = self.side }
-	self.saving = at
+	local kept = { x = self.x, y = self.y, side = self.side }
+	self.saving = kept
 	task.delay(0.4, function() -- Studio stops for a moment to write a setting: not while the dock still moves
-		if self.saving == at then
-			self.save("HudAt", at)
+		if self.saving == kept then
+			self.save("HudAt", kept)
 		end
 	end)
 end
@@ -655,37 +655,37 @@ function Hud:reset()
 	self:_settle()
 end
 
-function Hud:setSize(k: number)
-	self.scale.Scale = k
-	self.save("HudSize", k)
+function Hud:setSize(scale: number)
+	self.scale.Scale = scale
+	self.save("HudSize", scale)
 	self:queue()
 end
 
 -- A tool on the dock. group starts a new group when it differs from the one before. Returns it, to add blocks to.
 function Hud:tool(id: string, name: string, icon: any, group: number)
 	local tool = { id = id, name = name, icon = icon, group = group, blocks = {} :: { Block }, page = "", pages = nil :: any }
-	local b = Instance.new("TextButton")
-	b.Name = id
-	b.Text = ""
-	b.AutoButtonColor = false
-	b.BackgroundTransparency = 1
-	b.BorderSizePixel = 0
-	b.Parent = self.dock
-	local plate = self:_plate(b, 10, C.btn)
+	local button = Instance.new("TextButton")
+	button.Name = id
+	button.Text = ""
+	button.AutoButtonColor = false
+	button.BackgroundTransparency = 1
+	button.BorderSizePixel = 0
+	button.Parent = self.dock
+	local plate = self:_plate(button, 10, C.btn)
 	plate.BackgroundTransparency = 1
-	local pic = holder(b, "Icon")
-	pic.AnchorPoint = Vector2.new(0.5, 0.5)
-	pic.Position = UDim2.new(0.5, 0, 0.5, -7)
-	pic.Size = UDim2.fromOffset(24, 24)
-	pic.ZIndex = 2
-	local paint = UI.icon(pic, icon, C.btnText, 1.7)
-	local big = holder(b, "BigIcon")
-	big.AnchorPoint = Vector2.new(0.5, 0.5)
-	big.Position = UDim2.new(0.5, 0, 0.5, -7)
-	big.Size = UDim2.fromOffset(27, 27)
-	big.ZIndex = 2
-	big.Visible = false
-	UI.icon(big, icon, C.mainText, 2)
+	local smallIcon = holder(button, "Icon")
+	smallIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+	smallIcon.Position = UDim2.new(0.5, 0, 0.5, -7)
+	smallIcon.Size = UDim2.fromOffset(24, 24)
+	smallIcon.ZIndex = 2
+	local paint = UI.icon(smallIcon, icon, C.btnText, 1.7)
+	local bigIcon = holder(button, "BigIcon")
+	bigIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+	bigIcon.Position = UDim2.new(0.5, 0, 0.5, -7)
+	bigIcon.Size = UDim2.fromOffset(27, 27)
+	bigIcon.ZIndex = 2
+	bigIcon.Visible = false
+	UI.icon(bigIcon, icon, C.mainText, 2)
 	local label = Instance.new("TextLabel") -- its name, always there
 	label.Name = "Label"
 	label.BackgroundTransparency = 1
@@ -697,7 +697,7 @@ function Hud:tool(id: string, name: string, icon: any, group: number)
 	label.Position = UDim2.new(0.5, 0, 1, -7)
 	label.Size = UDim2.new(1, 0, 0, 12)
 	label.ZIndex = 2
-	label.Parent = b
+	label.Parent = button
 	local content = holder(self.face, id)
 	content.Size = UDim2.fromScale(1, 1)
 	content.Visible = false
@@ -706,33 +706,33 @@ function Hud:tool(id: string, name: string, icon: any, group: number)
 	title:GetPropertyChangedSignal("TextBounds"):Connect(function()
 		self:queue() -- hidden text measures nothing, so a card is laid out again once it shows
 	end)
-	local t: any = tool
-	t.button, t.plate, t.pic, t.big, t.paint, t.content, t.hot, t.label = b, plate, pic, big, paint, content, false, label
-	table.insert(self.tools, t)
-	b.MouseEnter:Connect(function()
-		t.hot = true
+	local entry: any = tool
+	entry.button, entry.plate, entry.pic, entry.big, entry.paint, entry.content, entry.hot, entry.label = button, plate, smallIcon, bigIcon, paint, content, false, label
+	table.insert(self.tools, entry)
+	button.MouseEnter:Connect(function()
+		entry.hot = true
 		self:_draw(true)
 	end)
-	b.MouseLeave:Connect(function()
-		t.hot = false
+	button.MouseLeave:Connect(function()
+		entry.hot = false
 		self:_draw(true)
 	end)
-	b.Activated:Connect(function()
+	button.Activated:Connect(function()
 		self:say("")
 		self:open(if self.openId == id then "" else id)
 	end)
-	return t
+	return entry
 end
 
 -- Pages beside the tool's name. onPick(id) is told, e.g. to remember it.
-function Hud:pages(t: any, items: { { id: string, label: string } }, value: string, onPick: ((string) -> ())?)
-	local box = holder(t.content, "Pages")
+function Hud:pages(tool: any, items: { { id: string, label: string } }, value: string, onPick: ((string) -> ())?)
+	local box = holder(tool.content, "Pages")
 	box.AutomaticSize = Enum.AutomaticSize.None
 	box.Position = UDim2.fromOffset(PAD_X, PAD_T)
-	t.page = value
-	t.pageBox = box
-	t.showPage = UI.segments(box, items, value, function(id)
-		t.page = id
+	tool.page = value
+	tool.pageBox = box
+	tool.showPage = UI.segments(box, items, value, function(id)
+		tool.page = id
 		self:layout()
 		if onPick then
 			onPick(id)
@@ -740,29 +740,29 @@ function Hud:pages(t: any, items: { { id: string, label: string } }, value: stri
 	end)
 end
 
-function Hud:setPage(t: any, id: string)
-	t.page = id
-	if t.showPage then
-		t.showPage(id)
+function Hud:setPage(tool: any, id: string)
+	tool.page = id
+	if tool.showPage then
+		tool.showPage(id)
 	end
 	self:queue()
 end
 
 -- A block of the tool's card: title over rows. Returns what to fill and the block (its title, and block:show()).
-function Hud:block(t: any, title: string, width: number, page: string?): (Frame, Block)
-	local f = holder(t.content, "Block")
-	local label = UI.text(f, title, { color = C.dim })
+function Hud:block(tool: any, title: string, width: number, page: string?): (Frame, Block)
+	local frame = holder(tool.content, "Block")
+	local label = UI.text(frame, title, { color = C.dim })
 	label.Position = UDim2.fromOffset(0, 0)
 	label.Size = UDim2.new(1, 0, 0, 18)
-	local body = holder(f, "Body")
+	local body = holder(frame, "Body")
 	body.Position = UDim2.fromOffset(0, LABEL_H)
 	body.Size = UDim2.new(1, 0, 0, 0)
 	body.AutomaticSize = Enum.AutomaticSize.Y
 	UI.list(body, UI.GAP):GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
 		self:queue()
 	end)
-	local block: Block = { frame = f, body = body, title = label, width = width, page = page, shown = true }
-	table.insert(t.blocks, block)
+	local block: Block = { frame = frame, body = body, title = label, width = width, page = page, shown = true }
+	table.insert(tool.blocks, block)
 	return body, block
 end
 
@@ -831,14 +831,14 @@ end
 
 local moving = setmetatable({}, { __mode = "k" }) :: { [GuiObject]: { tween: Tween, goal: { [string]: any } } }
 
-local function same(a: { [string]: any }, b: { [string]: any }): boolean
-	for k, v in pairs(a) do
-		if b[k] ~= v then
+local function same(first: { [string]: any }, second: { [string]: any }): boolean
+	for key, value in pairs(first) do
+		if second[key] ~= value then
 			return false
 		end
 	end
-	for k in pairs(b) do
-		if a[k] == nil then
+	for key in pairs(second) do
+		if first[key] == nil then
 			return false
 		end
 	end
@@ -846,13 +846,13 @@ local function same(a: { [string]: any }, b: { [string]: any }): boolean
 end
 
 local function go(inst: GuiObject, quick: boolean, goal: { [string]: any })
-	local old = moving[inst]
-	if old then
-		local state = old.tween.PlaybackState
-		if (state == Enum.PlaybackState.Playing or state == Enum.PlaybackState.Begin) and same(old.goal, goal) then
+	local running = moving[inst]
+	if running then
+		local state = running.tween.PlaybackState
+		if (state == Enum.PlaybackState.Playing or state == Enum.PlaybackState.Begin) and same(running.goal, goal) then
 			return -- already on its way there: a redraw in the meantime leaves it gliding
 		end
-		old.tween:Cancel() -- or it would go on pulling to where this was meant to be before
+		running.tween:Cancel() -- or it would go on pulling to where this was meant to be before
 		moving[inst] = nil
 	end
 	if quick then
@@ -860,8 +860,8 @@ local function go(inst: GuiObject, quick: boolean, goal: { [string]: any })
 		moving[inst] = { tween = tween, goal = goal }
 		tween:Play()
 	else
-		for k, v in pairs(goal) do
-			(inst :: any)[k] = v
+		for key, value in pairs(goal) do
+			(inst :: any)[key] = value
 		end
 	end
 end
@@ -870,38 +870,38 @@ end
 -- turns (turn) or the open tile moves over to its other side (lean) they travel round its middle, which is the dock
 -- button's top-left corner then; their faces turn, their icons stay upright.
 function Hud:_tiles(quick: boolean, turn: number?, lean: number?)
-	local at, group = 10, nil
+	local alongDock, group = 10, nil
 	local tipped = false
-	for i, t in ipairs(self.tools) do
-		if group and t.group ~= group then
-			at += SPLIT
+	for i, tool in ipairs(self.tools) do
+		if group and tool.group ~= group then
+			alongDock += SPLIT
 		end
-		group = t.group
-		local on = t.id == self.openId
-		local size, deep = if on then OPEN_W else SLOT, if on then OPEN_H else SLOT_H
-		local out = 8 + (if on then RISE elseif t.hot and not self.dragging then 3 else 0)
-		local far = DOCK_H - out - deep
-		local along = at + (SLOT - size) / 2
-		local box: Box
+		group = tool.group
+		local isOpen = tool.id == self.openId
+		local size, across = if isOpen then OPEN_W else SLOT, if isOpen then OPEN_H else SLOT_H
+		local outward = 8 + (if isOpen then RISE elseif tool.hot and not self.dragging then 3 else 0)
+		local farSide = DOCK_H - outward - across
+		local along = alongDock + (SLOT - size) / 2
+		local tileBox: Box
 		if turn and lean then
-			local x, y = spotAt(turn, 1, Vector2.new(at + SLOT / 2 - self.placed.long / 2, lean * (out + deep / 2 - DOCK_H / 2)))
-			box = { x = x - size / 2, y = y - deep / 2, w = size, h = deep }
+			local x, y = spotAt(turn, 1, Vector2.new(alongDock + SLOT / 2 - self.placed.long / 2, lean * (outward + across / 2 - DOCK_H / 2)))
+			tileBox = { x = x - size / 2, y = y - across / 2, w = size, h = across }
 		elseif self.side ~= "" then
-			box = { x = if self.side == "L" then out else far, y = along, w = deep, h = size }
+			tileBox = { x = if self.side == "L" then outward else farSide, y = along, w = across, h = size }
 		else
-			box = { x = along, y = if self.down then out else far, w = size, h = deep }
+			tileBox = { x = along, y = if self.down then outward else farSide, w = size, h = across }
 		end
-		t.plate.Rotation = (turn or 0) * 90
+		tool.plate.Rotation = (turn or 0) * 90
 		-- its face fades from one look to the next, so a tool that closes settles back softly
-		go(t.plate, quick and not turn, { BackgroundColor3 = if on then C.main else C.btn,
-			BackgroundTransparency = if on or (t.hot and not self.dragging) then 0 else 1 })
-		t.button.ZIndex = if on then 3 else 2
-		t.pic.Visible, t.big.Visible = not on, on
-		t.paint(if t.hot and not self.dragging then C.text else C.btnText)
-		go(t.label, quick and not turn, { TextColor3 = if on then C.mainText elseif t.hot and not self.dragging then C.text else C.btnText })
-		go(t.button, quick and not turn, { Position = UDim2.fromOffset(box.x, box.y), Size = UDim2.fromOffset(box.w, box.h) })
-		t.centre = at + SLOT / 2
-		at += SLOT + (if i < #self.tools then SLOT_GAP else 0)
+		go(tool.plate, quick and not turn, { BackgroundColor3 = if isOpen then C.main else C.btn,
+			BackgroundTransparency = if isOpen or (tool.hot and not self.dragging) then 0 else 1 })
+		tool.button.ZIndex = if isOpen then 3 else 2
+		tool.pic.Visible, tool.big.Visible = not isOpen, isOpen
+		tool.paint(if tool.hot and not self.dragging then C.text else C.btnText)
+		go(tool.label, quick and not turn, { TextColor3 = if isOpen then C.mainText elseif tool.hot and not self.dragging then C.text else C.btnText })
+		go(tool.button, quick and not turn, { Position = UDim2.fromOffset(tileBox.x, tileBox.y), Size = UDim2.fromOffset(tileBox.w, tileBox.h) })
+		tool.centre = alongDock + SLOT / 2
+		alongDock += SLOT + (if i < #self.tools then SLOT_GAP else 0)
 	end
 	self.tip.Visible = tipped -- the names are on the tiles now
 end
@@ -914,28 +914,28 @@ function Hud:_draw(quick: boolean)
 	end
 	local now = os.clock()
 	local way = if self.side == "R" or (self.side == "" and self.down) then -1 else 1
-	local st = self.lean
-	if not st or self.leanNow then
-		st = { way = way, off = 0, vel = 0, start = -1 }
-		self.lean, self.leanNow = st, false
-	elseif st.way ~= way then
-		local off, vel = spring(st.off, st.vel, now - st.start)
-		st = { way = way, off = off + st.way - way, vel = vel, start = now }
-		self.lean = st
+	local leanState = self.lean
+	if not leanState or self.leanNow then
+		leanState = { way = way, off = 0, vel = 0, start = -1 }
+		self.lean, self.leanNow = leanState, false
+	elseif leanState.way ~= way then
+		local offset, velocity = spring(leanState.off, leanState.vel, now - leanState.start)
+		leanState = { way = way, off = offset + leanState.way - way, vel = velocity, start = now }
+		self.lean = leanState
 		self.cardStart = now -- its card comes in again on the other side
 		self:_run(STILL)
 	end
-	local lean = way + spring(st.off, st.vel, now - st.start)
+	local lean = way + spring(leanState.off, leanState.vel, now - leanState.start)
 	local pose: Pose = self:_pose(place)
-	local b = place.box
+	local dockBox = place.box
 	local still = lean == way and (not self.swing or now - self.swing.start >= STILL)
-	local k = if still then place.k else pose.k
-	self.dockScale.Scale = k
+	local scale = if still then place.k else pose.k
+	self.dockScale.Scale = scale
 	if still then
 		self.plate.Rotation = 0
 		self.plate.Position, self.plate.Size = UDim2.fromScale(0.5, 0.5), UDim2.fromScale(1, 1)
-		self.dock.Size = UDim2.fromOffset(b.w / k, b.h / k)
-		self.dock.Position = UDim2.fromOffset(b.x, b.y)
+		self.dock.Size = UDim2.fromOffset(dockBox.w / scale, dockBox.h / scale)
+		self.dock.Position = UDim2.fromOffset(dockBox.x, dockBox.y)
 		self:_tiles(quick)
 	else
 		self.plate.Rotation = pose.turn * 90
@@ -948,20 +948,20 @@ function Hud:_draw(quick: boolean)
 	if card then
 		local left, gone
 		if self.closingAt then -- going back into its tool, faster as it goes
-			local c = math.clamp((now - self.closingAt) / CLOSE_TIME, 0, 1)
-			local e = c * c * (3 - 2 * c) -- starts and ends softly
-			left, gone = 8 * e, e
-			if c >= 1 then
+			local progress = math.clamp((now - self.closingAt) / CLOSE_TIME, 0, 1)
+			local eased = progress * progress * (3 - 2 * progress) -- starts and ends softly
+			left, gone = 8 * eased, eased
+			if progress >= 1 then
 				self:_hideCard()
 				return
 			end
 		else -- coming out of it, slowing softly to a stop
-			local e = 1 - (1 - math.clamp((now - self.cardStart) / CARD_TIME, 0, 1)) ^ 4
-			left, gone = 14 * (1 - e), 1 - e
+			local eased = 1 - (1 - math.clamp((now - self.cardStart) / CARD_TIME, 0, 1)) ^ 4
+			left, gone = 14 * (1 - eased), 1 - eased
 		end
 		self.fade.GroupTransparency = gone
-		self.fade.Position = UDim2.fromOffset(card.x - card.away.X * left + pose.x - b.x - b.w / 2 - FADE_M,
-			card.y - card.away.Y * left + pose.y - b.y - b.h / 2 - FADE_M)
+		self.fade.Position = UDim2.fromOffset(card.x - card.away.X * left + pose.x - dockBox.x - dockBox.w / 2 - FADE_M,
+			card.y - card.away.Y * left + pose.y - dockBox.y - dockBox.h / 2 - FADE_M)
 	end
 end
 
@@ -969,53 +969,53 @@ function Hud:_hideCard()
 	self.closingAt = nil
 	self.fade.Visible, self.card.Visible = false, false
 	self.cardAt = nil
-	for _, t in ipairs(self.tools) do
-		t.content.Visible = t.id == self.openId and self.openId ~= ""
+	for _, tool in ipairs(self.tools) do
+		tool.content.Visible = tool.id == self.openId and self.openId ~= ""
 	end
 end
 
 -- Put something small where cards open from the dock, this far along it.
 function Hud:_beside(inst: GuiObject, along: number, gap: number)
-	local b: Box = self.dockAt
+	local dockBox: Box = self.dockAt
 	if self.side ~= "" then
 		local left = self.side == "L"
 		inst.AnchorPoint = Vector2.new(if left then 0 else 1, 0.5)
-		inst.Position = UDim2.fromOffset(if left then b.x + b.w + gap else b.x - gap, b.y + along)
+		inst.Position = UDim2.fromOffset(if left then dockBox.x + dockBox.w + gap else dockBox.x - gap, dockBox.y + along)
 	else
 		inst.AnchorPoint = Vector2.new(0.5, if self.down then 0 else 1)
-		inst.Position = UDim2.fromOffset(b.x + along, if self.down then b.y + b.h + gap else b.y - gap)
+		inst.Position = UDim2.fromOffset(dockBox.x + along, if self.down then dockBox.y + dockBox.h + gap else dockBox.y - gap)
 	end
 end
 
 -- Put everything in its place. quick: the open tool just changed, so its tile and card slide in.
 function Hud:layout(quick: boolean?)
-	local s = self:_s()
-	local vw, vh = self.gui.AbsoluteSize.X / s, self.gui.AbsoluteSize.Y / s
-	if vw < 50 or vh < 50 then
+	local scale = self:_s()
+	local viewW, viewH = self.gui.AbsoluteSize.X / scale, self.gui.AbsoluteSize.Y / scale
+	if viewW < 50 or viewH < 50 then
 		return
 	end
-	self.root.Size = UDim2.fromOffset(vw, vh)
-	local edge = 4
-	local function within(v: number, size: number, view: number): number
-		return math.clamp(v, edge, math.max(edge, view - edge - size))
+	self.root.Size = UDim2.fromOffset(viewW, viewH)
+	local margin = 4
+	local function within(value: number, size: number, view: number): number
+		return math.clamp(value, margin, math.max(margin, view - margin - size))
 	end
 
 	local place: Place = self:_place()
 	self.placed = place
-	local dock: Box, k = place.box, place.k
+	local dock: Box, dockScale = place.box, place.k
 	local standing, left = self.side ~= "", self.side == "L"
 	self.dockAt = dock
 
 	local open: any = nil
-	for _, t in ipairs(self.tools) do
-		if t.id == self.openId then
-			open = t
+	for _, tool in ipairs(self.tools) do
+		if tool.id == self.openId then
+			open = tool
 		end
 	end
 	-- a card closed by its tool goes back into it; while the dock turns there is none
 	local closing = not open and not self.swing and self.cardAt ~= nil and (self.closingAt ~= nil or (quick == true and self.card.Visible))
-	for _, t in ipairs(self.tools) do
-		t.content.Visible = if closing then t.id == self.shownId else t == open
+	for _, tool in ipairs(self.tools) do
+		tool.content.Visible = if closing then tool.id == self.shownId else tool == open
 	end
 	if not open or (self.swing and not self.swing.card) then
 		if closing then
@@ -1026,166 +1026,166 @@ function Hud:layout(quick: boolean?)
 		else
 			self:_hideCard()
 		end
-		self.down = dock.y < vh / 2
+		self.down = dock.y < viewH / 2
 		self:_draw(quick == true)
 		self:_beside(self.toast, (if standing then dock.h else dock.w) / 2, 14)
 		return
 	end
 
 	-- the blocks, flowing onto more lines when they don't fit
-	local room = vw - 2 * edge
+	local room = viewW - 2 * margin
 	if standing then -- its card opens beside it, into the view; a view too narrow for that has it over the dock
-		local beside = (if left then vw - edge - dock.x - dock.w else dock.x - edge) - CARD_GAP
+		local beside = (if left then viewW - margin - dock.x - dock.w else dock.x - margin) - CARD_GAP
 		room = math.max(beside, math.min(room, 420))
 	end
 	local inner = room - 2 * PAD_X
 	local shown: { Block } = {}
-	for _, b in ipairs(open.blocks) do
-		local on = b.shown and (b.page == nil or b.page == open.page)
-		b.frame.Visible = on
-		if on then
-			table.insert(shown, b)
+	for _, block in ipairs(open.blocks) do
+		local visible = block.shown and (block.page == nil or block.page == open.page)
+		block.frame.Visible = visible
+		if visible then
+			table.insert(shown, block)
 		end
 	end
 	local function flow(limit: number): { any }
-		local out: { any } = { { blocks = {}, w = 0, h = 0 } }
-		for _, b in ipairs(shown) do
-			local w = math.min(b.width, inner)
-			local line = out[#out]
-			if #line.blocks > 0 and line.w + BLOCK_GAP + w > limit + 0.5 then
+		local lines: { any } = { { blocks = {}, w = 0, h = 0 } }
+		for _, block in ipairs(shown) do
+			local blockW = math.min(block.width, inner)
+			local line = lines[#lines]
+			if #line.blocks > 0 and line.w + BLOCK_GAP + blockW > limit + 0.5 then
 				line = { blocks = {}, w = 0, h = 0 }
-				table.insert(out, line)
+				table.insert(lines, line)
 			end
-			line.w += w + (if #line.blocks > 0 then BLOCK_GAP else 0)
-			line.h = math.max(line.h, LABEL_H + b.body.AbsoluteSize.Y / s)
-			table.insert(line.blocks, b)
+			line.w += blockW + (if #line.blocks > 0 then BLOCK_GAP else 0)
+			line.h = math.max(line.h, LABEL_H + block.body.AbsoluteSize.Y / scale)
+			table.insert(line.blocks, block)
 		end
-		return out
+		return lines
 	end
-	local function high(ls: { any }): number
-		local h = 0
-		for i, line in ipairs(ls) do
-			h += line.h + (if i > 1 then LINE_GAP else 0)
+	local function high(lines: { any }): number
+		local height = 0
+		for index, line in ipairs(lines) do
+			height += line.h + (if index > 1 then LINE_GAP else 0)
 		end
-		return h
+		return height
 	end
 
 	-- the title row
 	local title = open.content:FindFirstChildOfClass("TextLabel") :: TextLabel
-	local head = title.TextBounds.X / s
+	local head = title.TextBounds.X / scale
 	if open.pageBox then
-		local pw = 6
-		for _, b in ipairs(open.pageBox:FindFirstChildOfClass("Frame"):GetChildren()) do
-			if b:IsA("TextButton") then
-				pw += b.TextBounds.X / s + 24
+		local pagesW = 6
+		for _, button in ipairs(open.pageBox:FindFirstChildOfClass("Frame"):GetChildren()) do
+			if button:IsA("TextButton") then
+				pagesW += button.TextBounds.X / scale + 24
 			end
 		end
 		open.pageBox.Position = UDim2.fromOffset(PAD_X + head + 20, PAD_T)
-		open.pageBox.Size = UDim2.fromOffset(pw, UI.ROW)
-		head += 20 + pw
+		open.pageBox.Size = UDim2.fromOffset(pagesW, UI.ROW)
+		head += 20 + pagesW
 	end
-	local linkW, whatW = self.link.TextBounds.X / s, math.min(self.what.TextBounds.X / s, 220)
+	local linkW, whatW = self.link.TextBounds.X / scale, math.min(self.what.TextBounds.X / scale, 220)
 	local side = linkW + 16 + (if whatW > 0 then whatW + 18 else 0)
 	local narrow, oneLine = head, 0
-	for i, b in ipairs(shown) do
-		narrow = math.max(narrow, math.min(b.width, inner))
-		oneLine += math.min(b.width, inner) + (if i > 1 then BLOCK_GAP else 0)
+	for index, block in ipairs(shown) do
+		narrow = math.max(narrow, math.min(block.width, inner))
+		oneLine += math.min(block.width, inner) + (if index > 1 then BLOCK_GAP else 0)
 	end
 	self.cardMost = math.max(CARD_MIN, oneLine, head + 30 + side)
 	local lines: { any }
-	local w
+	local width
 	if self.cardW > 0 then -- as narrow as a corner made it, but never narrower than its widest block, nor higher than the view
-		local fit = math.max(narrow, math.min(inner, self.cardW))
-		local tall = (if standing then vh else math.max(dock.y, vh - dock.y - dock.h) - CARD_GAP) - 2 * edge - PAD_T - TITLE_H - PAD_B
-		lines = flow(fit)
-		while fit < inner and high(lines) > tall do
-			fit = math.min(inner, fit + 10)
-			lines = flow(fit)
+		local fitW = math.max(narrow, math.min(inner, self.cardW))
+		local tall = (if standing then viewH else math.max(dock.y, viewH - dock.y - dock.h) - CARD_GAP) - 2 * margin - PAD_T - TITLE_H - PAD_B
+		lines = flow(fitW)
+		while fitW < inner and high(lines) > tall do
+			fitW = math.min(inner, fitW + 10)
+			lines = flow(fitW)
 		end
-		w = fit
+		width = fitW
 		if not self.sizing then
-			w = math.min(inner, math.max(narrow, math.min(fit, head + 30 + side)))
+			width = math.min(inner, math.max(narrow, math.min(fitW, head + 30 + side)))
 			for _, line in ipairs(lines) do
-				w = math.max(w, line.w)
+				width = math.max(width, line.w)
 			end
 		end
 	else
 		lines = flow(inner)
-		w = math.max(CARD_MIN, head + 30 + side)
+		width = math.max(CARD_MIN, head + 30 + side)
 		for _, line in ipairs(lines) do
-			w = math.max(w, line.w)
+			width = math.max(width, line.w)
 		end
-		w = math.min(w, inner)
+		width = math.min(width, inner)
 	end
 	local column = self.cardW > 0 and #lines == #shown and #shown > 1 -- one block a line: they reach across the card
-	local roomy = head + 30 + side <= w
+	local roomy = head + 30 + side <= width
 	self.what.TextTransparency = if roomy then 0 else 1
 	self.link.TextTransparency = if roomy then 0 else 1
 	self.led.Visible = roomy
 	self.link.Size = UDim2.fromOffset(220, UI.ROW) -- right-aligned, so only its right edge matters
-	self.link.Position = UDim2.fromOffset(PAD_X + w - 220, PAD_T)
-	self.led.Position = UDim2.fromOffset(PAD_X + w - linkW - 16, PAD_T + 11)
+	self.link.Position = UDim2.fromOffset(PAD_X + width - 220, PAD_T)
+	self.led.Position = UDim2.fromOffset(PAD_X + width - linkW - 16, PAD_T + 11)
 	self.what.Size = UDim2.fromOffset(220, UI.ROW)
-	self.what.Position = UDim2.fromOffset(PAD_X + w - linkW - 16 - 18 - 220, PAD_T)
+	self.what.Position = UDim2.fromOffset(PAD_X + width - linkW - 16 - 18 - 220, PAD_T)
 
 	local glide = self.glide and not quick
 	self.glide = false
 	local y = PAD_T + TITLE_H
-	for i, line in ipairs(lines) do
-		if i > 1 then
+	for index, line in ipairs(lines) do
+		if index > 1 then
 			y += LINE_GAP
 		end
 		local x = PAD_X
-		for _, b in ipairs(line.blocks) do
-			local bw = if column then w else math.min(b.width, inner)
-			local h = LABEL_H + b.body.AbsoluteSize.Y / s
-			go(b.frame, glide, { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(bw, h) })
-			x += bw + BLOCK_GAP
+		for _, block in ipairs(line.blocks) do
+			local blockW = if column then width else math.min(block.width, inner)
+			local blockH = LABEL_H + block.body.AbsoluteSize.Y / scale
+			go(block.frame, glide, { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(blockW, blockH) })
+			x += blockW + BLOCK_GAP
 		end
 		y += line.h
 	end
 	self.note.Visible = self.noteText ~= ""
 	if self.note.Visible then
 		self.note.Position = UDim2.fromOffset(PAD_X, y + 14)
-		self.note.Size = UDim2.fromOffset(w, 0)
-		y += 14 + self.note.AbsoluteSize.Y / s
+		self.note.Size = UDim2.fromOffset(width, 0)
+		y += 14 + self.note.AbsoluteSize.Y / scale
 	end
-	local cw, ch = w + 2 * PAD_X, y + PAD_B
+	local cardWidth, cardHeight = width + 2 * PAD_X, y + PAD_B
 
 	-- up from the dock, unless there is no room there and more below; beside it when it stands, at the open tool
-	local upRoom, downRoom = dock.y, vh - dock.y - dock.h
-	local need = math.max(260, ch + CARD_GAP) + (if self.down then 24 else 0) -- once below it stays there a little longer
+	local upRoom, downRoom = dock.y, viewH - dock.y - dock.h
+	local need = math.max(260, cardHeight + CARD_GAP) + (if self.down then 24 else 0) -- once below it stays there a little longer
 	self.down = upRoom < need and downRoom > upRoom
 	local centre, last = 10 + SLOT / 2, nil -- how far along the dock the open tool is
-	for _, t in ipairs(self.tools) do
-		centre += if last and t.group ~= last then SPLIT else 0
-		last = t.group
-		if t == open then
+	for _, tool in ipairs(self.tools) do
+		centre += if last and tool.group ~= last then SPLIT else 0
+		last = tool.group
+		if tool == open then
 			break
 		end
 		centre += SLOT + SLOT_GAP
 	end
-	local x0, y0, away
+	local cardX, cardY, away
 	if standing then
-		x0 = if left then dock.x + dock.w + CARD_GAP else dock.x - CARD_GAP - cw
-		y0 = dock.y + centre * k - ch / 2
+		cardX = if left then dock.x + dock.w + CARD_GAP else dock.x - CARD_GAP - cardWidth
+		cardY = dock.y + centre * dockScale - cardHeight / 2
 		away = Vector2.new(if left then 1 else -1, 0)
 	else
-		x0 = dock.x + (dock.w - cw) / 2
-		y0 = if self.down then dock.y + dock.h + CARD_GAP else dock.y - CARD_GAP - ch
+		cardX = dock.x + (dock.w - cardWidth) / 2
+		cardY = if self.down then dock.y + dock.h + CARD_GAP else dock.y - CARD_GAP - cardHeight
 		away = Vector2.new(0, if self.down then 1 else -1)
 	end
-	x0, y0 = within(x0, cw, vw), within(y0, ch, vh)
-	self.card.Size = UDim2.fromOffset(cw, ch)
-	self.fade.Size = UDim2.fromOffset(cw + 2 * FADE_M, ch + 2 * FADE_M)
+	cardX, cardY = within(cardX, cardWidth, viewW), within(cardY, cardHeight, viewH)
+	self.card.Size = UDim2.fromOffset(cardWidth, cardHeight)
+	self.fade.Size = UDim2.fromOffset(cardWidth + 2 * FADE_M, cardHeight + 2 * FADE_M)
 	if self.closingAt or self.shownId ~= open.id then
 		quick = true -- comes in again
 	end
 	self.closingAt, self.shownId = nil, open.id
-	for _, g in ipairs(self.grips) do
-		g.button.Position = UDim2.fromOffset(if g.right then cw else 0, if g.top then 0 else ch)
+	for _, grip in ipairs(self.grips) do
+		grip.button.Position = UDim2.fromOffset(if grip.right then cardWidth else 0, if grip.top then 0 else cardHeight)
 	end
-	self.cardAt = { x = x0, y = y0, away = away }
+	self.cardAt = { x = cardX, y = cardY, away = away }
 	if quick then
 		self.cardStart = os.clock()
 		self:_run(CARD_TIME)
@@ -1193,15 +1193,15 @@ function Hud:layout(quick: boolean?)
 	self.card.Visible, self.fade.Visible = true, true
 	self:_draw(quick == true)
 	if standing then
-		local nx, ny = if left then 0 else cw, math.clamp(dock.y + centre * k - y0, 24, ch - 24)
-		self.notch.Position = UDim2.fromOffset(nx, ny)
+		local notchX, notchY = if left then 0 else cardWidth, math.clamp(dock.y + centre * dockScale - cardY, 24, cardHeight - 24)
+		self.notch.Position = UDim2.fromOffset(notchX, notchY)
 		self.patch.Size = UDim2.fromOffset(3, 17)
-		self.patch.Position = UDim2.fromOffset(if left then nx + 1 else nx - 1, ny)
+		self.patch.Position = UDim2.fromOffset(if left then notchX + 1 else notchX - 1, notchY)
 	else
-		local nx, ny = math.clamp(dock.x + centre * k - x0, 24, cw - 24), if self.down then 0 else ch
-		self.notch.Position = UDim2.fromOffset(nx, ny)
+		local notchX, notchY = math.clamp(dock.x + centre * dockScale - cardX, 24, cardWidth - 24), if self.down then 0 else cardHeight
+		self.notch.Position = UDim2.fromOffset(notchX, notchY)
 		self.patch.Size = UDim2.fromOffset(17, 3)
-		self.patch.Position = UDim2.fromOffset(nx, if self.down then ny + 1 else ny - 1)
+		self.patch.Position = UDim2.fromOffset(notchX, if self.down then notchY + 1 else notchY - 1)
 	end
 end
 

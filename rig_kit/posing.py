@@ -20,34 +20,34 @@ PAIRS = (("Left", "Right"), ("-L_", "-R_"), (".L", ".R"), ("_L", "_R"))
 AMOUNTS = ((0.25, "¼"), (0.5, "½"), (0.75, "¾"))
 
 
-def partner(obj, n):
+def partner(obj, name):
     """The control on the other side; itself for one in the middle."""
-    for a, b in PAIRS:
-        for x, y in ((a, b), (b, a)):
-            if x.startswith((".", "_")) and not n.endswith(x):
+    for left_tag, right_tag in PAIRS:
+        for tag, other_tag in ((left_tag, right_tag), (right_tag, left_tag)):
+            if tag.startswith((".", "_")) and not name.endswith(tag):
                 continue
-            if x in n and n.replace(x, y, 1) in obj.pose.bones:
-                return n.replace(x, y, 1)
-    return n
+            if tag in name and name.replace(tag, other_tag, 1) in obj.pose.bones:
+                return name.replace(tag, other_tag, 1)
+    return name
 
 
 def posable(obj):
     """What you pose on this rig right now, body first: not what is hidden, held in a hand, or moved by something else."""
-    out = []
-    for pb in obj.pose.bones:
-        colls = pb.bone.collections
-        if (pb.hide or pb.bone.hide or pb.name.startswith(MCH) or controls.is_weapon_bone(pb) or pb.name in ("HumanoidRootPart", "Settings")
-                or len(colls) and not any(c.is_visible_effectively for c in colls)
-                or any(c.type in {'COPY_TRANSFORMS', 'IK'} and not c.mute and c.influence > 0.5 for c in pb.constraints)):
+    names = []
+    for pose_bone in obj.pose.bones:
+        collections = pose_bone.bone.collections
+        if (pose_bone.hide or pose_bone.bone.hide or pose_bone.name.startswith(MCH) or controls.is_weapon_bone(pose_bone) or pose_bone.name in ("HumanoidRootPart", "Settings")
+                or len(collections) and not any(item.is_visible_effectively for item in collections)
+                or any(item.type in {'COPY_TRANSFORMS', 'IK'} and not item.mute and item.influence > 0.5 for item in pose_bone.constraints)):
             continue
-        out.append(pb.name)
-    return sorted(out, key=lambda n: (_level(n), controls.depth(obj.data.bones[n]), n))
+        names.append(pose_bone.name)
+    return sorted(names, key=lambda name: (_level(name), controls.depth(obj.data.bones[name]), name))
 
 
-def _level(n):
+def _level(name):
     """Legs can hang on the torso through a constraint, so it comes before them whatever its parents say."""
-    n = n.removeprefix(CTRL)
-    return 0 if n in _MASTERS else 1 if n == "CenterCtrl" else 2 if n in ("Torso", "LowerTorso") else 3
+    name = name.removeprefix(CTRL)
+    return 0 if name in _MASTERS else 1 if name == "CenterCtrl" else 2 if name in ("Torso", "LowerTorso") else 3
 
 
 _MASTERS = ("Root", "Master", "MasterCtrl", "Bone")
@@ -55,101 +55,101 @@ _MASTERS = ("Root", "Master", "MasterCtrl", "Bone")
 
 def _master(obj):
     """How far the whole rig has been carried: mirroring happens about where it stands."""
-    for n in (CTRL + "Root", "Master", "MasterCtrl", controls._master_of(obj) if body.is_r6(obj) else ""):
-        pb = obj.pose.bones.get(n)
-        if pb is not None:
-            return pb.matrix @ pb.bone.matrix_local.inverted()
+    for name in (CTRL + "Root", "Master", "MasterCtrl", controls._master_of(obj) if body.is_r6(obj) else ""):
+        pose_bone = obj.pose.bones.get(name)
+        if pose_bone is not None:
+            return pose_bone.matrix @ pose_bone.bone.matrix_local.inverted()
     return Matrix.Identity(4)
 
 
 def _same_modes(obj):
     """A mirror needs both sides on the same kind of control."""
-    for k in switching.mode_props(obj):
-        if k.startswith("rk_ik_L_") and (obj[k] > 0.5) != (obj.get(k.replace("_L_", "_R_"), obj[k]) > 0.5):
-            raise RuntimeError("One %s is in FK and the other in IK. Put both on the same first" % k[-3:])
+    for prop in switching.mode_props(obj):
+        if prop.startswith("rk_ik_L_") and (obj[prop] > 0.5) != (obj.get(prop.replace("_L_", "_R_"), obj[prop]) > 0.5):
+            raise RuntimeError("One %s is in FK and the other in IK. Put both on the same first" % prop[-3:])
 
 
 def mirrored(obj, names):
     """{control: where it stands when the pose is mirrored}"""
     _same_modes(obj)
-    bones, pbs = obj.data.bones, obj.pose.bones
-    g = _master(obj)
-    back, out = g.inverted(), {}
-    for n in names:
-        if n.removeprefix(CTRL) in _MASTERS:
+    bones, pose_bones = obj.data.bones, obj.pose.bones
+    master = _master(obj)
+    back, targets = master.inverted(), {}
+    for name in names:
+        if name.removeprefix(CTRL) in _MASTERS:
             continue
-        q = partner(obj, n)
-        moved = back @ pbs[q].matrix @ bones[q].matrix_local.inverted()
-        out[n] = g @ FLIP @ moved @ FLIP @ bones[n].matrix_local
-    return out
+        partner_name = partner(obj, name)
+        moved = back @ pose_bones[partner_name].matrix @ bones[partner_name].matrix_local.inverted()
+        targets[name] = master @ FLIP @ moved @ FLIP @ bones[name].matrix_local
+    return targets
 
 
 def _scope(obj, only_selected):
     names = posable(obj)
     if not only_selected:
         return names
-    picked = {pb.name for pb in obj.pose.bones if pb.select}
-    out = [n for n in names if n in picked]
-    if not out:
+    picked = {pose_bone.name for pose_bone in obj.pose.bones if pose_bone.select}
+    chosen = [name for name in names if name in picked]
+    if not chosen:
         raise RuntimeError("Select the controls first, or use the whole body")
-    return out
+    return chosen
 
 
 def reset_pose(obj, only_selected=False):
     """Turns and moves back to rest, as Alt+R and Alt+G do: the whole body, or the selected controls."""
     names = _scope(obj, only_selected)
-    for n in names:
-        pb = obj.pose.bones[n]
-        pb.location = (0.0, 0.0, 0.0)
-        pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
-        pb.rotation_euler = (0.0, 0.0, 0.0)
-        pb.rotation_axis_angle = (0.0, 0.0, 1.0, 0.0)
+    for name in names:
+        pose_bone = obj.pose.bones[name]
+        pose_bone.location = (0.0, 0.0, 0.0)
+        pose_bone.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+        pose_bone.rotation_euler = (0.0, 0.0, 0.0)
+        pose_bone.rotation_axis_angle = (0.0, 0.0, 1.0, 0.0)
     return len(names)
 
 
 # ---------------------------------------------------------------- keys
 
-def _animated(obj, n):
-    return any(curves.bone_of(fc) == n for fc in curves.fcurves(obj))
+def _animated(obj, name):
+    return any(curves.bone_of(fcurve) == name for fcurve in curves.fcurves(obj))
 
 
-def key(obj, n, frame, rotation=True):
+def key(obj, name, frame, rotation=True):
     """Key a control where it has been put, if it is animated or auto-keying is on. A pose on an animated rig that isn't
     keyed is gone on the next frame."""
-    pb = obj.pose.bones[n]
-    if not (_animated(obj, n) or bpy.context.scene.tool_settings.use_keyframe_insert_auto):
+    pose_bone = obj.pose.bones[name]
+    if not (_animated(obj, name) or bpy.context.scene.tool_settings.use_keyframe_insert_auto):
         return False
-    for path, i in switching._channels(pb):
+    for path, index in switching._channels(pose_bone):
         if path == "location" or rotation:
-            fc = curves.ensure_fcurve(obj, pb.path_from_id(path), i, n)
-            _set_key(fc, frame, getattr(pb, path)[i])
+            fcurve = curves.ensure_fcurve(obj, pose_bone.path_from_id(path), index, name)
+            _set_key(fcurve, frame, getattr(pose_bone, path)[index])
     return True
 
 
-def _set_key(fc, frame, value):
+def _set_key(fcurve, frame, value):
     """Change the key at frame, handles and all; without one, put one in that leaves the rest of the curve alone."""
-    if len(fc.keyframe_points):
-        curves.split(fc, frame)
-    k = next((k for k in fc.keyframe_points if abs(k.co.x - frame) < 0.01), None)
-    if k is None:
-        k = fc.keyframe_points.insert(frame, value, options={'FAST'})
-    d = value - k.co.y
-    k.co.y += d
-    k.handle_left.y += d
-    k.handle_right.y += d
-    fc.update()
+    if len(fcurve.keyframe_points):
+        curves.split(fcurve, frame)
+    key = next((key for key in fcurve.keyframe_points if abs(key.co.x - frame) < 0.01), None)
+    if key is None:
+        key = fcurve.keyframe_points.insert(frame, value, options={'FAST'})
+    change = value - key.co.y
+    key.co.y += change
+    key.handle_left.y += change
+    key.handle_right.y += change
+    fcurve.update()
 
 
 def put(obj, targets, frame, order=None):
     """Pose controls at these places (armature space), parents first, and key them. -> how many got a key"""
     n_keyed = 0
-    for n in order or sorted(targets, key=lambda n: (_level(n), controls.depth(obj.data.bones[n]))):
+    for name in order or sorted(targets, key=lambda name: (_level(name), controls.depth(obj.data.bones[name]))):
         bpy.context.view_layer.update()
-        pb = obj.pose.bones[n]
-        switching._apply(obj, {n: switching._basis(pb, targets[n])})
+        pose_bone = obj.pose.bones[name]
+        switching._apply(obj, {name: switching._basis(pose_bone, targets[name])})
     bpy.context.view_layer.update()
-    for n in targets:
-        n_keyed += key(obj, n, frame)
+    for name in targets:
+        n_keyed += key(obj, name, frame)
     return n_keyed
 
 
@@ -172,23 +172,23 @@ def mirror_pose(obj, only_selected=False):
 def mirror_clip(obj):
     """The whole animation, flipped. -> the furthest anything is from a perfect mirror, in studs"""
     scene, now = bpy.context.scene, bpy.context.scene.frame_current
-    cb, (a, b) = curves.channelbag(obj), _span(obj)
-    for k in switching.mode_props(obj):
-        fc = cb.fcurves.find('["%s"]' % k)
-        if fc is not None and len({p.co.y > 0.5 for p in fc.keyframe_points}) > 1:
+    bag, (first_frame, last_frame) = curves.channelbag(obj), _span(obj)
+    for prop in switching.mode_props(obj):
+        fcurve = bag.fcurves.find('["%s"]' % prop)
+        if fcurve is not None and len({point.co.y > 0.5 for point in fcurve.keyframe_points}) > 1:
             raise RuntimeError("This clip changes between FK and IK. Switch the whole clip to one first")
     action, slot, backup = obj.animation_data.action, obj.animation_data.action_slot_handle, obj.animation_data.action.copy()
     names, was = posable(obj), {}
     try:
-        for f in range(a, b + 1):
-            scene.frame_set(f)
-            was[f] = mirrored(obj, names)
-        names = list(was[a])
-        keyed = {n: switching._frames_of(cb, {partner(obj, n)}) for n in names}
+        for frame in range(first_frame, last_frame + 1):
+            scene.frame_set(frame)
+            was[frame] = mirrored(obj, names)
+        names = list(was[first_frame])
+        keyed = {control: switching._frames_of(bag, {partner(obj, control)}) for control in names}
         # the body first: what hangs on it is measured against where it has gone
         worst = 0.0
         for level in (1, 2, 3):
-            part = [n for n in names if _level(n) == level]
+            part = [control for control in names if _level(control) == level]
             if part:
                 worst = max(worst, controls._hold(obj, part, was, keyed))
         if worst > switching.LIMIT:
@@ -211,32 +211,32 @@ def mirror_clip(obj):
 
 def between(obj, amount, only_selected):
     """Each control part of the way from its key before this frame to the one after. -> how many"""
-    scene, f, done = bpy.context.scene, bpy.context.scene.frame_current, 0
-    for n in _scope(obj, only_selected):
-        pb = obj.pose.bones[n]
-        fcs = {(fc.data_path, fc.array_index): fc for fc in curves.fcurves(obj) if curves.bone_of(fc) == n}
-        frames = sorted({k.co.x for fc in fcs.values() for k in fc.keyframe_points})
-        before, after = [x for x in frames if x < f - 0.01], [x for x in frames if x > f + 0.01]
+    scene, frame, done = bpy.context.scene, bpy.context.scene.frame_current, 0
+    for name in _scope(obj, only_selected):
+        pose_bone = obj.pose.bones[name]
+        by_channel = {(fcurve.data_path, fcurve.array_index): fcurve for fcurve in curves.fcurves(obj) if curves.bone_of(fcurve) == name}
+        frames = sorted({point.co.x for fcurve in by_channel.values() for point in fcurve.keyframe_points})
+        before, after = [at for at in frames if at < frame - 0.01], [at for at in frames if at > frame + 0.01]
         if not before or not after:
             continue
 
-        def values(path, x):
-            now = getattr(pb, path)
-            return [fcs[(pb.path_from_id(path), i)].evaluate(x) if (pb.path_from_id(path), i) in fcs else now[i] for i in range(len(now))]
-        rot = switching._channels(pb)[-1][0]
-        a, b = (Vector(values("location", x)) for x in (before[-1], after[0]))
-        pb.location = a.lerp(b, amount)
-        a, b = (values(rot, x) for x in (before[-1], after[0]))
-        if rot == "rotation_quaternion":
-            a, b = Quaternion(a).normalized(), Quaternion(b).normalized()
-            q = a.slerp(b if a.dot(b) >= 0.0 else -b, amount)
-            last = Quaternion(values(rot, f))
-            pb.rotation_quaternion = q if q.dot(last) >= 0.0 else -q   # the way round its curve goes
+        def values(path, at):
+            now = getattr(pose_bone, path)
+            return [by_channel[(pose_bone.path_from_id(path), index)].evaluate(at) if (pose_bone.path_from_id(path), index) in by_channel else now[index] for index in range(len(now))]
+        rotation_path = switching._channels(pose_bone)[-1][0]
+        start, end = (Vector(values("location", at)) for at in (before[-1], after[0]))
+        pose_bone.location = start.lerp(end, amount)
+        start, end = (values(rotation_path, at) for at in (before[-1], after[0]))
+        if rotation_path == "rotation_quaternion":
+            start, end = Quaternion(start).normalized(), Quaternion(end).normalized()
+            turn = start.slerp(end if start.dot(end) >= 0.0 else -end, amount)
+            last = Quaternion(values(rotation_path, frame))
+            pose_bone.rotation_quaternion = turn if turn.dot(last) >= 0.0 else -turn   # the way round its curve goes
         else:
-            setattr(pb, rot, [x + (y - x) * amount for x, y in zip(a, b)])
-        key(obj, n, f)
+            setattr(pose_bone, rotation_path, [at + (end_value - at) * amount for at, end_value in zip(start, end)])
+        key(obj, name, frame)
         done += 1
-    scene.frame_set(f)
+    scene.frame_set(frame)
     return done
 
 
@@ -244,30 +244,30 @@ def between(obj, amount, only_selected):
 
 def _arm_controls(obj, only_selected):
     """{arm: its control}"""
-    out = {}
+    arms = {}
     for (side, limb), (arm,) in controls.R6_LIMBS.items():
         if limb != "arm":
             continue
-        n = switching.fk_name(obj, arm)
-        if only_selected and not obj.pose.bones[n].select:
+        control = switching.fk_name(obj, arm)
+        if only_selected and not obj.pose.bones[control].select:
             continue
         if obj.get("rk_ik_%s_arm" % side, 0.0) > 0.5:
             raise RuntimeError("The %s is in IK, where its shoulder can't slide. Put it in FK first" % arm.lower())
-        out[arm] = n
-    return out
+        arms[arm] = control
+    return arms
 
 
-def _slide(obj, arm, n, allowed, at):
+def _slide(obj, arm, control, allowed, at):
     """Slide one arm on the evaluated frame. -> whether it moved, None if there is no way out"""
     boxes = body.now(obj, at)
-    d = body.slide_out(boxes[arm], boxes["Torso"], allowed)
-    if d is None:
+    offset = body.slide_out(boxes[arm], boxes["Torso"], allowed)
+    if offset is None:
         return None
-    if np.linalg.norm(d) < 1e-4:
+    if np.linalg.norm(offset) < 1e-4:
         return False
-    pb = obj.pose.bones[n]
-    target = Matrix.Translation(Vector(d) * at[1]) @ pb.matrix
-    pb.location = switching._basis(pb, target).translation
+    pose_bone = obj.pose.bones[control]
+    target = Matrix.Translation(Vector(offset) * at[1]) @ pose_bone.matrix
+    pose_bone.location = switching._basis(pose_bone, target).translation
     return True
 
 
@@ -283,34 +283,34 @@ def clear_arms(obj, allowed, whole_clip):
     arms = _arm_controls(obj, False)
     if not whole_clip:
         bpy.context.view_layer.update()
-        n = sum(bool(_slide(obj, arm, c, allowed, at)) and (key(obj, c, now, rotation=False) or True) for arm, c in arms.items())
+        slid_count = sum(bool(_slide(obj, arm, control, allowed, at)) and (key(obj, control, now, rotation=False) or True) for arm, control in arms.items())
         bpy.context.view_layer.update()
         boxes = body.now(obj, at)
-        return n, max(float(body.depth(boxes[a][None], boxes["Torso"][None], body.TORSO)[0]) for a in arms)
-    a, b = _span(obj)
-    frames, slid, left = list(range(a, b + 1)), 0, 0.0
-    for arm, c in arms.items():
-        pb = obj.pose.bones[c]
-        if not _animated(obj, c):
+        return slid_count, max(float(body.depth(boxes[arm][None], boxes["Torso"][None], body.TORSO)[0]) for arm in arms)
+    first_frame, last_frame = _span(obj)
+    frames, slid, left = list(range(first_frame, last_frame + 1)), 0, 0.0
+    for arm, control in arms.items():
+        pose_bone = obj.pose.bones[control]
+        if not _animated(obj, control):
             continue
-        todo = {f for f in switching._frames_of(curves.channelbag(obj), {c}) if a <= f <= b}
-        for i in range(3):   # an arm that only turns has no keys for where it is
-            fc = curves.ensure_fcurve(obj, pb.path_from_id("location"), i, c)
-            if not len(fc.keyframe_points):
-                for f in sorted(todo):
-                    fc.keyframe_points.insert(f, pb.location[i], options={'FAST'})
-                fc.update()
+        todo = {frame for frame in switching._frames_of(curves.channelbag(obj), {control}) if first_frame <= frame <= last_frame}
+        for axis in range(3):   # an arm that only turns has no keys for where it is
+            fcurve = curves.ensure_fcurve(obj, pose_bone.path_from_id("location"), axis, control)
+            if not len(fcurve.keyframe_points):
+                for frame in sorted(todo):
+                    fcurve.keyframe_points.insert(frame, pose_bone.location[axis], options={'FAST'})
+                fcurve.update()
         for _ in range(8):
-            for f in sorted(todo):
-                scene.frame_set(f)
-                if _slide(obj, arm, c, allowed, at):
-                    key(obj, c, f, rotation=False)
+            for frame in sorted(todo):
+                scene.frame_set(frame)
+                if _slide(obj, arm, control, allowed, at):
+                    key(obj, control, frame, rotation=False)
                     slid += 1
             deep = _deep(obj, arm, frames)
             over = deep > allowed + 0.03
             if not over.any():
                 break
-            todo = {max(run, key=lambda f: deep[f - a]) for run in switching._runs([f for f, o in zip(frames, over) if o])}
+            todo = {max(run, key=lambda frame: deep[frame - first_frame]) for run in switching._runs([frame for frame, is_over in zip(frames, over) if is_over])}
         left = max(left, float(deep.max()))
     scene.frame_set(now)
     return slid, left
@@ -331,8 +331,8 @@ class _PoseOp:
         controls.set_mode(obj, 'POSE')
         try:
             self.report({'INFO'}, self.go(context, obj))
-        except RuntimeError as e:
-            self.report({'ERROR'}, str(e))
+        except RuntimeError as error:
+            self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
         return {'FINISHED'}
 
@@ -357,8 +357,8 @@ class RIGKIT_OT_pose_reset(_PoseOp, bpy.types.Operator):
     bl_label = "Reset Pose"
 
     def go(self, context, obj):
-        n = reset_pose(obj, context.window_manager.rigkit_pose_selected)
-        return "Reset %d controls to the rest pose" % n
+        count = reset_pose(obj, context.window_manager.rigkit_pose_selected)
+        return "Reset %d controls to the rest pose" % count
 
 
 class RIGKIT_OT_pose_between(_PoseOp, bpy.types.Operator):
@@ -369,8 +369,8 @@ class RIGKIT_OT_pose_between(_PoseOp, bpy.types.Operator):
     amount: bpy.props.FloatProperty(default=0.5, min=0.0, max=1.0)
 
     def go(self, context, obj):
-        n = between(obj, self.amount, context.window_manager.rigkit_pose_selected)
-        if not n:
+        count = between(obj, self.amount, context.window_manager.rigkit_pose_selected)
+        if not count:
             raise RuntimeError("It needs a key before this frame and one after")
         return "%d%% of the way to the next key" % round(self.amount * 100)
 
@@ -388,41 +388,41 @@ class RIGKIT_OT_pose_clear_arms(_PoseOp, bpy.types.Operator):
 
     def go(self, context, obj):
         allowed = context.window_manager.rigkit_pose_deep / 100.0
-        n, left = clear_arms(obj, allowed, self.clip)
+        count, left = clear_arms(obj, allowed, self.clip)
         if left > allowed + 0.05:
             return "An arm is still %.2f studs in the body: turn it out a little" % left
-        return "Slid the arms out%s" % (" on %d frames" % n if self.clip else "") if n else "The arms are clear already"
+        return "Slid the arms out%s" % (" on %d frames" % count if self.clip else "") if count else "The arms are clear already"
 
 
 # ---------------------------------------------------------------- HUD panel
 
-def build(B, context):
+def build(builder, context):
     wm, obj = context.window_manager, rig_of(context)
     if not RIGKIT_OT_pose_mirror.poll(context):
-        B.text("Select an R6 or R15 rig to pose it." if obj is None or controls.kind_of(obj) == "Custom"
+        builder.text("Select an R6 or R15 rig to pose it." if obj is None or controls.kind_of(obj) == "Custom"
                else "Another rig moves this one. Select that one.", color="text")
         return
-    has = {} if curves.bone_fcurves(obj) else {"disabled": True}
-    B.block("Mirror", 190.0)
-    B.buttons([("pose:mirror", "Mirror this pose", ("op", "rig_kit.pose_mirror", {}), {"style": "primary"}),
-               ("pose:mirror_clip", "Mirror the animation", ("op", "rig_kit.pose_mirror", {"clip": True}), has)])
-    B.block("Reset", 160.0)
-    B.buttons([("pose:reset", "Reset pose", ("op", "rig_kit.pose_reset", {}), {"style": "primary"})])
-    B.text("Alt+R and Alt+G in one", color="dim")
-    B.block("In-between", 220.0)
-    B.buttons([("pose:mid:%d" % (a * 100), label, ("op", "rig_kit.pose_between", {"amount": a}), has) for a, label in AMOUNTS], cols=3)
-    B.segmented("pose:scope", ((False, "Whole body"), (True, "Selected")), wm.rigkit_pose_selected,
-                lambda v: setattr(wm, "rigkit_pose_selected", v))
+    needs_keys = {} if curves.bone_fcurves(obj) else {"disabled": True}
+    builder.block("Mirror", 190.0)
+    builder.buttons([("pose:mirror", "Mirror this pose", ("op", "rig_kit.pose_mirror", {}), {"style": "primary"}),
+               ("pose:mirror_clip", "Mirror the animation", ("op", "rig_kit.pose_mirror", {"clip": True}), needs_keys)])
+    builder.block("Reset", 160.0)
+    builder.buttons([("pose:reset", "Reset pose", ("op", "rig_kit.pose_reset", {}), {"style": "primary"})])
+    builder.text("Alt+R and Alt+G in one", color="dim")
+    builder.block("In-between", 220.0)
+    builder.buttons([("pose:mid:%d" % (amount * 100), label, ("op", "rig_kit.pose_between", {"amount": amount}), needs_keys) for amount, label in AMOUNTS], cols=3)
+    builder.segmented("pose:scope", ((False, "Whole body"), (True, "Selected")), wm.rigkit_pose_selected,
+                lambda value: setattr(wm, "rigkit_pose_selected", value))
     if body.is_r6(obj):
-        B.block("Arms out of the body", 220.0)
-        B.steppers([("pose:deep", "Allow", "%.2f studs" % (wm.rigkit_pose_deep / 100.0), _deeper)])
-        B.buttons([("pose:clear", "This pose", ("op", "rig_kit.pose_clear_arms", {}), {}),
-                   ("pose:clear_clip", "Animation", ("op", "rig_kit.pose_clear_arms", {"clip": True}), has)], cols=2)
+        builder.block("Arms out of the body", 220.0)
+        builder.steppers([("pose:deep", "Allow", "%.2f studs" % (wm.rigkit_pose_deep / 100.0), _deeper)])
+        builder.buttons([("pose:clear", "This pose", ("op", "rig_kit.pose_clear_arms", {}), {}),
+                   ("pose:clear_clip", "Animation", ("op", "rig_kit.pose_clear_arms", {"clip": True}), needs_keys)], cols=2)
 
 
-def _deeper(d):
+def _deeper(step):
     wm = bpy.context.window_manager
-    wm.rigkit_pose_deep = wm.rigkit_pose_deep + d * 5
+    wm.rigkit_pose_deep = wm.rigkit_pose_deep + step * 5
     hud.tag_redraw()
 
 

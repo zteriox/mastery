@@ -17,63 +17,63 @@ SIZE = 256   # the picture: the most a preview icon keeps
 
 
 def load(raw, names):
-    for o in list(bpy.data.objects):
-        bpy.data.objects.remove(o)
-    with bpy.data.libraries.load(raw, link=False) as (src, dst):
-        order = list(src.objects)
-        dst.objects = list(order)
-    return {n: o for n, o in zip(order, dst.objects) if n in names and o is not None}
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj)
+    with bpy.data.libraries.load(raw, link=False) as (source, target):
+        order = list(source.objects)
+        target.objects = list(order)
+    return {name: obj for name, obj in zip(order, target.objects) if name in names and obj is not None}
 
 
 def still(objs):
     """No animation, and every bone at rest. What is held by the Parent tool stays in the hand as it is."""
-    for o in bpy.data.objects:   # the widgets too
-        for data in (o, o.data, getattr(o.data, "shape_keys", None)):
-            ad = getattr(data, "animation_data", None)
-            if ad is not None:
-                ad.action = None
-                for t in list(ad.nla_tracks):
-                    ad.nla_tracks.remove(t)
-    rigs = [o for o in objs if o.type == 'ARMATURE']
-    used = {getattr(c, "action", None) for o in rigs for pb in o.pose.bones for c in pb.constraints}
-    for a in [a for a in bpy.data.actions if a not in used]:   # an old pose library holds on to one too
-        bpy.data.actions.remove(a)
-    for o in rigs:
-        for k in [k for k in o.keys() if k == "rk_unparent" or k.startswith("rk_ik_")]:
-            o[k] = 1.0 if k == "rk_unparent" else 0.0   # (start() leaves a rig with controls as it is)
-        for pb in o.pose.bones:
-            if not any(c.name.startswith("DP_") and c.influence > 0 and not c.mute for c in pb.constraints):
-                pb.matrix_basis = Matrix.Identity(4)
-        o.update_tag()
+    for obj in bpy.data.objects:   # the widgets too
+        for data in (obj, obj.data, getattr(obj.data, "shape_keys", None)):
+            anim = getattr(data, "animation_data", None)
+            if anim is not None:
+                anim.action = None
+                for track in list(anim.nla_tracks):
+                    anim.nla_tracks.remove(track)
+    rigs = [obj for obj in objs if obj.type == 'ARMATURE']
+    used = {getattr(constraint, "action", None) for obj in rigs for pose_bone in obj.pose.bones for constraint in pose_bone.constraints}
+    for action in [action for action in bpy.data.actions if action not in used]:   # an old pose library holds on to one too
+        bpy.data.actions.remove(action)
+    for obj in rigs:
+        for prop in [prop for prop in obj.keys() if prop == "rk_unparent" or prop.startswith("rk_ik_")]:
+            obj[prop] = 1.0 if prop == "rk_unparent" else 0.0   # (start() leaves a rig with controls as it is)
+        for pose_bone in obj.pose.bones:
+            if not any(constraint.name.startswith("DP_") and constraint.influence > 0 and not constraint.mute for constraint in pose_bone.constraints):
+                pose_bone.matrix_basis = Matrix.Identity(4)
+        obj.update_tag()
 
 
 def no_paths(objs):
     """Motion paths drawn on the rig are of the animation that stayed behind."""
-    for o in objs:
-        if o.motion_path is None and not (o.type == 'ARMATURE' and any(pb.motion_path for pb in o.pose.bones)):
+    for obj in objs:
+        if obj.motion_path is None and not (obj.type == 'ARMATURE' and any(pose_bone.motion_path for pose_bone in obj.pose.bones)):
             continue
-        bpy.context.scene.collection.objects.link(o)
-        bpy.context.view_layer.objects.active = o
-        o.select_set(True)
+        bpy.context.scene.collection.objects.link(obj)
+        bpy.context.view_layer.objects.active = obj
+        obj.select_set(True)
         bpy.ops.object.paths_clear()
-        if o.type == 'ARMATURE':
+        if obj.type == 'ARMATURE':
             bpy.ops.object.mode_set(mode='POSE')
             bpy.ops.pose.paths_clear()
             bpy.ops.object.mode_set(mode='OBJECT')
-        bpy.context.scene.collection.objects.unlink(o)
+        bpy.context.scene.collection.objects.unlink(obj)
 
 
 def only_these(objs):
     """Nothing points at something that isn't in the preset."""
-    for o in objs:
-        if o.parent is not None and o.parent not in objs:
-            m = o.matrix_world.copy()
-            o.parent = None
-            o.matrix_world = m
-        for owner in (o, *(o.pose.bones if o.type == 'ARMATURE' else ())):
-            for c in list(owner.constraints):
-                if getattr(c, "target", None) is not None and c.target not in objs:
-                    owner.constraints.remove(c)
+    for obj in objs:
+        if obj.parent is not None and obj.parent not in objs:
+            matrix = obj.matrix_world.copy()
+            obj.parent = None
+            obj.matrix_world = matrix
+        for owner in (obj, *(obj.pose.bones if obj.type == 'ARMATURE' else ())):
+            for constraint in list(owner.constraints):
+                if getattr(constraint, "target", None) is not None and constraint.target not in objs:
+                    owner.constraints.remove(constraint)
 
 
 def to_mode(lead, mode):
@@ -91,142 +91,142 @@ def to_mode(lead, mode):
 def pack():
     """-> the textures whose file is gone"""
     missing = []
-    for img in bpy.data.images:
-        if img.source == 'FILE' and img.packed_file is None and img.users:
+    for image in bpy.data.images:
+        if image.source == 'FILE' and image.packed_file is None and image.users:
             try:
-                img.pack()
+                image.pack()
             except RuntimeError:
                 pass
-            if img.packed_file is None:
-                missing.append(os.path.basename(bpy.path.abspath(img.filepath)) or img.name)
+            if image.packed_file is None:
+                missing.append(os.path.basename(bpy.path.abspath(image.filepath)) or image.name)
     return missing
 
 
 def collect(objs, job):
-    col = bpy.data.collections.new(job["name"])
-    for o in objs:
-        col.objects.link(o)
-    shapes = {pb.custom_shape for o in objs if o.type == 'ARMATURE' for pb in o.pose.bones if pb.custom_shape is not None}
-    shapes = sorted((s for s in shapes if s not in objs and not s.name.startswith("WGT-RigKit-")), key=lambda s: s.name)
+    collection = bpy.data.collections.new(job["name"])
+    for obj in objs:
+        collection.objects.link(obj)
+    shapes = {pose_bone.custom_shape for obj in objs if obj.type == 'ARMATURE' for pose_bone in obj.pose.bones if pose_bone.custom_shape is not None}
+    shapes = sorted((shape for shape in shapes if shape not in objs and not shape.name.startswith("WGT-RigKit-")), key=lambda shape: shape.name)
     if shapes:
-        sub = bpy.data.collections.new(job["name"] + " Widgets")
-        sub.hide_render = True
-        col.children.link(sub)
-        for s in shapes:
-            sub.objects.link(s)
-    return col, shapes
+        widgets = bpy.data.collections.new(job["name"] + " Widgets")
+        widgets.hide_render = True
+        collection.children.link(widgets)
+        for shape in shapes:
+            widgets.objects.link(shape)
+    return collection, shapes
 
 
 # ---------------------------------------------------------------- the picture
 
-def _colour(pb):
-    for c in (pb.color, pb.bone.color):
-        if c.palette == 'CUSTOM':
-            return tuple(c.custom.normal)
-        if c.palette.startswith("THEME"):
-            return tuple(bpy.context.preferences.themes[0].bone_color_sets[int(c.palette[5:]) - 1].normal)
+def _colour(pose_bone):
+    for color in (pose_bone.color, pose_bone.bone.color):
+        if color.palette == 'CUSTOM':
+            return tuple(color.custom.normal)
+        if color.palette.startswith("THEME"):
+            return tuple(bpy.context.preferences.themes[0].bone_color_sets[int(color.palette[5:]) - 1].normal)
     return (0.88, 0.88, 0.9)
 
 
-def _handles(arm):
+def _handles(armature):
     """(points, edges, colour) of every bone shape that shows."""
-    for pb in arm.pose.bones:
-        colls = pb.bone.collections
-        if pb.custom_shape is None or pb.hide or pb.bone.hide or len(colls) and not any(c.is_visible_effectively for c in colls):
+    for pose_bone in armature.pose.bones:
+        collections = pose_bone.bone.collections
+        if pose_bone.custom_shape is None or pose_bone.hide or pose_bone.bone.hide or len(collections) and not any(collection.is_visible_effectively for collection in collections):
             continue
-        k = pb.bone.length if pb.use_custom_shape_bone_size else 1.0
-        at = (pb.custom_shape_transform or pb).matrix
-        m = arm.matrix_world @ at @ Matrix.LocRotScale(pb.custom_shape_translation, pb.custom_shape_rotation_euler,
-                                                       pb.custom_shape_scale_xyz * k)
-        me = pb.custom_shape.to_mesh()   # (a curve can be one too)
-        if me is not None:
-            yield [m @ v.co for v in me.vertices], [tuple(e.vertices) for e in me.edges], _colour(pb)
-            pb.custom_shape.to_mesh_clear()
+        size = pose_bone.bone.length if pose_bone.use_custom_shape_bone_size else 1.0
+        carrier = (pose_bone.custom_shape_transform or pose_bone).matrix
+        matrix = armature.matrix_world @ carrier @ Matrix.LocRotScale(pose_bone.custom_shape_translation, pose_bone.custom_shape_rotation_euler,
+                                                       pose_bone.custom_shape_scale_xyz * size)
+        mesh = pose_bone.custom_shape.to_mesh()   # (a curve can be one too)
+        if mesh is not None:
+            yield [matrix @ vert.co for vert in mesh.vertices], [tuple(edge.vertices) for edge in mesh.edges], _colour(pose_bone)
+            pose_bone.custom_shape.to_mesh_clear()
 
 
 def picture(objs, job, path):
     scene = bpy.context.scene
-    seen = [o for o in objs if o.name not in job["hidden"] and not o.hide_viewport]
-    for o in objs:
-        o.hide_render = o not in seen
+    seen = [obj for obj in objs if obj.name not in job["hidden"] and not obj.hide_viewport]
+    for obj in objs:
+        obj.hide_render = obj not in seen
     bpy.context.view_layer.update()
-    dg = bpy.context.evaluated_depsgraph_get()
-    pts = [o.evaluated_get(dg).matrix_world @ Vector(c) for o in seen if o.type == 'MESH' for c in o.evaluated_get(dg).bound_box]
-    bare, lines = not pts, []
-    for o in seen:
-        if o.type == 'ARMATURE':
-            for p, e, colour in _handles(o):
-                lines.append((p, e, colour))
-                pts += p
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    points = [obj.evaluated_get(depsgraph).matrix_world @ Vector(corner) for obj in seen if obj.type == 'MESH' for corner in obj.evaluated_get(depsgraph).bound_box]
+    bare, lines = not points, []
+    for obj in seen:
+        if obj.type == 'ARMATURE':
+            for shape_points, shape_edges, colour in _handles(obj):
+                lines.append((shape_points, shape_edges, colour))
+                points += shape_points
             if bare:
-                pts += [o.matrix_world @ v for b in o.data.bones for v in (b.head_local, b.tail_local)]
-    if not pts:
+                points += [obj.matrix_world @ bone_end for bone in obj.data.bones for bone_end in (bone.head_local, bone.tail_local)]
+    if not points:
         return
     front = Vector(job["front"])
     front.z = 0.0
     front = front.normalized() if front.length > 1e-4 else Vector((0, 1, 0))
     look = (front + Vector((-front.y, front.x, 0)) * 0.45 + Vector((0, 0, 0.28))).normalized()
     turn = look.to_track_quat('Z', 'Y')
-    flat = [turn.inverted() @ p for p in pts]
-    lo, hi = (Vector([f(p[i] for p in flat) for i in range(3)]) for f in (min, max))
-    size, mid = max(hi.x - lo.x, hi.y - lo.y, 1e-3) * 1.06, (lo + hi) / 2
+    flat = [turn.inverted() @ point for point in points]
+    low, high = (Vector([pick(point[axis] for point in flat) for axis in range(3)]) for pick in (min, max))
+    size, middle = max(high.x - low.x, high.y - low.y, 1e-3) * 1.06, (low + high) / 2
     if 0 < job["room"] < size:
-        size, mid = job["room"], turn.inverted() @ Vector(job["middle"])
-    for p, e, colour in lines:
-        cu = bpy.data.curves.new("line", 'CURVE')
-        cu.dimensions, cu.bevel_depth, cu.bevel_resolution = '3D', size * 0.0035, 0
-        for a, b in e:
-            sp = cu.splines.new('POLY')
-            sp.points.add(1)
-            sp.points[0].co, sp.points[1].co = (*p[a], 1.0), (*p[b], 1.0)
-        mat = bpy.data.materials.new("line")
-        mat.diffuse_color = (*colour[:3], 1.0)
-        cu.materials.append(mat)
-        ob = bpy.data.objects.new("line", cu)
-        ob.show_in_front = True
-        scene.collection.objects.link(ob)
-    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
-    cam.data.type, cam.data.ortho_scale = 'ORTHO', size
-    cam.data.clip_end = (hi.z - lo.z) * 4 + size * 4
-    cam.matrix_world = Matrix.LocRotScale(turn @ Vector((mid.x, mid.y, hi.z + size)), turn, None)
-    scene.collection.objects.link(cam)
-    r, sh = scene.render, scene.display.shading
-    scene.camera = cam
-    r.engine = 'BLENDER_WORKBENCH'
-    r.resolution_x = r.resolution_y = SIZE
-    r.resolution_percentage = 100
-    r.film_transparent = True
-    r.image_settings.file_format, r.image_settings.color_mode = 'PNG', 'RGBA'
-    r.filepath = path
+        size, middle = job["room"], turn.inverted() @ Vector(job["middle"])
+    for shape_points, shape_edges, colour in lines:
+        curve = bpy.data.curves.new("line", 'CURVE')
+        curve.dimensions, curve.bevel_depth, curve.bevel_resolution = '3D', size * 0.0035, 0
+        for start, end in shape_edges:
+            spline = curve.splines.new('POLY')
+            spline.points.add(1)
+            spline.points[0].co, spline.points[1].co = (*shape_points[start], 1.0), (*shape_points[end], 1.0)
+        material = bpy.data.materials.new("line")
+        material.diffuse_color = (*colour[:3], 1.0)
+        curve.materials.append(material)
+        line_obj = bpy.data.objects.new("line", curve)
+        line_obj.show_in_front = True
+        scene.collection.objects.link(line_obj)
+    camera = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    camera.data.type, camera.data.ortho_scale = 'ORTHO', size
+    camera.data.clip_end = (high.z - low.z) * 4 + size * 4
+    camera.matrix_world = Matrix.LocRotScale(turn @ Vector((middle.x, middle.y, high.z + size)), turn, None)
+    scene.collection.objects.link(camera)
+    render, shading = scene.render, scene.display.shading
+    scene.camera = camera
+    render.engine = 'BLENDER_WORKBENCH'
+    render.resolution_x = render.resolution_y = SIZE
+    render.resolution_percentage = 100
+    render.film_transparent = True
+    render.image_settings.file_format, render.image_settings.color_mode = 'PNG', 'RGBA'
+    render.filepath = path
     scene.view_settings.view_transform = 'Standard'
     scene.display.render_aa = '16'
-    sh.light, sh.color_type = 'STUDIO', 'TEXTURE'
+    shading.light, shading.color_type = 'STUDIO', 'TEXTURE'
     bpy.ops.render.render(write_still=True)
 
 
 def main(raw, job, out, png):
-    with open(job, encoding="utf-8") as f:
-        job = json.load(f)
+    with open(job, encoding="utf-8") as file:
+        job = json.load(file)
     found = load(raw, set(job["objects"]))
     objs = list(found.values())
     still(objs)
     only_these(objs)
     no_paths(objs)
     missing = pack()
-    col, shapes = collect(objs, job)
-    bpy.context.scene.collection.children.link(col)
+    collection, shapes = collect(objs, job)
+    bpy.context.scene.collection.children.link(collection)
     to_mode(found[job["main"]], job["mode"])
-    col["rigkit_main"] = found[job["main"]]
-    for n in job["hidden"]:
-        found[n]["rigkit_hidden"] = 1
+    collection["rigkit_main"] = found[job["main"]]
+    for name in job["hidden"]:
+        found[name]["rigkit_hidden"] = 1
     info = {"name": job["name"], "kind": job["kind"], "objects": len(objs), "widgets": len(shapes), "missing": missing}
-    col["rigkit_rig"] = json.dumps(info)
-    bpy.data.libraries.write(out, {col}, fake_user=False, compress=True)
-    job["hidden"] = [found[n].name for n in job["hidden"]]
+    collection["rigkit_rig"] = json.dumps(info)
+    bpy.data.libraries.write(out, {collection}, fake_user=False, compress=True)
+    job["hidden"] = [found[name].name for name in job["hidden"]]
     try:
         picture(objs, job, png)
-    except Exception as e:   # a preset without a picture still works
-        print("no picture:", e)
+    except Exception as error:   # a preset without a picture still works
+        print("no picture:", error)
     print("MADE " + json.dumps(info))
 
 

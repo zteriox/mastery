@@ -42,17 +42,17 @@ local PRIORITY = {
 }
 
 local function setting(key: string, default: any): any
-	local ok, v = pcall(function()
+	local ok, value = pcall(function()
 		return plugin:GetSetting("RigKit_" .. key)
 	end)
-	if ok and v ~= nil then
-		return v
+	if ok and value ~= nil then
+		return value
 	end
 	return default
 end
-local function save(key: string, v: any)
+local function save(key: string, value: any)
 	pcall(function()
-		plugin:SetSetting("RigKit_" .. key, v)
+		plugin:SetSetting("RigKit_" .. key, value)
 	end)
 end
 
@@ -138,10 +138,10 @@ local rigPick = hud:block(rigTool, "Rig", 220)
 local showRig = UI.dropdown(rigPick, "Select a rig", function()
 	rigsHere = {}
 	local names = {}
-	for _, d in ipairs(workspace:GetDescendants()) do
-		if d:IsA("Model") and not d:IsA("WorldRoot") and Rig.isRig(d) then
-			table.insert(rigsHere, d)
-			table.insert(names, string.format("%d. %s", #rigsHere, d.Name))
+	for _, descendant in ipairs(workspace:GetDescendants()) do
+		if descendant:IsA("Model") and not descendant:IsA("WorldRoot") and Rig.isRig(descendant) then
+			table.insert(rigsHere, descendant)
+			table.insert(names, string.format("%d. %s", #rigsHere, descendant.Name))
 			if #rigsHere >= 20 then
 				break
 			end
@@ -180,8 +180,8 @@ local setArmatureText: (string) -> ()
 -- the rig that is selected.
 local function followArmature()
 	local want = state.model and "__" .. state.model.Name .. "_Armature"
-	for _, a in ipairs(conn.armatures) do
-		if a.name == want and state.armature ~= want then
+	for _, armature in ipairs(conn.armatures) do
+		if armature.name == want and state.armature ~= want then
 			if state.live then
 				return -- a running sync stays on what it was started with
 			end
@@ -266,26 +266,26 @@ local function playSource(keepTime: boolean?)
 	if not state.model or not state.source then
 		return
 	end
-	local kfs = if next(state.off) then Rig.withBones(state.source, state.off) else state.source
-	kfs.Loop = state.loop
-	kfs.Priority = PRIORITY[state.priority] or Enum.AnimationPriority.Action
-	state.current = kfs
+	local sequence = if next(state.off) then Rig.withBones(state.source, state.off) else state.source
+	sequence.Loop = state.loop
+	sequence.Priority = PRIORITY[state.priority] or Enum.AnimationPriority.Action
+	state.current = sequence
 	local ok, err = pcall(function()
-		preview:load(state.model :: Model, kfs, keepTime)
+		preview:load(state.model :: Model, sequence, keepTime)
 	end)
 	if not ok then
 		say("Preview failed: " .. tostring(err), true)
 		return
 	end
 	local times = {}
-	for _, kf in ipairs(kfs:GetKeyframes()) do
-		table.insert(times, (kf :: Keyframe).Time)
+	for _, keyframe in ipairs(sequence:GetKeyframes()) do
+		table.insert(times, (keyframe :: Keyframe).Time)
 	end
 	setKeys(times, preview.length)
 end
 
-local function play(kfs: KeyframeSequence, keepTime: boolean?)
-	state.source = kfs
+local function play(sequence: KeyframeSequence, keepTime: boolean?)
+	state.source = sequence
 	playSource(keepTime)
 end
 
@@ -318,8 +318,8 @@ setArmatureText = UI.dropdown(sync, state.armature or "Connect first", function(
 	local names = {}
 	if conn.connected then
 		conn:connect()
-		for _, a in ipairs(conn.armatures) do
-			table.insert(names, a.name)
+		for _, armature in ipairs(conn.armatures) do
+			table.insert(names, armature.name)
 		end
 	end
 	return names
@@ -403,12 +403,12 @@ local function toBlender()
 		say("Pick an armature first.", true)
 		return
 	end
-	local kfs = state.current
-	if not kfs or not state.rig then
+	local sequence = state.current
+	if not sequence or not state.rig then
 		say("Play an animation first (From Blender or a saved one).", true)
 		return
 	end
-	local data = Rig.serialize(kfs, state.rig.isDeform)
+	local data = Rig.serialize(sequence, state.rig.isDeform)
 	if not data then
 		say("This animation has no poses.", true)
 		return
@@ -418,8 +418,8 @@ local function toBlender()
 			playSource()
 		end
 		local names = {}
-		for _, kf in ipairs(data.kfs) do
-			for name in pairs(kf.kf) do
+		for _, keyframe in ipairs(data.kfs) do
+			for name in pairs(keyframe.kf) do
 				names[name] = true
 			end
 		end
@@ -459,9 +459,9 @@ local player = UI.player(playTab, state.loop, {
 			preview:press(back)
 		end
 	end,
-	seek = function(t)
+	seek = function(seconds)
 		if preview.track then
-			preview:seek(t)
+			preview:seek(seconds)
 		end
 	end,
 	ends = function(last)
@@ -473,23 +473,23 @@ local player = UI.player(playTab, state.loop, {
 		state.loop = on
 		preview.loop = on
 		save("Loop", on)
-		for _, kfs in ipairs({ state.source, state.current }) do
-			(kfs :: KeyframeSequence).Loop = on
+		for _, sequence in ipairs({ state.source, state.current }) do
+			(sequence :: KeyframeSequence).Loop = on
 		end
 	end,
 })
 setKeys = player.setKeys
-preview.onTick = function(t, len, playing, back)
-	player.set(t, len, playing, back, state.fps)
+preview.onTick = function(seconds, length, playing, back)
+	player.set(seconds, length, playing, back, state.fps)
 end
 player.set(0, 0, false, false, 60)
 
 local showSpeed: (number) -> ()
 local showSteps: (string) -> ()
-local function setSpeed(v: number)
-	preview.speed = v
-	showSpeed(v)
-	showSteps(string.format("%g", v))
+local function setSpeed(value: number)
+	preview.speed = value
+	showSpeed(value)
+	showSteps(string.format("%g", value))
 end
 showSpeed = UI.slider(speedBlock, "Speed", 0.05, 2, 0.05, 1, "%.2fx", setSpeed)
 showSteps = UI.segments(speedBlock, { { id = "0.1", label = "0.1x" }, { id = "0.25", label = "0.25x" },
@@ -541,15 +541,15 @@ UI.button(playRow, "Stop, reset pose", resetPose)
 -- not the rig, not a drag (a selection box, the camera), and not the dock or another plugin's buttons. While an
 -- animation is open in Eclipse such a click is how you let go of a bone there, so its pose stays.
 local pressed = nil :: { at: Vector3, selected: Instance? }?
-local function isBackground(at: Vector3): boolean
-	local ray = workspace.CurrentCamera:ViewportPointToRay(at.X, at.Y)
+local function isBackground(screenAt: Vector3): boolean
+	local ray = workspace.CurrentCamera:ViewportPointToRay(screenAt.X, screenAt.Y)
 	local hit = workspace:Raycast(ray.Origin, ray.Direction * 10000)
 	if not hit then
 		return true
 	end
-	local p = hit.Instance :: BasePart
-	return (p:IsA("Terrain") or p.Name == "Baseplate" or p.Locked)
-		and not (state.model and p:IsDescendantOf(state.model))
+	local part = hit.Instance :: BasePart
+	return (part:IsA("Terrain") or part.Name == "Baseplate" or part.Locked)
+		and not (state.model and part:IsDescendantOf(state.model))
 end
 UserInputService.InputBegan:Connect(function(input, taken)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -596,26 +596,26 @@ local showPriority = UI.segments(saveTab, { { id = "Idle", label = "Idle" }, { i
 	{ id = "Action", label = "Action" }, { id = "Core", label = "Core" } }, state.priority, function(id)
 	state.priority = id
 	save("Priority", id)
-	for _, kfs in ipairs({ state.source, state.current }) do
-		(kfs :: KeyframeSequence).Priority = PRIORITY[id]
+	for _, sequence in ipairs({ state.source, state.current }) do
+		(sequence :: KeyframeSequence).Priority = PRIORITY[id]
 	end
 end)
 
 local function animSaves(model: Model): Instance
-	local f = model:FindFirstChild("AnimSaves")
-	if not f then
-		f = Instance.new("ObjectValue") -- what Roblox's Animation Editor uses
-		;(f :: Instance).Name = "AnimSaves"
-		;(f :: Instance).Parent = model
+	local folder = model:FindFirstChild("AnimSaves")
+	if not folder then
+		folder = Instance.new("ObjectValue") -- what Roblox's Animation Editor uses
+		;(folder :: Instance).Name = "AnimSaves"
+		;(folder :: Instance).Parent = model
 	end
-	return f :: Instance
+	return folder :: Instance
 end
 
 local function uniqueName(folder: Instance, base: string): string
-	local nameNow, i = base, 1
+	local nameNow, number = base, 1
 	while folder:FindFirstChild(nameNow) do
-		nameNow = base .. "_" .. i
-		i += 1
+		nameNow = base .. "_" .. number
+		number += 1
 	end
 	return nameNow
 end
@@ -625,24 +625,24 @@ local function savedCopy(): KeyframeSequence?
 		say("Play an animation first.", true)
 		return nil
 	end
-	local kfs = (state.current :: KeyframeSequence):Clone()
-	kfs.Loop = state.loop
-	kfs.Priority = PRIORITY[state.priority]
+	local sequence = (state.current :: KeyframeSequence):Clone()
+	sequence.Loop = state.loop
+	sequence.Priority = PRIORITY[state.priority]
 	local base = if nameBox.Text ~= "" then nameBox.Text else (state.armature or "Animation")
-	kfs.Name = uniqueName(animSaves(state.model :: Model), base)
+	sequence.Name = uniqueName(animSaves(state.model :: Model), base)
 	if state.bakeSpeed and preview.speed ~= 1 then
-		Rig.retime(kfs, preview.speed)
+		Rig.retime(sequence, preview.speed)
 	end
-	return kfs
+	return sequence
 end
 
 local saveRow = UI.row(saveTab, 2)
 UI.button(saveRow, "Save to rig", function()
 	local id = History:TryBeginRecording("Mastery: save animation")
-	local kfs = savedCopy()
-	if kfs then
-		kfs.Parent = animSaves(state.model :: Model)
-		say("Saved " .. kfs.Name .. " under " .. (state.model :: Model).Name .. ".AnimSaves.")
+	local sequence = savedCopy()
+	if sequence then
+		sequence.Parent = animSaves(state.model :: Model)
+		say("Saved " .. sequence.Name .. " under " .. (state.model :: Model).Name .. ".AnimSaves.")
 		refreshSaved()
 	end
 	if id then
@@ -650,19 +650,19 @@ UI.button(saveRow, "Save to rig", function()
 	end
 end, "main")
 UI.button(saveRow, "Publish…", function()
-	local kfs = savedCopy()
-	if not kfs then
+	local sequence = savedCopy()
+	if not sequence then
 		return
 	end
-	kfs.Parent = animSaves(state.model :: Model)
+	sequence.Parent = animSaves(state.model :: Model)
 	local before = Selection:Get()
-	Selection:Set({ kfs })
+	Selection:Set({ sequence })
 	local ok, err = pcall(function()
 		plugin:SaveSelectedToRoblox()
 	end)
 	Selection:Set(before)
 	refreshSaved()
-	say(if ok then "Kept " .. kfs.Name .. " in AnimSaves; finish the upload in Roblox's dialog." else tostring(err), not ok)
+	say(if ok then "Kept " .. sequence.Name .. " in AnimSaves; finish the upload in Roblox's dialog." else tostring(err), not ok)
 end)
 
 local savedBlock, savedHead = hud:block(saveTool, "Saved on this rig", 250, "keep")
@@ -671,9 +671,9 @@ local savedNone = UI.hint(savedBlock, "Nothing saved on this rig yet.")
 local savedTools, savedToolsBlock = hud:block(saveTool, "The one you picked", 230, "keep")
 
 refreshSaved = function()
-	for _, c in ipairs(savedList:GetChildren()) do
-		if c:IsA("GuiObject") then
-			c:Destroy()
+	for _, child in ipairs(savedList:GetChildren()) do
+		if child:IsA("GuiObject") then
+			child:Destroy()
 		end
 	end
 	local items = if state.model then Rig.saved(state.model) else {}
@@ -683,39 +683,39 @@ refreshSaved = function()
 	savedHead.title.Text = "Saved on this rig · " .. #items
 	savedList.Visible, savedNone.Visible = #items > 0, #items == 0
 	hud:show(savedToolsBlock, state.picked ~= nil)
-	for _, kfs in ipairs(items) do
-		local len = 0
-		for _, kf in ipairs(kfs:GetKeyframes()) do
-			len = math.max(len, (kf :: Keyframe).Time)
+	for _, sequence in ipairs(items) do
+		local length = 0
+		for _, keyframe in ipairs(sequence:GetKeyframes()) do
+			length = math.max(length, (keyframe :: Keyframe).Time)
 		end
-		UI.item(savedList, kfs.Name, string.format("%.1fs%s", len, if kfs.Loop then " · loop" else ""), kfs == state.picked, function()
-			state.loop, preview.loop = kfs.Loop, kfs.Loop
-			player.setLoop(kfs.Loop)
-			nameBox.Text = kfs.Name
+		UI.item(savedList, sequence.Name, string.format("%.1fs%s", length, if sequence.Loop then " · loop" else ""), sequence == state.picked, function()
+			state.loop, preview.loop = sequence.Loop, sequence.Loop
+			player.setLoop(sequence.Loop)
+			nameBox.Text = sequence.Name
 			for key, value in pairs(PRIORITY) do
-				if value == kfs.Priority then
+				if value == sequence.Priority then
 					state.priority = key
 					showPriority(key)
 				end
 			end
 			-- bones it was saved without show as off, and can be turned back on
-			state.off = Rig.bonesOff(kfs)
+			state.off = Rig.bonesOff(sequence)
 			fillBones(if state.rig then state.rig:channels() else {}, state.off)
 			state.fps = 60
-			play(Rig.withBones(kfs, {}))
-			say("Playing " .. kfs.Name .. ".")
-			state.picked = kfs
+			play(Rig.withBones(sequence, {}))
+			say("Playing " .. sequence.Name .. ".")
+			state.picked = sequence
 			refreshSaved()
 		end)
 	end
 end
 
 -- what can be done with the saved animation last clicked
-local function pickedTool(parent: Instance, label: string, act: (KeyframeSequence) -> ())
+local function pickedTool(parent: Instance, label: string, action: (KeyframeSequence) -> ())
 	UI.button(parent, label, function()
-		local kfs = state.picked
-		if kfs and kfs.Parent then
-			act(kfs)
+		local sequence = state.picked
+		if sequence and sequence.Parent then
+			action(sequence)
 		else
 			refreshSaved()
 		end
@@ -725,23 +725,23 @@ local toolRow = UI.row(savedTools, 2)
 pickedTool(toolRow, "To Blender", function()
 	toBlender()
 end)
-pickedTool(toolRow, "Select it", function(kfs)
-	Selection:Set({ kfs })
+pickedTool(toolRow, "Select it", function(sequence)
+	Selection:Set({ sequence })
 end)
 local toolRow2 = UI.row(savedTools, 2)
-pickedTool(toolRow2, "Publish…", function(kfs)
+pickedTool(toolRow2, "Publish…", function(sequence)
 	local before = Selection:Get()
-	Selection:Set({ kfs })
+	Selection:Set({ sequence })
 	local ok, err = pcall(function()
 		plugin:SaveSelectedToRoblox()
 	end)
 	Selection:Set(before)
-	say(if ok then "Finish the upload of " .. kfs.Name .. " in Roblox's dialog." else tostring(err), not ok)
+	say(if ok then "Finish the upload of " .. sequence.Name .. " in Roblox's dialog." else tostring(err), not ok)
 end)
-pickedTool(toolRow2, "Delete", function(kfs)
-	local name = kfs.Name
+pickedTool(toolRow2, "Delete", function(sequence)
+	local name = sequence.Name
 	if record("delete animation " .. name, function()
-		kfs.Parent = nil
+		sequence.Parent = nil
 	end) then
 		say("Deleted " .. name .. ". Ctrl+Z brings it back.")
 	end
@@ -762,22 +762,22 @@ local bringRow = hud:block(saveTool, "From a file or the place", 190, "bring")
 local pastePanel = hud:block(saveTool, "Or paste it", 260, "bring")
 local fbxRow = hud:block(saveTool, "FBX", 190, "bring")
 UI.button(bringRow, "Use selected", function()
-	local kfs = Selection:Get()[1]
-	if not kfs or not kfs:IsA("KeyframeSequence") then
+	local sequence = Selection:Get()[1]
+	if not sequence or not sequence:IsA("KeyframeSequence") then
 		say("Select a KeyframeSequence in the Explorer first.", true)
 		return
 	end
 	if needRig() then
-		nameBox.Text = kfs.Name
+		nameBox.Text = sequence.Name
 		state.fps = 60
-		play(Rig.withBones(kfs, {}))
-		say("Playing " .. kfs.Name .. ". Save to rig keeps a copy.")
+		play(Rig.withBones(sequence, {}))
+		say("Playing " .. sequence.Name .. ". Save to rig keeps a copy.")
 	end
 end)
 
 local function isR6(model: Model): boolean
-	local hum = model:FindFirstChildOfClass("Humanoid")
-	return hum ~= nil and hum.RigType == Enum.HumanoidRigType.R6
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	return humanoid ~= nil and humanoid.RigType == Enum.HumanoidRigType.R6
 end
 local pasteBox = UI.field(pastePanel, "", "Paste animation text here", 2 * UI.ROW + UI.GAP)
 pasteBox.MultiLine = true
@@ -801,8 +801,8 @@ UI.button(bringRow, "Open a file…", function()
 	if not ok or not file then
 		return
 	end
-	local okd, data = pcall(Connection.decode, (file :: File):GetBinaryContents())
-	if not okd then
+	local decoded, data = pcall(Connection.decode, (file :: File):GetBinaryContents())
+	if not decoded then
 		say("That file is not an animation.", true)
 		return
 	end
@@ -818,19 +818,19 @@ UI.button(fbxRow, "FBX animation…", function()
 		return
 	end
 	local model = state.model :: Model
-	local ok, kfs = pcall(function()
+	local ok, sequence = pcall(function()
 		return plugin:ImportFbxAnimationAsync(model, not isR6(model))
 	end)
-	if not ok or not kfs then
-		say("No FBX animation came in: " .. (tostring(kfs):gsub("^.-:%d+: ", "")), true)
+	if not ok or not sequence then
+		say("No FBX animation came in: " .. (tostring(sequence):gsub("^.-:%d+: ", "")), true)
 		return
 	end
 	record("import FBX animation", function()
-		kfs.Name = uniqueName(animSaves(model), if kfs.Name == "ImportedAnimation" then "FBX animation" else kfs.Name)
-		kfs.Parent = animSaves(model)
+		sequence.Name = uniqueName(animSaves(model), if sequence.Name == "ImportedAnimation" then "FBX animation" else sequence.Name)
+		sequence.Parent = animSaves(model)
 	end)
 	refreshSaved()
-	say("Saved " .. kfs.Name .. " on " .. model.Name .. "; click it to play.")
+	say("Saved " .. sequence.Name .. " on " .. model.Name .. "; click it to play.")
 end)
 UI.button(fbxRow, "FBX rig…", function()
 	local ok, model = pcall(function()
@@ -882,13 +882,13 @@ local function sendRig(model: Model)
 	preview:stop()
 	say("Sending " .. model.Name .. " to Blender…")
 	local ok, bytes = pcall(function()
-		local was = model.Archivable
+		local wasArchivable = model.Archivable
 		model.Archivable = true
 		local copy = model:Clone()
-		model.Archivable = was
-		for _, d in ipairs(copy:GetDescendants()) do
-			if d.Name == "AnimSaves" or d:IsA("BaseScript") then
-				d:Destroy()
+		model.Archivable = wasArchivable
+		for _, descendant in ipairs(copy:GetDescendants()) do
+			if descendant.Name == "AnimSaves" or descendant:IsA("BaseScript") then
+				descendant:Destroy()
 			end
 		end
 		if state.toOrigin then
@@ -901,20 +901,20 @@ local function sendRig(model: Model)
 		say("Could not read the rig: " .. tostring(bytes), true)
 		return
 	end
-	local sent, res = conn:sendRig(model.Name, bytes)
+	local sent, result = conn:sendRig(model.Name, bytes)
 	if not sent then
-		say("Blender did not take it: " .. tostring(res), true)
+		say("Blender did not take it: " .. tostring(result), true)
 		return
 	end
-	if not res.armature then
+	if not result.armature then
 		say("Blender imported " .. model.Name .. ", but it has no joints, so there is no armature.", true)
 		return
 	end
 	conn:connect()
-	state.armature = res.armature
-	save("Armature", res.armature)
-	setArmatureText(res.armature)
-	say(string.format("%s is in Blender as %s (%d bones), picked in Sync.", model.Name, res.armature, res.bones))
+	state.armature = result.armature
+	save("Armature", result.armature)
+	setArmatureText(result.armature)
+	say(string.format("%s is in Blender as %s (%d bones), picked in Sync.", model.Name, result.armature, result.bones))
 end
 
 UI.button(blenderSec, "Send rig to Blender", function()
@@ -953,9 +953,9 @@ UI.dropdown(jointSec, "Add a joint for one…", function()
 		say("Connect to Blender first.", true)
 	elseif needRig() then
 		conn:connect()
-		for _, a in ipairs(conn.armatures) do
-			if a.name == state.armature then
-				for _, bone in ipairs(a.bones or {}) do
+		for _, armature in ipairs(conn.armatures) do
+			if armature.name == state.armature then
+				for _, bone in ipairs(armature.bones or {}) do
 					if not state.rig.byName[bone] then
 						table.insert(names, bone)
 					end
@@ -968,18 +968,18 @@ UI.dropdown(jointSec, "Add a joint for one…", function()
 	return names
 end, function(bone)
 	local ok, rest = conn:boneRest(state.armature :: string)
-	local at = ok and rest[bone]
-	if not at then
+	local restAt = ok and rest[bone]
+	if not restAt then
 		say("Blender did not say where " .. bone .. " is: " .. tostring(rest), true)
 		return
 	end
 	local made: Instance? = nil
 	if record("add joint " .. bone, function()
-		made = state.rig:addJoint(bone, at.parent or "", CFrame.new(table.unpack(at.relative)))
+		made = state.rig:addJoint(bone, restAt.parent or "", CFrame.new(table.unpack(restAt.relative)))
 	end) then
 		reloadRig()
 		Selection:Set({ made :: Instance })
-		say("Added " .. bone .. " on " .. tostring(at.parent) .. ". Weld a prop to it with Weld to….")
+		say("Added " .. bone .. " on " .. tostring(restAt.parent) .. ". Weld a prop to it with Weld to….")
 	end
 end)
 
@@ -988,17 +988,17 @@ UI.hint(jointSec, "A prop or handle bone needs a joint here to be animated.")
 local hideBody = setting("HideBody", true) :: boolean
 UI.button(dressSec, "Auto-weld to R6", function()
 	local sources, rig = {}, nil :: Model?
-	for _, s in ipairs(Selection:Get()) do
-		if Rig.isPluginGui(s) then
+	for _, picked in ipairs(Selection:Get()) do
+		if Rig.isPluginGui(picked) then
 			continue
-		elseif Dress.isR6(s) then
-			rig = s :: Model
-		elseif s:IsA("Model") or s:IsA("Folder") or s:IsA("BasePart") then
-			if s:FindFirstChildOfClass("Humanoid") then
-				say(s.Name .. " is already a rig, and not an R6 one.", true)
+		elseif Dress.isR6(picked) then
+			rig = picked :: Model
+		elseif picked:IsA("Model") or picked:IsA("Folder") or picked:IsA("BasePart") then
+			if picked:FindFirstChildOfClass("Humanoid") then
+				say(picked.Name .. " is already a rig, and not an R6 one.", true)
 				return
 			end
-			table.insert(sources, s)
+			table.insert(sources, picked)
 		end
 	end
 	if #sources == 0 then
@@ -1006,44 +1006,44 @@ UI.button(dressSec, "Auto-weld to R6", function()
 		return
 	end
 	if not rig then
-		local up = Rig.modelOf(sources[1].Parent)
-		rig = if Dress.isR6(up) then up else nil
+		local parentModel = Rig.modelOf(sources[1].Parent)
+		rig = if Dress.isR6(parentModel) then parentModel else nil
 	end
 	preview:stop()
 	local name = sources[1].Name
 	local id = History:TryBeginRecording("Mastery: auto-weld " .. name)
-	local ok, res = pcall(Dress.run, sources, rig, hideBody)
+	local ok, result = pcall(Dress.run, sources, rig, hideBody)
 	if id then
 		History:FinishRecording(id, if ok then Enum.FinishRecordingOperation.Commit
 			else Enum.FinishRecordingOperation.Cancel)
 	end
 	if not ok then
-		say((tostring(res):gsub("^.-:%d+: ", "")), true)
+		say((tostring(result):gsub("^.-:%d+: ", "")), true)
 		return
 	end
 	local function names(list: { BasePart }): string
-		local out = {}
-		for i, p in ipairs(list) do
-			out[i] = p.Name
+		local listed = {}
+		for index, entry in ipairs(list) do
+			listed[index] = entry.Name
 		end
-		return table.concat(out, ", ")
+		return table.concat(listed, ", ")
 	end
-	local lines = { string.format("Welded %d pieces to %s.", #res.pieces, if res.built then "a new R6 rig" else res.rig.Name) }
-	if #res.loose > 0 then
-		table.insert(lines, "Not on the body, left loose: " .. names(res.loose) .. " (Weld to… puts it in a hand).")
+	local lines = { string.format("Welded %d pieces to %s.", #result.pieces, if result.built then "a new R6 rig" else result.rig.Name) }
+	if #result.loose > 0 then
+		table.insert(lines, "Not on the body, left loose: " .. names(result.loose) .. " (Weld to… puts it in a hand).")
 	end
-	if #res.unsure > 0 then
-		table.insert(lines, "Check: " .. names(res.unsure) .. ".")
+	if #result.unsure > 0 then
+		table.insert(lines, "Check: " .. names(result.unsure) .. ".")
 	end
-	for _, n in ipairs(res.notes) do
-		table.insert(lines, "Note: " .. n .. ".")
+	for _, note in ipairs(result.notes) do
+		table.insert(lines, "Note: " .. note .. ".")
 	end
-	Selection:Set({ res.rig })
-	useModel(res.rig)
-	if res.loose[1] then
-		Selection:Set({ res.loose[1] }) -- so Weld to… is the next click
+	Selection:Set({ result.rig })
+	useModel(result.rig)
+	if result.loose[1] then
+		Selection:Set({ result.loose[1] }) -- so Weld to… is the next click
 	end
-	say(table.concat(lines, " "), #res.unsure > 0 or #res.notes > 0)
+	say(table.concat(lines, " "), #result.unsure > 0 or #result.notes > 0)
 end)
 UI.switch(dressSec, "Hide the rig's body under it", hideBody, function(on)
 	hideBody = on
@@ -1053,51 +1053,51 @@ UI.text(dressSec, "Select the model first.", { color = C.dim })
 
 local weaponLine: TextLabel -- set below
 
-local function weaponParts(w: Instance): { [Instance]: boolean }
+local function weaponParts(weapon: Instance): { [Instance]: boolean }
 	local set = {}
-	if w:IsA("BasePart") then
-		set[w] = true
+	if weapon:IsA("BasePart") then
+		set[weapon] = true
 	end
-	for _, d in ipairs(w:GetDescendants()) do
-		if d:IsA("BasePart") then
-			set[d] = true
+	for _, descendant in ipairs(weapon:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			set[descendant] = true
 		end
 	end
 	return set
 end
 
 -- The joints that hold the weapon to the rig: { joint, rigPart, weaponPart }.
-local function grips(w: Instance): { any }
-	local out = {}
+local function grips(weapon: Instance): { any }
+	local found = {}
 	if not state.model then
-		return out
+		return found
 	end
-	local parts = weaponParts(w)
+	local parts = weaponParts(weapon)
 	local seen = {}
-	for _, top in ipairs({ state.model :: Instance, w }) do
-		for _, j in ipairs(top:GetDescendants()) do
-			if not seen[j] and (j:IsA("Motor6D") or j:IsA("Weld") or j:IsA("WeldConstraint")) then
-				seen[j] = true
-				local p0, p1 = (j :: any).Part0, (j :: any).Part1
-				if p0 and p1 then
-					if parts[p0] and not parts[p1] and p1:IsDescendantOf(state.model) then
-						table.insert(out, { joint = j, rigPart = p1, weaponPart = p0 })
-					elseif parts[p1] and not parts[p0] and p0:IsDescendantOf(state.model) then
-						table.insert(out, { joint = j, rigPart = p0, weaponPart = p1 })
+	for _, searched in ipairs({ state.model :: Instance, weapon }) do
+		for _, joint in ipairs(searched:GetDescendants()) do
+			if not seen[joint] and (joint:IsA("Motor6D") or joint:IsA("Weld") or joint:IsA("WeldConstraint")) then
+				seen[joint] = true
+				local part0, part1 = (joint :: any).Part0, (joint :: any).Part1
+				if part0 and part1 then
+					if parts[part0] and not parts[part1] and part1:IsDescendantOf(state.model) then
+						table.insert(found, { joint = joint, rigPart = part1, weaponPart = part0 })
+					elseif parts[part1] and not parts[part0] and part0:IsDescendantOf(state.model) then
+						table.insert(found, { joint = joint, rigPart = part0, weaponPart = part1 })
 					end
 				end
 			end
 		end
 	end
-	return out
+	return found
 end
 
-local function showWeapon(w: Instance)
-	local g = grips(w)
-	local outside = Weld.outsideJoints(w)
-	weaponLine.Text = if #g > 0 then w.Name .. " → " .. g[1].rigPart.Name
-		elseif #outside > 0 then w.Name .. " → " .. outside[1].outside.Name
-		else w.Name
+local function showWeapon(weapon: Instance)
+	local weaponGrips = grips(weapon)
+	local outside = Weld.outsideJoints(weapon)
+	weaponLine.Text = if #weaponGrips > 0 then weapon.Name .. " → " .. weaponGrips[1].rigPart.Name
+		elseif #outside > 0 then weapon.Name .. " → " .. outside[1].outside.Name
+		else weapon.Name
 end
 
 -- The handle's name as a weld is told it: nil without one.
@@ -1106,14 +1106,14 @@ local function handleArg(): string?
 	return if state.handle then handleBox.Text else nil
 end
 -- ", on Handle", for what a weld says it did
-local function onHandle(w: Instance): string
-	local h = Weld.handleOf(w)
-	if not h then
+local function onHandle(weapon: Instance): string
+	local handle = Weld.handleOf(weapon)
+	if not handle then
 		return ""
 	end
 	local typed = string.match(handleBox.Text, "^%s*(.-)%s*$")
-	return ", on the invisible part " .. h.Name
-		.. (if typed ~= "" and h.Name ~= typed then " (this rig already has a " .. typed .. ")" else "")
+	return ", on the invisible part " .. handle.Name
+		.. (if typed ~= "" and handle.Name ~= typed then " (this rig already has a " .. typed .. ")" else "")
 end
 
 local weldPopup
@@ -1124,14 +1124,14 @@ weldPopup = WeldPopup.new(hud, swordTool, {
 	say = function(text, bad)
 		say(text, bad)
 	end,
-	onWeld = function(w, target, snap, animatable, rig, sword, name)
+	onWeld = function(weapon, target, snap, animatable, rig, sword, name)
 		preview:stop()
-		local id = History:TryBeginRecording("Mastery: weld " .. w.Name)
+		local id = History:TryBeginRecording("Mastery: weld " .. weapon.Name)
 		local ok, joint
 		if sword then
-			ok, joint = pcall(Weld.holdSword, w, target, sword, animatable, rig, state.light, name, handleArg())
+			ok, joint = pcall(Weld.holdSword, weapon, target, sword, animatable, rig, state.light, name, handleArg())
 		else
-			ok, joint = pcall(Weld.weld, w, target, { snap = snap, animatable = animatable, rig = rig, light = state.light,
+			ok, joint = pcall(Weld.weld, weapon, target, { snap = snap, animatable = animatable, rig = rig, light = state.light,
 				name = name, handle = handleArg() })
 		end
 		if id then
@@ -1142,16 +1142,16 @@ weldPopup = WeldPopup.new(hud, swordTool, {
 			say((tostring(joint):gsub("^.-:%d+: ", "")), true)
 			return
 		end
-		state.weapon = w
-		showWeapon(w)
+		state.weapon = weapon
+		showWeapon(weapon)
 		weldPopup:close()
 		if animatable or state.handle then
 			reloadRig() -- it is a channel of the rig now
 		end
 		refreshHeld()
-		Selection:Set({ w })
-		say(string.format("Welded %s to %s (%s%s)%s.", w.Name, target.Name, (joint :: Instance).ClassName,
-			if sword then ", held as a sword" elseif snap then ", snapped to the grip" else ", in place", onHandle(w)))
+		Selection:Set({ weapon })
+		say(string.format("Welded %s to %s (%s%s)%s.", weapon.Name, target.Name, (joint :: Instance).ClassName,
+			if sword then ", held as a sword" elseif snap then ", snapped to the grip" else ", in place", onHandle(weapon)))
 	end,
 })
 
@@ -1170,52 +1170,52 @@ end
 
 -- What a click on inst means as a weapon: nothing for a rig or one of its body parts.
 local function clickedWeapon(inst: Instance?): Instance?
-	local w = Weld.weaponOf(inst)
-	if not w or w:FindFirstChildOfClass("Humanoid")
-		or (w:IsA("BasePart") and (w.Locked or (Weld.BODY[w.Name] and Rig.modelOf(w) ~= nil))) then
+	local weapon = Weld.weaponOf(inst)
+	if not weapon or weapon:FindFirstChildOfClass("Humanoid")
+		or (weapon:IsA("BasePart") and (weapon.Locked or (Weld.BODY[weapon.Name] and Rig.modelOf(weapon) ~= nil))) then
 		return nil
 	end
-	return w
+	return weapon
 end
 
 -- The same, for a sword that is one piece of a bigger model: the piece itself, not the model. + its shape
 local function clickedSword(inst: Instance?): (Instance?, Sword.Shape?)
-	local w = clickedWeapon(inst)
-	if not w then
+	local weapon = clickedWeapon(inst)
+	if not weapon then
 		return nil, nil
 	end
-	local shape = Weld.shape(w)
-	if w ~= inst and (inst :: Instance):IsA("BasePart") and not (shape and shape.long and Weld.oneThing(w)) then
-		local own = Weld.shape(inst :: Instance)
-		if own and own.long then
-			return inst, own
+	local shape = Weld.shape(weapon)
+	if weapon ~= inst and (inst :: Instance):IsA("BasePart") and not (shape and shape.long and Weld.oneThing(weapon)) then
+		local ownWeapon = Weld.shape(inst :: Instance)
+		if ownWeapon and ownWeapon.long then
+			return inst, ownWeapon
 		end
 	end
-	return w, shape
+	return weapon, shape
 end
 
 -- -> true when it is in the hand (or can't be, and the reason is shown); false to keep waiting for a click
-local function holdSword(w: Instance, shape: Sword.Shape?): boolean
+local function holdSword(weapon: Instance, shape: Sword.Shape?): boolean
 	if not shape or not shape.long then
-		say(w.Name .. " isn't shaped like a sword. Click another, or use Weld to… with Hold as a sword on.", true)
+		say(weapon.Name .. " isn't shaped like a sword. Click another, or use Weld to… with Hold as a sword on.", true)
 		return false
 	end
-	local rig = if state.model and state.model.Parent and state.model ~= w then state.model else Weld.rigs(w)[1]
+	local rig = if state.model and state.model.Parent and state.model ~= weapon then state.model else Weld.rigs(weapon)[1]
 	if not rig then
 		say("No rig in the workspace to hold it.", true)
 		return true
 	end
 	local hand = Sword.hand(rig, state.hand)
-	if not hand or hand:IsDescendantOf(w) then
-		weldPopup:open(w, rig, state.animatable)
+	if not hand or hand:IsDescendantOf(weapon) then
+		weldPopup:open(weapon, rig, state.animatable)
 		say("Found no " .. string.lower(state.hand) .. " hand on " .. rig.Name .. "; pick the part.", true)
 		return true
 	end
 	preview:stop()
-	local _, was = Weld.heldBy(w) -- one already on a Motor6D stays animatable
-	local animatable = (was or state.animatable) and not hand:IsA("Bone")
-	local id = History:TryBeginRecording("Mastery: hold " .. w.Name)
-	local ok, joint, oneEdge = pcall(Weld.holdSword, w, hand, shape, animatable, rig, state.light, nil, handleArg())
+	local _, heldBefore = Weld.heldBy(weapon) -- one already on a Motor6D stays animatable
+	local animatable = (heldBefore or state.animatable) and not hand:IsA("Bone")
+	local id = History:TryBeginRecording("Mastery: hold " .. weapon.Name)
+	local ok, joint, oneEdge = pcall(Weld.holdSword, weapon, hand, shape, animatable, rig, state.light, nil, handleArg())
 	if id then
 		History:FinishRecording(id, if ok then Enum.FinishRecordingOperation.Commit
 			else Enum.FinishRecordingOperation.Cancel)
@@ -1224,13 +1224,13 @@ local function holdSword(w: Instance, shape: Sword.Shape?): boolean
 		say((tostring(joint):gsub("^.-:%d+: ", "")), true)
 		return true
 	end
-	state.weapon = w
-	showWeapon(w)
+	state.weapon = weapon
+	showWeapon(weapon)
 	if (animatable or state.handle) and rig == state.model then
 		reloadRig()
 	end
 	refreshHeld()
-	local lines = { string.format("%s is in %s's %s%s.", w.Name, rig.Name, hand.Name, onHandle(w)) }
+	local lines = { string.format("%s is in %s's %s%s.", weapon.Name, rig.Name, hand.Name, onHandle(weapon)) }
 	if not shape.sure then
 		table.insert(lines, "Not sure which end is the handle: Flip ends if it is backwards.")
 	elseif not oneEdge then
@@ -1249,9 +1249,9 @@ holdBtn = UI.button(holdSec, "Hold sword", function()
 		say("")
 		return
 	end
-	local w, shape = clickedSword(Selection:Get()[1])
-	if w then
-		if holdSword(w, shape) then
+	local weapon, shape = clickedSword(Selection:Get()[1])
+	if weapon then
+		if holdSword(weapon, shape) then
 			return
 		end
 	else
@@ -1264,10 +1264,10 @@ Selection.SelectionChanged:Connect(function()
 	if not waiting or not inst or Rig.isPluginGui(inst) then
 		return
 	end
-	local w, shape = clickedSword(inst)
-	if not w then
+	local weapon, shape = clickedSword(inst)
+	if not weapon then
 		say(inst.Name .. " is not a weapon; click the sword.", true)
-	elseif holdSword(w, shape) then
+	elseif holdSword(weapon, shape) then
 		wait(false)
 	end
 end)
@@ -1277,23 +1277,23 @@ weaponLine = UI.pair(holdSec, "Picked", "none", 50)
 local function turnButton(parent: Instance, label: string, how: string, done: string)
 	UI.button(parent, label, function()
 		-- the sword last put in a hand, unless another held one is selected
-		local sel, w = Selection:Get()[1], state.weapon
-		if not w or not w.Parent or (sel and sel ~= w and not sel:IsDescendantOf(w)) then
-			local other = clickedSword(sel)
-			w = if other and Weld.heldBy(other) then other else w
+		local selected, weapon = Selection:Get()[1], state.weapon
+		if not weapon or not weapon.Parent or (selected and selected ~= weapon and not selected:IsDescendantOf(weapon)) then
+			local other = clickedSword(selected)
+			weapon = if other and Weld.heldBy(other) then other else weapon
 		end
-		if not w or not w.Parent then
+		if not weapon or not weapon.Parent then
 			say("Select the sword to turn.", true)
 			return
 		end
 		preview:stop()
-		local id = History:TryBeginRecording("Mastery: " .. string.lower(label) .. " " .. w.Name)
-		local ok, err = pcall(Weld.turnHeld, w, how)
+		local id = History:TryBeginRecording("Mastery: " .. string.lower(label) .. " " .. weapon.Name)
+		local ok, err = pcall(Weld.turnHeld, weapon, how)
 		if id then
 			History:FinishRecording(id, if ok then Enum.FinishRecordingOperation.Commit
 				else Enum.FinishRecordingOperation.Cancel)
 		end
-		say(if ok then w.Name .. done else (tostring(err):gsub("^.-:%d+: ", "")), not ok)
+		say(if ok then weapon.Name .. done else (tostring(err):gsub("^.-:%d+: ", "")), not ok)
 	end)
 end
 turnButton(turnSec, "Flip ends", "ends", " is held by its other end.")
@@ -1303,111 +1303,111 @@ turnButton(turnSec, "Turn 90°", "quarter", " turned 90° in the hand.")
 local weldRow = UI.row(propSec, 2)
 UI.button(weldRow, "Weld to…", function()
 	local picked = Selection:Get()[1]
-	local w = clickedSword(picked) or Weld.weaponOf(picked)
-	if not w then
+	local weapon = clickedSword(picked) or Weld.weaponOf(picked)
+	if not weapon then
 		say("Select the weapon (a tool, model or part) first.", true)
 		return
 	end
-	if Rig.isRig(w) and w:FindFirstChildOfClass("Humanoid") then
+	if Rig.isRig(weapon) and weapon:FindFirstChildOfClass("Humanoid") then
 		say("That is a rig; select the weapon.", true)
 		return
 	end
-	state.weapon = w
-	showWeapon(w)
-	weldPopup:open(w, state.model, state.animatable)
+	state.weapon = weapon
+	showWeapon(weapon)
+	weldPopup:open(weapon, state.model, state.animatable)
 end)
 UI.button(weldRow, "Unweld", function()
-	local w = Weld.weaponOf(Selection:Get()[1]) or state.weapon
-	if not w or not w.Parent then
+	local weapon = Weld.weaponOf(Selection:Get()[1]) or state.weapon
+	if not weapon or not weapon.Parent then
 		say("Select the weapon to unweld.", true)
 		return
 	end
-	local n = 0
-	local handle = Weld.handleOf(w)
+	local count = 0
+	local handle = Weld.handleOf(weapon)
 	preview:stop()
-	record("unweld " .. w.Name, function()
-		n = Weld.detach(w)
+	record("unweld " .. weapon.Name, function()
+		count = Weld.detach(weapon)
 	end)
-	if state.rig and (handle or state.rig.byName[(Weld.mainPart(w) :: BasePart).Name]) then
+	if state.rig and (handle or state.rig.byName[(Weld.mainPart(weapon) :: BasePart).Name]) then
 		reloadRig()
 	end
 	refreshHeld()
-	showWeapon(w)
-	say(if n > 0 then string.format("Took %s off the rig (%d joint%s).", w.Name, n, if n == 1 then "" else "s")
-		else w.Name .. " was not welded to anything.")
+	showWeapon(weapon)
+	say(if count > 0 then string.format("Took %s off the rig (%d joint%s).", weapon.Name, count, if count == 1 then "" else "s")
+		else weapon.Name .. " was not welded to anything.")
 end)
 
 local weaponRow = UI.row(propSec, 2)
 UI.button(weaponRow, "Pick selected", function()
-	local sel = Selection:Get()[1]
-	if not sel then
+	local selected = Selection:Get()[1]
+	if not selected then
 		say("Select the weapon in the Explorer first.", true)
 		return
 	end
-	local w: Instance = sel
-	if w:IsA("BasePart") then
-		local up = w.Parent
-		if up and (up:IsA("Tool") or up:IsA("Accoutrement") or (up:IsA("Model") and not up:IsA("WorldRoot")))
-			and up ~= state.model then
-			w = up
+	local weapon: Instance = selected
+	if weapon:IsA("BasePart") then
+		local parentModel = weapon.Parent
+		if parentModel and (parentModel:IsA("Tool") or parentModel:IsA("Accoutrement") or (parentModel:IsA("Model") and not parentModel:IsA("WorldRoot")))
+			and parentModel ~= state.model then
+			weapon = parentModel
 		end
 	end
-	if w == state.model then
+	if weapon == state.model then
 		say("That is the rig; select the weapon.", true)
 		return
 	end
-	state.weapon = w
-	showWeapon(w)
+	state.weapon = weapon
+	showWeapon(weapon)
 end)
 UI.button(weaponRow, "Export .rbxm", function()
-	local w = state.weapon
-	if not w or not w.Parent then
+	local weapon = state.weapon
+	if not weapon or not weapon.Parent then
 		say("Pick a weapon first.", true)
 		return
 	end
-	local was = w.Archivable
-	w.Archivable = true
-	local copy = w:Clone()
-	w.Archivable = was
-	for _, d in ipairs(copy:GetDescendants()) do
-		if d:IsA("Humanoid") or d:IsA("AnimationController") then
-			d:Destroy()
+	local wasArchivable = weapon.Archivable
+	weapon.Archivable = true
+	local copy = weapon:Clone()
+	weapon.Archivable = wasArchivable
+	for _, descendant in ipairs(copy:GetDescendants()) do
+		if descendant:IsA("Humanoid") or descendant:IsA("AnimationController") then
+			descendant:Destroy()
 		end
 	end
 	-- the grip travels as attributes, read by the .rbxm importer in Blender (RBXMonkey's names)
-	local g = grips(w)
-	copy:SetAttribute("BlenderGripCount", tostring(#g))
+	local weaponGrips = grips(weapon)
+	copy:SetAttribute("BlenderGripCount", tostring(#weaponGrips))
 	copy:SetAttribute("BlenderGripVersion", "1")
-	local function comps(cf: CFrame): string
-		local list = { cf:GetComponents() }
-		for i, v in ipairs(list) do
-			list[i] = string.format("%.6g", v)
+	local function comps(cframe: CFrame): string
+		local list = { cframe:GetComponents() }
+		for index, component in ipairs(list) do
+			list[index] = string.format("%.6g", component)
 		end
 		return table.concat(list, ",")
 	end
-	for i, e in ipairs(g) do
-		local j = e.joint
+	for i, entry in ipairs(weaponGrips) do
+		local joint = entry.joint
 		local c0, c1
-		if j:IsA("WeldConstraint") then
-			c0, c1 = e.rigPart.CFrame:ToObjectSpace(e.weaponPart.CFrame), CFrame.identity
-		elseif j.Part0 == e.rigPart then
-			c0, c1 = j.C0, j.C1
+		if joint:IsA("WeldConstraint") then
+			c0, c1 = entry.rigPart.CFrame:ToObjectSpace(entry.weaponPart.CFrame), CFrame.identity
+		elseif joint.Part0 == entry.rigPart then
+			c0, c1 = joint.C0, joint.C1
 		else
-			c0, c1 = j.C1, j.C0
+			c0, c1 = joint.C1, joint.C0
 		end
-		local p = string.format("BlenderGrip%d_", i - 1)
-		copy:SetAttribute(p .. "Root", e.weaponPart.Name)
-		copy:SetAttribute(p .. "Bone", e.rigPart.Name)
-		copy:SetAttribute(p .. "JointType", j.ClassName)
-		copy:SetAttribute(p .. "JointName", j.Name)
-		copy:SetAttribute(p .. "C0", comps(c0))
-		copy:SetAttribute(p .. "C1", comps(c1))
+		local prefix = string.format("BlenderGrip%d_", i - 1)
+		copy:SetAttribute(prefix .. "Root", entry.weaponPart.Name)
+		copy:SetAttribute(prefix .. "Bone", entry.rigPart.Name)
+		copy:SetAttribute(prefix .. "JointType", joint.ClassName)
+		copy:SetAttribute(prefix .. "JointName", joint.Name)
+		copy:SetAttribute(prefix .. "C0", comps(c0))
+		copy:SetAttribute(prefix .. "C1", comps(c1))
 	end
 	copy.Parent = workspace
-	local ok = saveSelection(copy, w.Name)
+	local ok = saveSelection(copy, weapon.Name)
 	copy:Destroy()
 	if ok then
-		say(string.format("Exported %s.rbxm with %d grip(s).", w.Name, #g))
+		say(string.format("Exported %s.rbxm with %d grip(s).", weapon.Name, #weaponGrips))
 	end
 end)
 
@@ -1440,19 +1440,19 @@ local heldSec, heldBlock = hud:block(swordTool, "Held by this rig", 180, "hold")
 local heldList = UI.scroll(heldSec, 1)
 
 refreshHeld = function()
-	for _, c in ipairs(heldList:GetChildren()) do
-		if c:IsA("GuiObject") then
-			c:Destroy()
+	for _, child in ipairs(heldList:GetChildren()) do
+		if child:IsA("GuiObject") then
+			child:Destroy()
 		end
 	end
 	local items = if state.model then Weld.held(state.model) else {}
 	heldBlock.title.Text = "Held by this rig · " .. #items
 	hud:show(heldBlock, #items > 0)
-	for _, e in ipairs(items) do
-		UI.item(heldList, e.item.Name, e.target.Name .. (if e.animatable then " · animatable" else ""), state.weapon == e.item, function()
-			state.weapon = e.item
-			showWeapon(e.item)
-			Selection:Set({ e.item })
+	for _, entry in ipairs(items) do
+		UI.item(heldList, entry.item.Name, entry.target.Name .. (if entry.animatable then " · animatable" else ""), state.weapon == entry.item, function()
+			state.weapon = entry.item
+			showWeapon(entry.item)
+			Selection:Set({ entry.item })
 			refreshHeld() -- marks it; Unweld takes it off
 		end)
 	end
@@ -1488,10 +1488,10 @@ end)
 local portBlock = hud:block(setupTool, "Blender's port", 120, "setup")
 local portBox = UI.field(portBlock, tostring(state.port), "31337")
 
-for _, c in ipairs(Credits) do
-	local credit = hud:block(setupTool, c.name, 220, "credits")
-	UI.text(credit, c.who, { wrap = true })
-	UI.hint(credit, c.where)
+for _, entry in ipairs(Credits) do
+	local credit = hud:block(setupTool, entry.name, 220, "credits")
+	UI.text(credit, entry.who, { wrap = true })
+	UI.hint(credit, entry.where)
 end
 
 ------------------------------------------------------------------------------------------------ connect
@@ -1513,8 +1513,8 @@ connect = function(quiet: boolean?)
 	showConnection()
 	if ok then
 		local found = false
-		for _, a in ipairs(conn.armatures) do
-			if a.name == state.armature then
+		for _, armature in ipairs(conn.armatures) do
+			if armature.name == state.armature then
 				found = true
 			end
 		end
@@ -1538,9 +1538,9 @@ local function rigFor(armature: string): Model?
 		return state.model
 	end
 	local name = string.match(armature, "^__(.-)_Armature") or armature
-	for _, d in ipairs(workspace:GetDescendants()) do
-		if d.Name == name and d:IsA("Model") and Rig.isRig(d) then
-			return d
+	for _, descendant in ipairs(workspace:GetDescendants()) do
+		if descendant.Name == name and descendant:IsA("Model") and Rig.isRig(descendant) then
+			return descendant
 		end
 	end
 	return nil
@@ -1551,15 +1551,15 @@ local function doSave(ask: any, model: Model): string
 	local ok, data = conn:fetch(ask.armature, rig:restCalibration())
 	assert(ok, "could not read the animation: " .. tostring(data))
 	assert(rig:load(data) > 0, "none of its bones are on " .. model.Name)
-	local kfs = rig:toKeyframeSequence(ask.loop == true, PRIORITY[ask.priority] or Enum.AnimationPriority.Action)
+	local sequence = rig:toKeyframeSequence(ask.loop == true, PRIORITY[ask.priority] or Enum.AnimationPriority.Action)
 	assert(record("save " .. ask.name, function()
-		kfs.Name = uniqueName(animSaves(model), ask.name)
-		kfs.Parent = animSaves(model)
+		sequence.Name = uniqueName(animSaves(model), ask.name)
+		sequence.Parent = animSaves(model)
 	end), "Studio could not save it")
 	if model == state.model then
 		refreshSaved()
 	end
-	return string.format("Saved %s on %s.", kfs.Name, model.Name)
+	return string.format("Saved %s on %s.", sequence.Name, model.Name)
 end
 
 local function doJoints(ask: any, model: Model): string

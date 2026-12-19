@@ -22,64 +22,80 @@ HIP, KNEE, FOOT, POLE = (1.05, 0.0), (0.8744, 0.0048), (-1.0145, 0.0), (-0.4473,
 REACH = 0.012
 
 
+def control_name(kind, tag):
+    """An IK control's name: kind "IK", "Pole" or "Hip", tag "L_leg" / "R_arm"... -> "CTRL-IK-Leg.L".
+    The side goes last, as ".L" / ".R", so Blender's own mirroring (Paste Pose Flipped, X-Axis Mirror) finds the other one.
+    Before 0.17 it was "CTRL-IK-L_leg", which Blender can't flip: old_control_name, and controls.rename_old_controls."""
+    side, limb = tag.split("_", 1)
+    return "CTRL-%s-%s.%s" % (kind, limb.title(), side)
+
+
+def old_control_name(kind, tag):
+    return "CTRL-%s-%s" % (kind, tag)
+
+
 def names(tag):
-    return {"ik": "CTRL-IK-" + tag, "pole": "CTRL-Pole-" + tag, "hip": "CTRL-Hip-" + tag, "shin": "MCH-%s-Shin" % tag,
+    """The names of the bones the IK of the leg with this tag (L_leg / R_leg) is made of."""
+    return {"ik": control_name("IK", tag), "pole": control_name("Pole", tag), "hip": control_name("Hip", tag),
+            "shin": "MCH-%s-Shin" % tag,
             "knee": "MCH-%s-Knee" % tag, "stand": "MCH-%s-Stand" % tag, "leg": "MCH-%s-Leg" % tag}
 
 
 def has(obj, tag):
-    return "CTRL-Hip-" + tag in obj.data.bones
+    """Whether that leg has this IK."""
+    return control_name("Hip", tag) in obj.data.bones
 
 
-def add_bones(new, leg, tag, frame, s, torso, master):
+def add_bones(new, leg, tag, frame, stud_size, torso, master):
     """In Edit Mode. new(name, head, tail, parent, like) makes a bone; frame is the leg's (middle, up, front)."""
-    mid, up, front = frame
-    hip, knee, foot, pole = (mid + (up * u + front * f) * s for u, f in (HIP, KNEE, FOOT, POLE))
-    n = names(tag)
-    ik = new(n["ik"], foot, foot + front * 0.5 * s, master)
-    new(n["pole"], pole, pole + front * 0.46 * s, ik)
-    top = new(n["hip"], hip, knee, torso)
-    shin = new(n["shin"], knee, foot, top)
+    middle, up, front = frame
+    hip, knee, foot, pole = (middle + (up * up_studs + front * front_studs) * stud_size for up_studs, front_studs in (HIP, KNEE, FOOT, POLE))
+    bone_names = names(tag)
+    foot_control = new(bone_names["ik"], foot, foot + front * 0.5 * stud_size, master)
+    new(bone_names["pole"], pole, pole + front * 0.46 * stud_size, foot_control)
+    top = new(bone_names["hip"], hip, knee, torso)
+    shin = new(bone_names["shin"], knee, foot, top)
     shin.use_connect = True
-    new(n["knee"], knee, knee - up * 0.49 * s, top)
-    stand = new(n["stand"], foot, foot + (knee - foot).normalized() * 0.3 * s, ik)
-    new(n["leg"], leg.head, leg.tail, stand, like=leg)
+    new(bone_names["knee"], knee, knee - up * 0.49 * stud_size, top)
+    stand = new(bone_names["stand"], foot, foot + (knee - foot).normalized() * 0.3 * stud_size, foot_control)
+    new(bone_names["leg"], leg.head, leg.tail, stand, like=leg)
 
 
 def pole_angle(obj, tag):
-    n, b = names(tag), obj.data.bones
-    base, pole = b[n["hip"]], b[n["pole"]].head_local
+    """The pole angle that leaves the shin as it rests when the solver turns on."""
+    bone_names, bones = names(tag), obj.data.bones
+    base, pole = bones[bone_names["hip"]], bones[bone_names["pole"]].head_local
     axis = base.tail_local - base.head_local
-    flat = (b[n["shin"]].tail_local - base.head_local).cross(pole - base.head_local).cross(axis)
-    x = base.matrix_local.to_3x3().col[0]
-    a = x.angle(flat)
-    return -a if x.cross(flat).angle(axis) < 1 else a
+    flat = (bones[bone_names["shin"]].tail_local - base.head_local).cross(pole - base.head_local).cross(axis)
+    x_axis = base.matrix_local.to_3x3().col[0]
+    angle = x_axis.angle(flat)
+    return -angle if x_axis.cross(flat).angle(axis) < 1 else angle
 
 
 def add_constraints(obj, tag):
     """In Pose Mode."""
-    n, pbs = names(tag), obj.pose.bones
-    c = pbs[n["shin"]].constraints.new('IK')
-    c.name, c.target, c.pole_target = "RK-Solve", obj, obj
-    c.subtarget, c.pole_subtarget = n["ik"], n["pole"]
-    c.pole_angle, c.chain_count, c.use_stretch = pole_angle(obj, tag), 2, True
-    shin = pbs[n["shin"]]
+    bone_names, pose_bones = names(tag), obj.pose.bones
+    constraint = pose_bones[bone_names["shin"]].constraints.new('IK')
+    constraint.name, constraint.target, constraint.pole_target = "RK-Solve", obj, obj
+    constraint.subtarget, constraint.pole_subtarget = bone_names["ik"], bone_names["pole"]
+    constraint.pole_angle, constraint.chain_count, constraint.use_stretch = pole_angle(obj, tag), 2, True
+    shin = pose_bones[bone_names["shin"]]
     shin.ik_stretch = 0.1
     shin.lock_ik_y = shin.lock_ik_z = True   # the knee is a hinge
-    c = pbs[n["stand"]].constraints.new('DAMPED_TRACK')
-    c.name, c.target, c.subtarget, c.track_axis = "RK-Aim", obj, n["knee"], 'TRACK_Y'
+    constraint = pose_bones[bone_names["stand"]].constraints.new('DAMPED_TRACK')
+    constraint.name, constraint.target, constraint.subtarget, constraint.track_axis = "RK-Aim", obj, bone_names["knee"], 'TRACK_Y'
 
 
-def targets(obj, leg, tag, pose, s, way=None):
+def targets(obj, leg, tag, pose, stud_size, way=None):
     """Where the controls go for the leg to stand at pose (a matrix in armature space). The hip only counts as a place.
     way: the rig's own bones for it ({"foot", "pole", "hip"}) instead of Mastery's."""
     rest = obj.data.bones
     carry = pose @ rest[leg].matrix_local.inverted()
-    n = names(tag) if way is None else {"ik": way["foot"], "pole": way["pole"], "hip": way["hip"]}
-    foot, hip = rest[n["ik"]], rest[n["hip"]]
+    bone_names = names(tag) if way is None else {"ik": way["foot"], "pole": way["pole"], "hip": way["hip"]}
+    foot, hip = rest[bone_names["ik"]], rest[bone_names["hip"]]
     line = hip.tail_local - foot.head_local
-    at = hip.tail_local + line.normalized() * (hip.length + REACH * s)
-    out = {n["ik"]: carry @ foot.matrix_local, n["hip"]: carry @ Matrix.Translation(at)}
-    if n["pole"]:
-        out[n["pole"]] = carry @ rest[n["pole"]].matrix_local
-    return out
+    hip_at = hip.tail_local + line.normalized() * (hip.length + REACH * stud_size)
+    placed = {bone_names["ik"]: carry @ foot.matrix_local, bone_names["hip"]: carry @ Matrix.Translation(hip_at)}
+    if bone_names["pole"]:
+        placed[bone_names["pole"]] = carry @ rest[bone_names["pole"]].matrix_local
+    return placed

@@ -20,78 +20,78 @@ export type Deps = {
 	handle: (Instance?) -> string?, -- the name of the handle part a weld to this makes; nil = no handle
 }
 
-local function corner(p: Instance, r: number)
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, r)
-	c.Parent = p
+local function corner(parent: Instance, radius: number)
+	local uiCorner = Instance.new("UICorner")
+	uiCorner.CornerRadius = UDim.new(0, radius)
+	uiCorner.Parent = parent
 end
 
 -- A 3D preview: a ViewportFrame showing a copy of inst, framed to fit.
 local function viewport(parent: Instance): ViewportFrame
-	local vf = Instance.new("ViewportFrame")
-	vf.Size = UDim2.fromScale(1, 1)
-	vf.BackgroundColor3 = C.bar
-	vf.Ambient = Color3.fromRGB(170, 170, 175)
-	vf.LightColor = Color3.fromRGB(255, 255, 255)
-	vf.LightDirection = Vector3.new(-1, -1, -1)
-	corner(vf, 6)
-	vf.Parent = parent
-	local cam = Instance.new("Camera")
-	cam.FieldOfView = 30
-	cam.Parent = vf
-	vf.CurrentCamera = cam
-	return vf
+	local frame = Instance.new("ViewportFrame")
+	frame.Size = UDim2.fromScale(1, 1)
+	frame.BackgroundColor3 = C.bar
+	frame.Ambient = Color3.fromRGB(170, 170, 175)
+	frame.LightColor = Color3.fromRGB(255, 255, 255)
+	frame.LightDirection = Vector3.new(-1, -1, -1)
+	corner(frame, 6)
+	frame.Parent = parent
+	local camera = Instance.new("Camera")
+	camera.FieldOfView = 30
+	camera.Parent = frame
+	frame.CurrentCamera = camera
+	return frame
 end
 
-local function show(vf: ViewportFrame, inst: Instance?)
-	for _, c in ipairs(vf:GetChildren()) do
-		if not c:IsA("Camera") then
-			c:Destroy()
+local function show(frame: ViewportFrame, inst: Instance?)
+	for _, child in ipairs(frame:GetChildren()) do
+		if not child:IsA("Camera") then
+			child:Destroy()
 		end
 	end
 	if not inst then
 		return
 	end
 	if inst:IsA("Bone") then
-		local p = inst.Parent
-		while p and not p:IsA("BasePart") do
-			p = p.Parent
+		local part = inst.Parent
+		while part and not part:IsA("BasePart") do
+			part = part.Parent
 		end
-		inst = p
+		inst = part
 		if not inst then
 			return
 		end
 	end
-	local src = inst :: Instance
-	local parts = Weld.parts(src)
+	local source = inst :: Instance
+	local parts = Weld.parts(source)
 	if #parts == 0 then
 		return
 	end
 	local holder = Instance.new("Model")
-	for _, p in ipairs(parts) do
+	for _, part in ipairs(parts) do
 		local ok, copy = pcall(function()
-			local was = p.Archivable
-			p.Archivable = true
-			local c = p:Clone()
-			p.Archivable = was
-			for _, d in ipairs(c:GetChildren()) do
-				if not (d:IsA("DataModelMesh") or d:IsA("Decal") or d:IsA("SurfaceAppearance")) then
-					d:Destroy()
+			local wasArchivable = part.Archivable
+			part.Archivable = true
+			local clone = part:Clone()
+			part.Archivable = wasArchivable
+			for _, inner in ipairs(clone:GetChildren()) do
+				if not (inner:IsA("DataModelMesh") or inner:IsA("Decal") or inner:IsA("SurfaceAppearance")) then
+					inner:Destroy()
 				end
 			end
-			return c
+			return clone
 		end)
 		if ok and copy then
 			copy.Anchored = true
 			copy.Parent = holder
 		end
 	end
-	holder.Parent = vf
-	local cf, size = holder:GetBoundingBox()
-	local r = math.max(size.Magnitude / 2, 0.1)
-	local cam = vf.CurrentCamera :: Camera
-	local dir = (cf.Rotation * Vector3.new(1, 0.6, 1.4)).Unit
-	cam.CFrame = CFrame.lookAt(cf.Position + dir * r / math.tan(math.rad(15)) * 1.05, cf.Position)
+	holder.Parent = frame
+	local boxFrame, size = holder:GetBoundingBox()
+	local radius = math.max(size.Magnitude / 2, 0.1)
+	local camera = frame.CurrentCamera :: Camera
+	local direction = (boxFrame.Rotation * Vector3.new(1, 0.6, 1.4)).Unit
+	camera.CFrame = CFrame.lookAt(boxFrame.Position + direction * radius / math.tan(math.rad(15)) * 1.05, boxFrame.Position)
 end
 
 function WeldPopup.new(hud: any, tool: any, deps: Deps)
@@ -109,8 +109,8 @@ function WeldPopup.new(hud: any, tool: any, deps: Deps)
 	self.rows = {} :: { [Instance]: Instance }
 
 	local function card(title: string): (ViewportFrame, any)
-		local f, block = hud:block(tool, title, UI.TALL, "weld")
-		return viewport(UI.frame(f, UI.TALL)), block
+		local body, block = hud:block(tool, title, UI.TALL, "weld")
+		return viewport(UI.frame(body, UI.TALL)), block
 	end
 	self.weaponView, self.weaponHead = card("Weapon")
 	self.targetView, self.targetHead = card("To")
@@ -119,8 +119,8 @@ function WeldPopup.new(hud: any, tool: any, deps: Deps)
 	local pick = hud:block(tool, "Pick where", 280, "weld")
 	self.setRigText = UI.dropdown(pick, "No rig in the workspace", function()
 		local names = {}
-		for i, r in ipairs(self.rigs) do
-			names[i] = string.format("%d. %s", i, r.Name)
+		for i, listedRig in ipairs(self.rigs) do
+			names[i] = string.format("%d. %s", i, listedRig.Name)
 		end
 		return names
 	end, function(label)
@@ -131,24 +131,24 @@ function WeldPopup.new(hud: any, tool: any, deps: Deps)
 	end)
 	self.list = UI.scroll(pick, 2, 21, 2 * UI.ROW + UI.GAP)
 
-	local how = hud:block(tool, "How", 210, "weld")
-	self.setSword = UI.switch(how, "Hold as a sword", false, function(on)
+	local howSec = hud:block(tool, "How", 210, "weld")
+	self.setSword = UI.switch(howSec, "Hold as a sword", false, function(on)
 		self.sword = on
 		self:refreshHint()
 	end)
-	self.setAnimatable, self.animRow = UI.switch(how, "Animatable (Motor6D)", false, function(on)
+	self.setAnimatable, self.animRow = UI.switch(howSec, "Animatable (Motor6D)", false, function(on)
 		self.animatable = on
 		self:refreshHint()
 	end)
-	self.nameBox = UI.field(how, "", "Joint name in animations")
-	local act = hud:block(tool, "Weld it", 140, "weld")
-	UI.button(act, "Weld to grip", function()
+	self.nameBox = UI.field(howSec, "", "Joint name in animations")
+	local weldSec = hud:block(tool, "Weld it", 140, "weld")
+	UI.button(weldSec, "Weld to grip", function()
 		self:go(true)
 	end, "main")
-	UI.button(act, "Weld in place", function()
+	UI.button(weldSec, "Weld in place", function()
 		self:go(false)
 	end)
-	UI.button(act, "Back", function()
+	UI.button(weldSec, "Back", function()
 		self:close()
 	end)
 
@@ -156,38 +156,38 @@ function WeldPopup.new(hud: any, tool: any, deps: Deps)
 		if not self:isOpen() then
 			return
 		end
-		local s = Selection:Get()[1]
-		if not s or Rig.isPluginGui(s) or (self.weapon and (s == self.weapon or s:IsDescendantOf(self.weapon :: Instance))) then
+		local selected = Selection:Get()[1]
+		if not selected or Rig.isPluginGui(selected) or (self.weapon and (selected == self.weapon or selected:IsDescendantOf(self.weapon :: Instance))) then
 			return
 		end
-		if s:IsA("BasePart") or s:IsA("Bone") then
-			local rig = Rig.modelOf(s)
+		if selected:IsA("BasePart") or selected:IsA("Bone") then
+			local rig = Rig.modelOf(selected)
 			if rig and rig ~= self.rig then
 				self:useRig(rig)
 			end
-			self:pick(Weld.bodyPart(s))
-		elseif s:IsA("Model") and Rig.isRig(s) and s ~= self.rig then
-			self:useRig(s :: Model)
+			self:pick(Weld.bodyPart(selected))
+		elseif selected:IsA("Model") and Rig.isRig(selected) and selected ~= self.rig then
+			self:useRig(selected :: Model)
 		end
 	end)
 	return self
 end
 
 function WeldPopup:refreshHint()
-	local t = self.target
-	local handle = self.deps.handle(t)
+	local target = self.target
+	local handle = self.deps.handle(target)
 	self.animRow.Visible = handle == nil -- a handle always is
 	self.nameBox.Visible = self.animatable and handle == nil
-	local how = if t and t:GetAttribute("RigKitHandle") then t.Name .. " is a handle already, so it goes straight onto it."
+	local sentence = if target and target:GetAttribute("RigKitHandle") then target.Name .. " is a handle already, so it goes straight onto it."
 		elseif handle then "Makes " .. handle .. ", an invisible part on a Motor6D, and welds the weapon to it."
-		elseif t and t:IsA("Bone") then "A bone takes a RigidConstraint (a WeldConstraint only joins parts)."
+		elseif target and target:IsA("Bone") then "A bone takes a RigidConstraint (a WeldConstraint only joins parts)."
 		elseif self.animatable then "Animatable makes a Motor6D and moves the weapon into the rig, so Blender can animate it."
 		else "Uses a WeldConstraint."
 	if not self:isOpen() then
 		return
 	end
 	self.deps.say((if self.sword then "To grip turns it so the fist is on the handle, blade forward, edge down; "
-		else "To grip snaps it into the hand's grip; ") .. "in place keeps it where it is. " .. how)
+		else "To grip snaps it into the hand's grip; ") .. "in place keeps it where it is. " .. sentence)
 end
 
 function WeldPopup:pick(target: Instance?)
@@ -208,9 +208,9 @@ function WeldPopup:useRig(rig: Model?)
 	self.rig = rig
 	self.setRigText(if rig then rig.Name else "No rig in the workspace")
 	self.rows = {}
-	for _, c in ipairs(self.list:GetChildren()) do
-		if c:IsA("TextButton") then
-			c:Destroy()
+	for _, child in ipairs(self.list:GetChildren()) do
+		if child:IsA("TextButton") then
+			child:Destroy()
 		end
 	end
 	if not rig then
@@ -218,39 +218,39 @@ function WeldPopup:useRig(rig: Model?)
 		return
 	end
 	local first: Instance? = nil
-	for i, e in ipairs(Weld.targets(rig, self.weapon)) do
-		local b = Instance.new("TextButton")
-		b.AutoButtonColor = false
-		b.Text = ""
-		b.BackgroundColor3 = C.row
-		b.BackgroundTransparency = 1
-		b.LayoutOrder = i
-		corner(b, 3)
-		b.AutoButtonColor = false
-		local n = UI.text(b, e.inst.Name)
-		n.Position = UDim2.fromOffset(8, 0)
-		n.Size = UDim2.new(1, if e.tag ~= "" then -54 else -10, 0, 21)
-		if e.tag ~= "" then
-			local tag = UI.text(b, e.tag, { color = C.dim, align = Enum.TextXAlignment.Right })
+	for i, entry in ipairs(Weld.targets(rig, self.weapon)) do
+		local row = Instance.new("TextButton")
+		row.AutoButtonColor = false
+		row.Text = ""
+		row.BackgroundColor3 = C.row
+		row.BackgroundTransparency = 1
+		row.LayoutOrder = i
+		corner(row, 3)
+		row.AutoButtonColor = false
+		local label = UI.text(row, entry.inst.Name)
+		label.Position = UDim2.fromOffset(8, 0)
+		label.Size = UDim2.new(1, if entry.tag ~= "" then -54 else -10, 0, 21)
+		if entry.tag ~= "" then
+			local tag = UI.text(row, entry.tag, { color = C.dim, align = Enum.TextXAlignment.Right })
 			tag.Position = UDim2.new(1, -48, 0, 0)
 			tag.Size = UDim2.fromOffset(42, 21)
 		end
-		b.Parent = self.list
-		self.rows[b] = e.inst
-		b.MouseEnter:Connect(function()
-			if self.target ~= e.inst then
-				b.BackgroundTransparency = 0.5
+		row.Parent = self.list
+		self.rows[row] = entry.inst
+		row.MouseEnter:Connect(function()
+			if self.target ~= entry.inst then
+				row.BackgroundTransparency = 0.5
 			end
 		end)
-		b.MouseLeave:Connect(function()
-			if self.target ~= e.inst then
-				b.BackgroundTransparency = 1
+		row.MouseLeave:Connect(function()
+			if self.target ~= entry.inst then
+				row.BackgroundTransparency = 1
 			end
 		end)
-		b.Activated:Connect(function()
-			self:pick(e.inst)
+		row.Activated:Connect(function()
+			self:pick(entry.inst)
 		end)
-		first = first or e.inst
+		first = first or entry.inst
 	end
 	self:pick(first)
 end

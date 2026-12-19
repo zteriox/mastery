@@ -27,11 +27,11 @@ local BOX: { [string]: { c: Vector3, s: Vector3 } } = {
 }
 
 local function set(words: string): { [string]: boolean }
-	local out = {}
-	for w in string.gmatch(words, "%S+") do
-		out[w] = true
+	local found = {}
+	for word in string.gmatch(words, "%S+") do
+		found[word] = true
 	end
-	return out
+	return found
 end
 local HEAD = set("head hair bangs hat cap helmet helm crown beard mustache moustache eye eyes brow brows eyebrow "
 	.. "eyebrows eyelash eyelashes ear ears earring earrings mouth nose face mask glasses horn horns teeth tongue")
@@ -45,8 +45,8 @@ local BACK = set("hair coat cape cloak backpack wing wings tail quiver")
 -- "Shoe_L2" → shoe, l
 local function has(name: string, words: { [string]: boolean }): boolean
 	local spaced = string.gsub(name, "(%l)(%u)", "%1 %2")
-	for w in string.gmatch(string.lower(spaced), "%a+") do
-		if words[w] then
+	for word in string.gmatch(string.lower(spaced), "%a+") do
+		if words[word] then
 			return true
 		end
 	end
@@ -57,9 +57,9 @@ function Dress.isR6(model: Instance?): boolean
 	if not model or not model:IsA("Model") or not Rig.isRig(model) then
 		return false
 	end
-	for _, n in ipairs(Dress.LIMBS) do
-		local p = model:FindFirstChild(n)
-		if not p or not p:IsA("BasePart") then
+	for _, limb in ipairs(Dress.LIMBS) do
+		local part = model:FindFirstChild(limb)
+		if not part or not part:IsA("BasePart") then
 			return false
 		end
 	end
@@ -75,18 +75,18 @@ end
 
 -- A piece's middle and half size along a frame's axes, in R6 studs.
 local function measure(parts: { BasePart }, frame: CFrame, scale: number): { Piece }
-	local out = {}
-	for _, p in ipairs(parts) do
-		local rel = frame:ToObjectSpace(p.CFrame)
-		local r, u, b = rel.RightVector, rel.UpVector, rel.LookVector
-		local s = p.Size / 2
-		local h = Vector3.new(
-			math.abs(r.X) * s.X + math.abs(u.X) * s.Y + math.abs(b.X) * s.Z,
-			math.abs(r.Y) * s.X + math.abs(u.Y) * s.Y + math.abs(b.Y) * s.Z,
-			math.abs(r.Z) * s.X + math.abs(u.Z) * s.Y + math.abs(b.Z) * s.Z)
-		table.insert(out, { part = p, c = rel.Position / scale, h = h / scale, limb = nil, sure = true })
+	local pieces = {}
+	for _, part in ipairs(parts) do
+		local relative = frame:ToObjectSpace(part.CFrame)
+		local right, up, back = relative.RightVector, relative.UpVector, relative.LookVector
+		local halfSize = part.Size / 2
+		local half = Vector3.new(
+			math.abs(right.X) * halfSize.X + math.abs(up.X) * halfSize.Y + math.abs(back.X) * halfSize.Z,
+			math.abs(right.Y) * halfSize.X + math.abs(up.Y) * halfSize.Y + math.abs(back.Y) * halfSize.Z,
+			math.abs(right.Z) * halfSize.X + math.abs(up.Z) * halfSize.Y + math.abs(back.Z) * halfSize.Z)
+		table.insert(pieces, { part = part, c = relative.Position / scale, h = half / scale, limb = nil, sure = true })
 	end
-	return out
+	return pieces
 end
 
 local function median(list: { number }): number
@@ -98,19 +98,19 @@ local function median(list: { number }): number
 end
 
 -- Mirror pairs about x = x0, and how well the pieces mirror there.
-local function mirror(ps: { Piece }, x0: number, tol: number): (number, { any })
+local function mirror(pieces: { Piece }, middleX: number, tolerance: number): (number, { any })
 	local score, pairsFound, used = 0, {}, {}
-	for i, a in ipairs(ps) do
-		if math.abs(a.c.X - x0) <= tol then
+	for i, piece in ipairs(pieces) do
+		if math.abs(piece.c.X - middleX) <= tolerance then
 			score += 1
 		elseif not used[i] then
-			for j = i + 1, #ps do
-				local b = ps[j]
-				if not used[j] and math.abs(a.c.X + b.c.X - 2 * x0) <= tol * 2 and math.abs(a.c.Y - b.c.Y) <= tol
-					and math.abs(a.c.Z - b.c.Z) <= tol and (a.h - b.h).Magnitude <= tol then
+			for j = i + 1, #pieces do
+				local other = pieces[j]
+				if not used[j] and math.abs(piece.c.X + other.c.X - 2 * middleX) <= tolerance * 2 and math.abs(piece.c.Y - other.c.Y) <= tolerance
+					and math.abs(piece.c.Z - other.c.Z) <= tolerance and (piece.h - other.h).Magnitude <= tolerance then
 					used[i], used[j] = true, true
 					score += 4
-					table.insert(pairsFound, { a = a, b = b, gap = math.abs(a.c.X - b.c.X) })
+					table.insert(pairsFound, { a = piece, b = other, gap = math.abs(piece.c.X - other.c.X) })
 					break
 				end
 			end
@@ -124,15 +124,15 @@ function Dress.fit(parts: { BasePart }): Fit
 	local notes = {}
 	-- the way most pieces are turned, flattened to a turn around the vertical
 	local turn, votes = CFrame.identity, 0
-	for _, p in ipairs(parts) do
-		local n = 0
-		for _, q in ipairs(parts) do
-			if p.CFrame.LookVector:Dot(q.CFrame.LookVector) > 0.999 and p.CFrame.UpVector:Dot(q.CFrame.UpVector) > 0.999 then
-				n += 1
+	for _, part in ipairs(parts) do
+		local alike = 0
+		for _, other in ipairs(parts) do
+			if part.CFrame.LookVector:Dot(other.CFrame.LookVector) > 0.999 and part.CFrame.UpVector:Dot(other.CFrame.UpVector) > 0.999 then
+				alike += 1
 			end
 		end
-		if n > votes then
-			turn, votes = p.CFrame.Rotation, n
+		if alike > votes then
+			turn, votes = part.CFrame.Rotation, alike
 		end
 	end
 	local flat = Vector3.new(turn.LookVector.X, 0, turn.LookVector.Z)
@@ -145,52 +145,52 @@ function Dress.fit(parts: { BasePart }): Fit
 	local best = { score = -1 } :: any
 	for _, yaw in ipairs({ 0, math.pi / 2 }) do
 		local frame = base * CFrame.Angles(0, yaw, 0)
-		local ps = measure(parts, frame, 1)
-		local lo, hi = math.huge, -math.huge
-		for _, p in ipairs(ps) do
-			lo, hi = math.min(lo, p.c.Y - p.h.Y), math.max(hi, p.c.Y + p.h.Y)
+		local pieces = measure(parts, frame, 1)
+		local bottom, top = math.huge, -math.huge
+		for _, piece in ipairs(pieces) do
+			bottom, top = math.min(bottom, piece.c.Y - piece.h.Y), math.max(top, piece.c.Y + piece.h.Y)
 		end
-		local tol = (hi - lo) * 0.012
+		local tolerance = (top - bottom) * 0.012
 		local tries = {}
-		for i, a in ipairs(ps) do
-			table.insert(tries, a.c.X)
-			for j = i + 1, #ps do
-				if (a.h - ps[j].h).Magnitude <= tol and math.abs(a.c.Y - ps[j].c.Y) <= tol then
-					table.insert(tries, (a.c.X + ps[j].c.X) / 2)
+		for i, candidate in ipairs(pieces) do
+			table.insert(tries, candidate.c.X)
+			for j = i + 1, #pieces do
+				if (candidate.h - pieces[j].h).Magnitude <= tolerance and math.abs(candidate.c.Y - pieces[j].c.Y) <= tolerance then
+					table.insert(tries, (candidate.c.X + pieces[j].c.X) / 2)
 				end
 			end
 		end
-		for _, x0 in ipairs(tries) do
-			local score, found = mirror(ps, x0, tol)
+		for _, middleX in ipairs(tries) do
+			local score, found = mirror(pieces, middleX, tolerance)
 			if score > best.score then
-				best = { score = score, frame = frame, ps = ps, x0 = x0, pairs = found, tol = tol }
+				best = { score = score, frame = frame, ps = pieces, x0 = middleX, pairs = found, tol = tolerance }
 			end
 		end
 	end
 
 	-- the size: an R6 rig's arms are 3 apart and its legs 1, so the pairs give it away
 	local scale, agree = 1, 0
-	for _, p in ipairs(best.pairs) do
+	for _, pair in ipairs(best.pairs) do
 		for _, gap in ipairs({ 3, 1 }) do
-			local s = p.gap / gap
+			local unit = pair.gap / gap
 			local arms, legs = 0, 0
-			for _, q in ipairs(best.pairs) do
-				if math.abs(q.gap / s - 3) < 0.35 then
+			for _, other in ipairs(best.pairs) do
+				if math.abs(other.gap / unit - 3) < 0.35 then
 					arms += 1
-				elseif math.abs(q.gap / s - 1) < 0.2 then
+				elseif math.abs(other.gap / unit - 1) < 0.2 then
 					legs += 1
 				end
 			end
-			local n = arms + legs + (if arms > 0 and legs > 0 then 2 else 0)
-			if n > agree or (n == agree and math.abs(math.log(s)) < math.abs(math.log(scale))) then
-				scale, agree = s, n
+			local agreeing = arms + legs + (if arms > 0 and legs > 0 then 2 else 0)
+			if agreeing > agree or (agreeing == agree and math.abs(math.log(unit)) < math.abs(math.log(scale))) then
+				scale, agree = unit, agreeing
 			end
 		end
 	end
 	local torso: Piece? = nil
-	for _, p in ipairs(best.ps) do
-		if has(p.part.Name, set("torso chest body")) and math.abs(p.c.X - best.x0) <= best.tol * 3 then
-			torso = p
+	for _, piece in ipairs(best.ps) do
+		if has(piece.part.Name, set("torso chest body")) and math.abs(piece.c.X - best.x0) <= best.tol * 3 then
+			torso = piece
 		end
 	end
 	if agree < 2 then
@@ -207,11 +207,11 @@ function Dress.fit(parts: { BasePart }): Fit
 
 	-- the feet: the bottom of the leg pairs, unless the torso or arms say the legs are cut short
 	local feet, high, arm = math.huge, nil :: number?, nil :: any
-	for _, q in ipairs(best.pairs) do
-		if math.abs(q.gap / scale - 1) < 0.2 then
-			feet = math.min(feet, q.a.c.Y - q.a.h.Y)
-		elseif math.abs(q.gap / scale - 3) < 0.35 and (not arm or q.a.h.Y > arm.a.h.Y) then
-			arm = q
+	for _, pair in ipairs(best.pairs) do
+		if math.abs(pair.gap / scale - 1) < 0.2 then
+			feet = math.min(feet, pair.a.c.Y - pair.a.h.Y)
+		elseif math.abs(pair.gap / scale - 3) < 0.35 and (not arm or pair.a.h.Y > arm.a.h.Y) then
+			arm = pair
 		end
 	end
 	if torso then
@@ -220,48 +220,48 @@ function Dress.fit(parts: { BasePart }): Fit
 		high = arm.a.c.Y - 3 * scale
 	end
 	local ground = math.huge
-	for _, p in ipairs(best.ps) do
-		if math.abs(p.c.X - best.x0) < 2 * scale then
-			ground = math.min(ground, p.c.Y - p.h.Y)
+	for _, piece in ipairs(best.ps) do
+		if math.abs(piece.c.X - best.x0) < 2 * scale then
+			ground = math.min(ground, piece.c.Y - piece.h.Y)
 		end
 	end
-	local y0 = if feet < math.huge then feet else (high or ground)
-	if high and math.abs(y0 - high) > 0.4 * scale then
-		y0 = high
+	local footY = if feet < math.huge then feet else (high or ground)
+	if high and math.abs(footY - high) > 0.4 * scale then
+		footY = high
 	end
 
 	-- depth and front: toes, faces and belts point forward, hair and capes back
 	local depths = {}
-	for _, q in ipairs(best.pairs) do
-		table.insert(depths, q.a.c.Z)
+	for _, pair in ipairs(best.pairs) do
+		table.insert(depths, pair.a.c.Z)
 	end
 	if torso then
 		table.insert(depths, (torso :: Piece).c.Z)
 	end
 	if #depths == 0 then
-		for _, p in ipairs(best.ps) do
-			table.insert(depths, p.c.Z)
+		for _, piece in ipairs(best.ps) do
+			table.insert(depths, piece.c.Z)
 		end
 	end
-	local z0 = median(depths)
+	local middleZ = median(depths)
 	local front = 0
-	for _, p in ipairs(best.ps) do
-		local dz = (p.c.Z - z0) / scale
-		local low = (p.c.Y - y0) / scale < 0.6 and math.abs(p.c.X - best.x0) / scale < 1.2
-		if low and math.abs(dz) > 0.05 then
-			front += if dz < 0 then 2 else -2
-		elseif math.abs(dz) > 0.1 then
-			if has(p.part.Name, FRONT) then
-				front += if dz < 0 then 1 else -1
-			elseif has(p.part.Name, BACK) then
-				front += if dz < 0 then -1 else 1
+	for _, piece in ipairs(best.ps) do
+		local depth = (piece.c.Z - middleZ) / scale
+		local isLow = (piece.c.Y - footY) / scale < 0.6 and math.abs(piece.c.X - best.x0) / scale < 1.2
+		if isLow and math.abs(depth) > 0.05 then
+			front += if depth < 0 then 2 else -2
+		elseif math.abs(depth) > 0.1 then
+			if has(piece.part.Name, FRONT) then
+				front += if depth < 0 then 1 else -1
+			elseif has(piece.part.Name, BACK) then
+				front += if depth < 0 then -1 else 1
 			end
 		end
 	end
 	if front == 0 then
 		table.insert(notes, "couldn't tell its front; if left and right are swapped, undo and stand an R6 rig in it first")
 	end
-	local frame = best.frame * CFrame.new(best.x0, y0, z0)
+	local frame = best.frame * CFrame.new(best.x0, footY, middleZ)
 	if front < 0 then
 		frame *= CFrame.Angles(0, math.pi, 0)
 	end
@@ -270,41 +270,41 @@ end
 
 -- Which body part a spot in front view belongs to (nil = beside the body).
 local function zone(x: number, y: number): string?
-	local ax = math.abs(x)
+	local absX = math.abs(x)
 	local side = if x < 0 then "Left " else "Right "
-	if ax > 2.4 then
+	if absX > 2.4 then
 		return nil
-	elseif y >= 4.6 or (y >= 4 and ax <= 1.25) then
+	elseif y >= 4.6 or (y >= 4 and absX <= 1.25) then
 		return "Head"
 	elseif y >= 2 then
-		return if ax <= 1 then "Torso" else side .. "Arm"
-	elseif ax <= (if y >= 1.6 then 1.25 else 1.6) then
+		return if absX <= 1 then "Torso" else side .. "Arm"
+	elseif absX <= (if y >= 1.6 then 1.25 else 1.6) then
 		return side .. "Leg"
 	end
 	return side .. "Arm"
 end
 
 -- The body part a piece goes on, from where it sits in front view; nil = leave it loose.
-function Dress.classify(p: Piece): (string?, boolean)
-	local name = p.part.Name
-	local x1, x2 = p.c.X - p.h.X, p.c.X + p.h.X
-	local across = x1 < 0 and x2 > 0 and math.min(-x1, x2) >= 0.3 * math.max(-x1, x2)
-	local held = math.abs(math.abs(p.c.X) - 1.5) < 0.7
+function Dress.classify(piece: Piece): (string?, boolean)
+	local name = piece.part.Name
+	local leftX, rightX = piece.c.X - piece.h.X, piece.c.X + piece.h.X
+	local across = leftX < 0 and rightX > 0 and math.min(-leftX, rightX) >= 0.3 * math.max(-leftX, rightX)
+	local held = math.abs(math.abs(piece.c.X) - 1.5) < 0.7
 	if has(name, WEAPON) and not across then
-		return if held then (if p.c.X < 0 then "Left Arm" else "Right Arm") else nil, true
+		return if held then (if piece.c.X < 0 then "Left Arm" else "Right Arm") else nil, true
 	end
 
 	local count: { [string]: number }, beside, N = {}, 0, 24
 	for i = 1, N do
 		for j = 1, N do
-			local z = zone(x1 + (i - 0.5) / N * 2 * p.h.X, p.c.Y - p.h.Y + (j - 0.5) / N * 2 * p.h.Y)
-			if not z then
+			local zoneName = zone(leftX + (i - 0.5) / N * 2 * piece.h.X, piece.c.Y - piece.h.Y + (j - 0.5) / N * 2 * piece.h.Y)
+			if not zoneName then
 				beside += 1
 			else
-				if across and z ~= "Head" then
-					z = "Torso" -- a piece on both sides can't follow one arm or leg
+				if across and zoneName ~= "Head" then
+					zoneName = "Torso" -- a piece on both sides can't follow one arm or leg
 				end
-				count[z :: string] = (count[z :: string] or 0) + 1
+				count[zoneName :: string] = (count[zoneName :: string] or 0) + 1
 			end
 		end
 	end
@@ -314,57 +314,57 @@ function Dress.classify(p: Piece): (string?, boolean)
 	if beside >= N * N / 2 and not across then
 		return nil, true
 	end
-	local limb, n = "Torso", 0
-	for _, l in ipairs(Dress.LIMBS) do
-		if (count[l] or 0) > n then
-			limb, n = l, count[l]
+	local limb, most = "Torso", 0
+	for _, limbName in ipairs(Dress.LIMBS) do
+		if (count[limbName] or 0) > most then
+			limb, most = limbName, count[limbName]
 		end
 	end
-	if has(name, HEAD) and p.c.Y + p.h.Y > 3.8 and (across or limb == "Torso") then
+	if has(name, HEAD) and piece.c.Y + piece.h.Y > 3.8 and (across or limb == "Torso") then
 		return "Head", true
-	elseif limb == "Head" and has(name, BODY) and not has(name, HEAD) and p.c.Y - p.h.Y < 4 then
+	elseif limb == "Head" and has(name, BODY) and not has(name, HEAD) and piece.c.Y - piece.h.Y < 4 then
 		return "Torso", true
 	end
-	return limb, n >= 0.55 * (N * N - beside)
+	return limb, most >= 0.55 * (N * N - beside)
 end
 
-local function newPart(model: Model, name: string, size: Vector3, cf: CFrame): Part
-	local p = Instance.new("Part")
-	p.Name = name
-	p.Size = size
-	p.CFrame = cf
-	p.TopSurface, p.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
-	p.Color = Color3.fromRGB(163, 162, 165)
-	p.Parent = model
-	return p
+local function newPart(model: Model, name: string, size: Vector3, cframe: CFrame): Part
+	local part = Instance.new("Part")
+	part.Name = name
+	part.Size = size
+	part.CFrame = cframe
+	part.TopSurface, part.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+	part.Color = Color3.fromRGB(163, 162, 165)
+	part.Parent = model
+	return part
 end
 
 -- A plain R6 rig standing on frame (joints as Roblox's own R6 characters have them).
 function Dress.buildRig(name: string, frame: CFrame): Model
 	local model = Instance.new("Model")
 	model.Name = name
-	local at = frame * CFrame.new(0, 3, 0)
-	local root = newPart(model, "HumanoidRootPart", Vector3.new(2, 2, 1), at)
+	local rootAt = frame * CFrame.new(0, 3, 0)
+	local root = newPart(model, "HumanoidRootPart", Vector3.new(2, 2, 1), rootAt)
 	root.Transparency = 1
 	root.CanCollide = false
 	local body: { [string]: Part } = { HumanoidRootPart = root }
-	for _, n in ipairs(Dress.LIMBS) do
-		local size = if n == "Head" then Vector3.new(2, 1, 1) else BOX[n].s
-		body[n] = newPart(model, n, size, frame * CFrame.new(BOX[n].c))
-		body[n].CanCollide = n == "Head" or n == "Torso"
+	for _, limb in ipairs(Dress.LIMBS) do
+		local size = if limb == "Head" then Vector3.new(2, 1, 1) else BOX[limb].s
+		body[limb] = newPart(model, limb, size, frame * CFrame.new(BOX[limb].c))
+		body[limb].CanCollide = limb == "Head" or limb == "Torso"
 	end
 	local mesh = Instance.new("SpecialMesh")
 	mesh.MeshType = Enum.MeshType.Head
 	mesh.Scale = Vector3.new(1.25, 1.25, 1.25)
 	mesh.Parent = body.Head
 
-	local function joint(jname: string, p0: string, p1: string, c0: CFrame, c1: CFrame)
-		local m = Instance.new("Motor6D")
-		m.Name = jname
-		m.Part0, m.Part1 = body[p0], body[p1]
-		m.C0, m.C1 = c0, c1
-		m.MaxVelocity = 0.1
-		m.Parent = body[p0]
+	local function joint(jname: string, part0: string, part1: string, c0: CFrame, c1: CFrame)
+		local motor = Instance.new("Motor6D")
+		motor.Name = jname
+		motor.Part0, motor.Part1 = body[part0], body[part1]
+		motor.C0, motor.C1 = c0, c1
+		motor.MaxVelocity = 0.1
+		motor.Parent = body[part0]
 	end
 	local up = CFrame.fromMatrix(Vector3.zero, Vector3.new(-1, 0, 0), Vector3.new(0, 0, 1), Vector3.new(0, 1, 0))
 	local right = CFrame.Angles(0, math.pi / 2, 0)
@@ -377,30 +377,30 @@ function Dress.buildRig(name: string, frame: CFrame): Model
 	joint("Left Hip", "Torso", "Left Leg", CFrame.new(-1, -1, 0) * left, CFrame.new(-0.5, 1, 0) * left)
 
 	for _, side in ipairs({ "Right", "Left" }) do
-		local att = Instance.new("Attachment")
-		att.Name = side .. "GripAttachment"
-		att.CFrame = CFrame.new(0, -1, 0)
-		att.Parent = body[side .. " Arm"]
+		local grip = Instance.new("Attachment")
+		grip.Name = side .. "GripAttachment"
+		grip.CFrame = CFrame.new(0, -1, 0)
+		grip.Parent = body[side .. " Arm"]
 	end
-	local hum = Instance.new("Humanoid")
-	hum.RigType = Enum.HumanoidRigType.R6
-	hum.Parent = model
-	Instance.new("Animator").Parent = hum
+	local humanoid = Instance.new("Humanoid")
+	humanoid.RigType = Enum.HumanoidRigType.R6
+	humanoid.Parent = model
+	Instance.new("Animator").Parent = humanoid
 	model.PrimaryPart = root
 	return model
 end
 
 -- Is a body part's whole box inside the pieces welded to it?
-local function covered(limb: string, ps: { Piece }): boolean
+local function covered(limb: string, pieces: { Piece }): boolean
 	local box, inside, N = BOX[limb], 0, 6
 	for i = 0, N - 1 do
 		for j = 0, N - 1 do
 			for k = 0, N - 1 do
-				local at = box.c + box.s * (Vector3.new(i + 0.5, j + 0.5, k + 0.5) / N - Vector3.new(0.5, 0.5, 0.5))
-				for _, p in ipairs(ps) do
-					local d = at - p.c
-					if p.limb == limb and math.abs(d.X) <= p.h.X + 0.05 and math.abs(d.Y) <= p.h.Y + 0.05
-						and math.abs(d.Z) <= p.h.Z + 0.05 then
+				local spot = box.c + box.s * (Vector3.new(i + 0.5, j + 0.5, k + 0.5) / N - Vector3.new(0.5, 0.5, 0.5))
+				for _, piece in ipairs(pieces) do
+					local offset = spot - piece.c
+					if piece.limb == limb and math.abs(offset.X) <= piece.h.X + 0.05 and math.abs(offset.Y) <= piece.h.Y + 0.05
+						and math.abs(offset.Z) <= piece.h.Z + 0.05 then
 						inside += 1
 						break
 					end
@@ -413,17 +413,17 @@ end
 
 -- An R6 rig the model already stands in, if any.
 function Dress.rigAround(parts: { BasePart }): Model?
-	local mid = Vector3.zero
-	for _, p in ipairs(parts) do
-		mid += p.Position / #parts
+	local middle = Vector3.zero
+	for _, part in ipairs(parts) do
+		middle += part.Position / #parts
 	end
-	local best: Model?, dist = nil, 2
-	for _, d in ipairs(workspace:GetDescendants()) do
-		if d:IsA("Model") and Dress.isR6(d) then
-			local torso = d:FindFirstChild("Torso") :: BasePart
-			local gap = (torso.Position - mid).Magnitude
-			if gap < dist * torso.Size.Y / 2 then
-				best, dist = d, gap / (torso.Size.Y / 2)
+	local best: Model?, bestDistance = nil, 2
+	for _, descendant in ipairs(workspace:GetDescendants()) do
+		if descendant:IsA("Model") and Dress.isR6(descendant) then
+			local torso = descendant:FindFirstChild("Torso") :: BasePart
+			local gap = (torso.Position - middle).Magnitude
+			if gap < bestDistance * torso.Size.Y / 2 then
+				best, bestDistance = descendant, gap / (torso.Size.Y / 2)
 			end
 		end
 	end
@@ -436,13 +436,13 @@ export type Result = { rig: Model, built: boolean, outfit: Model, pieces: { Piec
 -- Weld the pieces of `sources` onto rig (nil: the R6 rig they stand in, else a new one built around them).
 function Dress.run(sources: { Instance }, rig: Model?, hide: boolean): Result
 	local parts: { BasePart }, seen = {}, {}
-	for _, s in ipairs(sources) do
-		local list = s:GetDescendants()
-		table.insert(list, s)
-		for _, d in ipairs(list) do
-			if d:IsA("BasePart") and not seen[d] and not (rig and d.Parent == rig) then
-				seen[d] = true
-				table.insert(parts, d)
+	for _, source in ipairs(sources) do
+		local list = source:GetDescendants()
+		table.insert(list, source)
+		for _, descendant in ipairs(list) do
+			if descendant:IsA("BasePart") and not seen[descendant] and not (rig and descendant.Parent == rig) then
+				seen[descendant] = true
+				table.insert(parts, descendant)
 			end
 		end
 	end
@@ -461,15 +461,15 @@ function Dress.run(sources: { Instance }, rig: Model?, hide: boolean): Result
 		frame, scale, notes = fit.frame, fit.scale, fit.notes
 	end
 	local pieces, worn, loose, unsure = measure(parts, frame, scale), {}, {}, {}
-	for _, p in ipairs(pieces) do
-		p.limb, p.sure = Dress.classify(p)
-		if p.limb then
-			table.insert(worn, p)
-			if not p.sure then
-				table.insert(unsure, p.part)
+	for _, item in ipairs(pieces) do
+		item.limb, item.sure = Dress.classify(item)
+		if item.limb then
+			table.insert(worn, item)
+			if not item.sure then
+				table.insert(unsure, item.part)
 			end
 		else
-			table.insert(loose, p.part)
+			table.insert(loose, item.part)
 		end
 	end
 	assert(#worn > 0, "None of its pieces sit on a body; is it standing up?")
@@ -478,9 +478,9 @@ function Dress.run(sources: { Instance }, rig: Model?, hide: boolean): Result
 	local name = sources[1].Name
 	if not rig then
 		-- into the workspace before any piece moves into it: from outside, Ctrl+Z could not bring the pieces back
-		local new = Dress.buildRig(name .. " R6", frame)
-		new.Parent = workspace
-		rig = new
+		local builtRig = Dress.buildRig(name .. " R6", frame)
+		builtRig.Parent = workspace
+		rig = builtRig
 	end
 	local model = rig :: Model
 	local goal, size = Dress.rigFrame(model)
@@ -488,25 +488,25 @@ function Dress.run(sources: { Instance }, rig: Model?, hide: boolean): Result
 		size = 1
 	end
 
-	for _, p in ipairs(parts) do -- old welds would tie one limb's pieces to another's
-		for _, j in ipairs(p:GetJoints()) do
-			if j:IsA("JointInstance") or j:IsA("WeldConstraint") then
-				j.Parent = nil
+	for _, item in ipairs(parts) do -- old welds would tie one limb's pieces to another's
+		for _, joint in ipairs(item:GetJoints()) do
+			if joint:IsA("JointInstance") or joint:IsA("WeldConstraint") then
+				joint.Parent = nil
 			end
 		end
 	end
-	local k = size / scale
+	local factor = size / scale
 	if not here then
-		local to = {}
-		for _, p in ipairs(parts) do
-			local rel = frame:ToObjectSpace(p.CFrame)
-			to[p] = goal * CFrame.new(rel.Position * k) * rel.Rotation
+		local goalOf = {}
+		for _, item in ipairs(parts) do
+			local relative = frame:ToObjectSpace(item.CFrame)
+			goalOf[item] = goal * CFrame.new(relative.Position * factor) * relative.Rotation
 		end
-		for _, p in ipairs(parts) do
-			if math.abs(k - 1) > 1e-3 then
-				p.Size *= k
+		for _, item in ipairs(parts) do
+			if math.abs(factor - 1) > 1e-3 then
+				item.Size *= factor
 			end
-			p.CFrame = to[p]
+			item.CFrame = goalOf[item]
 		end
 	end
 
@@ -514,35 +514,35 @@ function Dress.run(sources: { Instance }, rig: Model?, hide: boolean): Result
 	outfit.Name = name
 	outfit:SetAttribute("RigKitOutfit", true) -- Weld reads this: its pieces are picked one by one
 	outfit.Parent = model
-	for _, p in ipairs(worn) do
-		local part = p.part
+	for _, item in ipairs(worn) do
+		local part = item.part
 		part.Parent = outfit
 		part.Anchored = false
 		part.CanCollide = false
 		part.Massless = true
-		local w = Instance.new("WeldConstraint")
-		w.Name = "RigKitWeld"
-		w.Part0, w.Part1 = model:FindFirstChild(p.limb :: string) :: BasePart, part
-		w.Parent = part
+		local weld = Instance.new("WeldConstraint")
+		weld.Name = "RigKitWeld"
+		weld.Part0, weld.Part1 = model:FindFirstChild(item.limb :: string) :: BasePart, part
+		weld.Parent = part
 	end
-	for _, s in ipairs(sources) do -- an emptied model goes; one still holding a loose weapon stays
-		if s:IsA("Model") and s ~= model and not s:FindFirstChildWhichIsA("BasePart", true) then
-			s.Parent = nil
+	for _, source in ipairs(sources) do -- an emptied model goes; one still holding a loose weapon stays
+		if source:IsA("Model") and source ~= model and not source:FindFirstChildWhichIsA("BasePart", true) then
+			source.Parent = nil
 		end
 	end
 
 	local hidden = {}
 	if hide then
-		for _, n in ipairs(Dress.LIMBS) do
-			if covered(n, worn) then
-				local limb = model:FindFirstChild(n) :: BasePart
+		for _, limbName in ipairs(Dress.LIMBS) do
+			if covered(limbName, worn) then
+				local limb = model:FindFirstChild(limbName) :: BasePart
 				limb.Transparency = 1
-				for _, d in ipairs(limb:GetChildren()) do
-					if d:IsA("Decal") then
-						d.Transparency = 1
+				for _, descendant in ipairs(limb:GetChildren()) do
+					if descendant:IsA("Decal") then
+						descendant.Transparency = 1
 					end
 				end
-				table.insert(hidden, n)
+				table.insert(hidden, limbName)
 			end
 		end
 	end
