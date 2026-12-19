@@ -80,7 +80,7 @@ def rig_meshes(armature, scene):
     """Meshes that move with arm: skinned to it, parented to it (or a bone), or pinned by a constraint."""
     meshes = []
     for obj in scene.objects:
-        if obj.type != 'MESH':
+        if obj.type != 'MESH' or obj.get("rigkit_blocky"):   # (the Blocky look's blocks are only for posing)
             continue
         skinned = any(modifier.type == 'ARMATURE' and modifier.object == armature for modifier in obj.modifiers)
         if skinned or obj.parent == armature or _holder(obj, armature) is not None:

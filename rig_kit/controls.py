@@ -1596,6 +1596,9 @@ def _this_rig(builder, context, obj):
     props, disabled = props_of(obj), {"disabled": True}
     builder.block("This rig", 136.0)
     builder.buttons([("ctl:prop", "Add weapon bone", ("op", "rig_kit.prop_add", {}), {})])
+    from . import blocky, body
+    if body.is_r6(obj):
+        builder.switch("ctl:blocky", "Blocky look", blocky.is_on(obj), ("op", "rig_kit.blocky", {}))
     if props:
         builder.buttons([("ctl:joints", "Send it to Studio", ("op", "rig_kit.studio_joints", {}),
                     {} if roblox_hud.studio_status() == "connected" else disabled)])

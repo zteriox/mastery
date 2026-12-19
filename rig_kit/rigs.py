@@ -95,7 +95,8 @@ def _needs(obj):
 def members(obj, scene, weapons=False):
     """The rig and everything that belongs to it: its meshes, the armatures it copies or that copy it, hair, capes, and
     with weapons what it holds. Someone else's character that it only holds on to (the Parent tool) stays out."""
-    needs = {member: _needs(member) for member in scene.objects if member.type not in KEEP_OUT and not member.get("rigkit_reference")}
+    needs = {member: _needs(member) for member in scene.objects if member.type not in KEEP_OUT and not member.get("rigkit_reference")
+             and not member.get("rigkit_blocky")}
 
     def character(member):
         return member.type == 'ARMATURE' and controls.kind_of(member) != "Custom"

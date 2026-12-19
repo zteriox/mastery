@@ -13,7 +13,7 @@ Everyone whose work is in here, and where: credits.py.
 bl_info = {
     "name": "Mastery",
     "author": "zter",
-    "version": (0, 17, 0),
+    "version": (0, 17, 1),
     "blender": (5, 0, 0),
     "location": "3D Viewport > HUD (bottom), Sidebar > Mastery",
     "description": "Animation tools for Roblox rigs in one HUD: FK / IK controls, bone collections, pivots, dynamic parents, pose tools, motion paths, onion skin, key tools, animation checks, a clip library, rig presets, reference video, Roblox import / export and Studio sync",
@@ -47,12 +47,13 @@ if "hud" in locals():
     library = importlib.reload(library)
     roblox_fbx = importlib.reload(roblox_fbx)
     roblox_hud = importlib.reload(roblox_hud)
+    blocky = importlib.reload(blocky)
 else:
-    from . import logo, dock_icons, shared, hud, bones, pivot, parent, path_curves, path_ghosts, path_handles, paths, onion, curves, leg_ik, fk_handles, switching, controls, body, posing, check, keys, rigs, library, roblox_fbx, roblox_hud
+    from . import logo, dock_icons, shared, hud, bones, pivot, parent, path_curves, path_ghosts, path_handles, paths, onion, curves, leg_ik, fk_handles, switching, controls, body, posing, check, keys, rigs, library, roblox_fbx, roblox_hud, blocky
 
 import bpy
 
-MODULES = (logo, hud, controls, bones, pivot, parent, posing, paths, onion, keys, rigs, library, check, roblox_fbx, roblox_hud)
+MODULES = (logo, hud, controls, blocky, bones, pivot, parent, posing, paths, onion, keys, rigs, library, check, roblox_fbx, roblox_hud)
 
 
 class RigKitPreferences(bpy.types.AddonPreferences):
