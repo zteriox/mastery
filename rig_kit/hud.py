@@ -1330,6 +1330,11 @@ def _d_curve(P, L, it, hot, down):
     x0, y0, w, h = curve_rect(it, s)
     for k in (0.0, 0.5, 1.0):
         P.box(x0, y0 + k * h, w, 1.0, 0.0, C["line"])
+    was = gpu.state.scissor_get() if hasattr(gpu.state, "scissor_get") else None
+    if was is not None:   # a zoomed graph, or a key pushed out of it, stays inside its box
+        # the scissor box is in window pixels: the region's own one (what is set now) starts at its corner
+        gpu.state.scissor_set(int(was[0] + it.x + P.ox), int(was[1] + it.y + P.oy), int(it.w), int(it.h))
+        gpu.state.scissor_test_set(True)
     if it.d["now"] is not None:
         P.box(x0 + it.d["now"] * w - 0.5, it.y + 5.0 * s, 1.0, it.h - 10.0 * s, 0.0, C["text"])
     P.poly([(x0 + a * w, y0 + b * h) for a, b in it.d["curve"]], C["accent"], 2.0 * s)
@@ -1345,6 +1350,9 @@ def _d_curve(P, L, it, hot, down):
         big = d * 1.35 if i == lit else d
         P.box(x0 + a * w - big, y0 + b * h - big, 2 * big, 2 * big, 0.0,
               C["text"] if here or i == lit else C["accent"], diamond=True)
+    if was is not None:
+        gpu.state.scissor_set(*was)
+        gpu.state.scissor_test_set(False)
 
 
 
@@ -1726,6 +1734,10 @@ class Interaction:
         _swing(context, change, ((u - 0.5) * _Place(context, context.area, context.region).long, (v - 0.5) * DOCK_H))
 
     def move(self, context, event):
+        # The release can be lost: Alt-Tab (or any key that shows another app) mid-drag lets go of the mouse
+        # outside Blender. Then the drag ends here, as if let go, instead of the key staying on the cursor.
+        if event.type in {'WINDOW_DEACTIVATE', 'LEFTMOUSE'} and (event.type != 'LEFTMOUSE' or event.value == 'PRESS'):
+            return {'FINISHED'}
         if event.type not in {'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'}:
             return {'RUNNING_MODAL'}
         mx, my = event.mouse_region_x, event.mouse_region_y
@@ -1946,6 +1958,56 @@ class RIGKIT_GGT_hud(bpy.types.GizmoGroup):
 
 # ---------------------------------------------------------------- the sidebar tab: the way back if the HUD is hidden
 
+class RIGKIT_OT_hud_wheel(bpy.types.Operator):
+    """The mouse wheel over a HUD graph zooms it; anywhere else the wheel does what it always does"""
+    bl_idname = "rig_kit.hud_wheel"
+    bl_label = "HUD Graph Zoom"
+    bl_options = {'INTERNAL'}
+
+    def invoke(self, context, event):
+        try:
+            if context.area is None or context.area.type != 'VIEW_3D' or context.region is None \
+                    or context.region.type != 'WINDOW' or not hud_visible(context):
+                return {'PASS_THROUGH'}
+            L = build_layout(context)
+            mx, my = event.mouse_region_x, event.mouse_region_y
+            hit = L.hit(mx, my)
+            if hit is None:
+                return {'PASS_THROUGH'}
+            it = next((i for i in L.items if i.key == hit[1] and i.kind == "curve"), None)
+            edit = it.d.get("edit") if it is not None else None
+            if edit is None or not hasattr(edit, "wheel"):
+                return {'PASS_THROUGH'}
+            x0, y0, w, h = curve_rect(it, L.s)
+            edit.wheel(context, event, (mx - x0) / w, (my - y0) / h, 1 if event.type == 'WHEELUPMOUSE' else -1)
+            _tag_region(context)
+            return {'FINISHED'}
+        except Exception:
+            traceback.print_exc()
+            return {'PASS_THROUGH'}
+
+
+_KEYMAPS = []
+
+
+def _add_keymaps():
+    kc = bpy.context.window_manager.keyconfigs.addon
+    if kc is None:
+        return
+    km = kc.keymaps.new(name="3D View", space_type='VIEW_3D')
+    for t in ('WHEELUPMOUSE', 'WHEELDOWNMOUSE'):
+        _KEYMAPS.append((km, km.keymap_items.new(RIGKIT_OT_hud_wheel.bl_idname, t, 'PRESS', any=True)))
+
+
+def _remove_keymaps():
+    for km, kmi in _KEYMAPS:
+        try:
+            km.keymap_items.remove(kmi)
+        except Exception:
+            pass
+    _KEYMAPS.clear()
+
+
 class RIGKIT_OT_hud_reset(bpy.types.Operator):
     """Put the HUD back at the bottom of the view, at normal size, with its cards at their own width"""
     bl_idname = "rig_kit.hud_reset"
@@ -2003,7 +2065,7 @@ class RIGKIT_PT_credits(bpy.types.Panel):
         credits.draw(self.layout)
 
 
-CLASSES = (RIGKIT_GT_hud, RIGKIT_GGT_hud, RIGKIT_OT_hud_reset, RIGKIT_PT_sidebar, RIGKIT_PT_credits)
+CLASSES = (RIGKIT_GT_hud, RIGKIT_GGT_hud, RIGKIT_OT_hud_wheel, RIGKIT_OT_hud_reset, RIGKIT_PT_sidebar, RIGKIT_PT_credits)
 
 PROPS = {
     "rigkit_hud_show": lambda: bpy.props.BoolProperty(name="Show HUD", default=True, update=_on_redraw),
@@ -2025,6 +2087,7 @@ def register():
     pr = prefs()
     apply_theme(pr.hud_theme if pr is not None else 'GRAY')
     _kept()
+    _add_keymaps()
 
 
 def _kept():
@@ -2038,6 +2101,7 @@ def _kept():
 
 
 def unregister():
+    _remove_keymaps()
     remove_draw_handler()
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

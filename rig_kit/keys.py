@@ -529,6 +529,7 @@ class KeyGraph:
         self.view = None      # the frozen (curve, first frame, last frame, low, high) while a key is held
         self.last_press = 0.0
         self.said = ""
+        self.zoom = None      # (channel, (first, last frame), (low, high) or None = fit): the wheel's zoom
 
     # ---- what the card shows
 
@@ -541,19 +542,28 @@ class KeyGraph:
         co = [0.0] * (2 * n)
         fc.keyframe_points.foreach_get("co", co)
         xs, ys = co[0::2], co[1::2]
+        chan = (fc.data_path, fc.array_index)
+        if self.zoom is not None and self.zoom[0] != chan:
+            self.zoom = None   # another bone or channel: the whole curve again
         if self.view is not None:
             _fc, a, b, lo, hi = self.view
         else:
             a, b = min(xs), max(xs)
             if b <= a:
                 return [], [], None, ""
-            raw = [fc.evaluate(a + (b - a) * i / 128.0) for i in range(129)]
-            lo, hi = min(min(raw), min(ys)), max(max(raw), max(ys))
-            pad = (hi - lo) * 0.06
-            lo, hi = lo - pad, hi + pad
+            if self.zoom is not None:
+                a, b = self.zoom[1]
+            if self.zoom is not None and self.zoom[2] is not None:
+                lo, hi = self.zoom[2]
+            else:   # the values fit what is shown (zoomed in on time, the curve grows to fill the graph)
+                raw = [fc.evaluate(a + (b - a) * i / 128.0) for i in range(129)]
+                seen = [y for x, y in zip(xs, ys) if a <= x <= b]
+                lo, hi = min(raw + seen), max(raw + seen)
+                pad = (hi - lo) * 0.06
+                lo, hi = lo - pad, hi + pad
         size = hi - lo
         norm = (lambda v: (v - lo) / size) if size > 1e-6 else (lambda v: 0.5)
-        if self.view is not None:
+        if self.view is not None or (self.zoom is not None and self.zoom[2] is not None):
             raw = [fc.evaluate(a + (b - a) * i / 128.0) for i in range(129)]
         line = [(i / 128.0, norm(y)) for i, y in enumerate(raw)]
         now = scene.frame_current
@@ -597,6 +607,46 @@ class KeyGraph:
         return self.said
 
     # ---- the mouse
+
+    def wheel(self, context, event, u, v, d):
+        """Wheel: zoom the time around the mouse (the values follow). Ctrl+wheel: zoom the values only.
+        Shift+wheel: slide along the time. Zoomed all the way out: the whole curve again."""
+        sh = getattr(self, "shown", None)
+        fc = self._fc()
+        if sh is None or fc is None or self.hold is not None:
+            return
+        _act, path, index, a, b, lo, hi = sh
+        n = len(fc.keyframe_points)
+        co = [0.0] * (2 * n)
+        fc.keyframe_points.foreach_get("co", co)
+        A, Bf = min(co[0::2]), max(co[0::2])
+        full = max(Bf - A, 1.0)
+        u, v = max(0.0, min(1.0, u)), max(0.0, min(1.0, v))
+        k = 0.8 if d > 0 else 1.25
+        vals = self.zoom[2] if self.zoom is not None else None
+        if event.ctrl:
+            mid = lo + v * (hi - lo)
+            vals = (mid - (mid - lo) * k, mid + (hi - mid) * k)
+        elif event.shift:
+            step = (b - a) * 0.15 * (-1 if d > 0 else 1)
+            a, b = a + step, b + step
+        else:
+            f = a + u * (b - a)
+            a, b = f - (f - a) * k, f + (b - f) * k
+            if b - a < 4.0:   # no closer than four frames
+                a, b = f - 2.0, f + 2.0
+        if b - a >= full and not event.ctrl:   # all the way out: the whole curve, values fitted again
+            self.zoom = None
+            self.said = ""
+            return
+        # stay over the curve: no sliding off its ends further than a tenth of what is shown
+        over = (b - a) * 0.1
+        if a < A - over:
+            a, b = A - over, A - over + (b - a)
+        if b > Bf + over:
+            a, b = Bf + over - (b - a), Bf + over
+        self.zoom = ((path, index), (a, b), vals)
+        self.said = "Frames %d to %d" % (round(a), round(b))
 
     def _value_text(self, fc, v):
         if "rotation_euler" in fc.data_path:
@@ -672,7 +722,7 @@ class KeyGraph:
                 hi_f = min(hi_f, kps[j + 1].co[0] - 1.0)
         self.view = (fc, a, b, lo, hi)
         self.hold = {"i": pick, "fc": fc, "group": group, "f0": f0, "v0": co[2 * pick + 1], "u0": u, "v": v,
-                     "range": (lo_f, hi_f), "obj": obj, "gain": 1.0, "anchor": (u, v, 0.0, 0.0),
+                     "range": (lo_f, hi_f), "obj": obj, "gain": 1.0, "scale": (b - a, (hi - lo) or 1.0), "anchor": (u, v, 0.0, 0.0),
                      "last": (0.0, 0.0)}
         self.said = "Frame %d · %s" % (round(f0), self._value_text(fc, co[2 * pick + 1]))
 
@@ -696,13 +746,17 @@ class KeyGraph:
         if gain != H["gain"]:
             H["anchor"], H["gain"] = (u, v) + H["last"], gain
         ua, va, dfa, dva = H["anchor"]
-        df, dv = dfa + (u - ua) * (b - a) * gain, dva + (v - va) * (hi - lo) * gain
+        fs, vs = H["scale"]   # the press's scale: the graph growing to make room doesn't speed the key up
+        df, dv = dfa + (u - ua) * fs * gain, dva + (v - va) * vs * gain
         if event.ctrl:
             df = 0.0
         lo_f, hi_f = H["range"]
         new_f = max(lo_f, min(hi_f, round(H["f0"] + df)))
         H["last"] = (df, dv)
         self._apply(H, new_f - H["f0"], dv)
+        # pushed past an edge of the graph: the graph makes room, so the key stays in sight at that edge
+        val = H["v0"] + dv
+        self.view = (_fc, min(a, new_f), max(b, new_f), min(lo, val), max(hi, val))
         self._changed(context, H["obj"])
         self.said = "Frame %d · %s" % (round(new_f), self._value_text(H["fc"], H["v0"] + dv))
 
@@ -780,7 +834,7 @@ def build(B, context):
         B.switch("keys:opt", "Remove spare keys", p.optimize, _flip("optimize"))
         B.buttons([("keys:smooth", "Smooth keys", ("op", "rig_kit.keys_smooth", {}), {"style": "primary"} if ok else no)])
         B.note(_said["smooth"] or ("Drag a key on the graph: Shift finer, Ctrl only up / down. Double-click adds a "
-                                   "key, Alt-click deletes one." if line else ""))
+                                   "key, Alt-click deletes one. Wheel zooms (Ctrl: the values, Shift: slides)." if line else ""))
         return
     if wm.rigkit_keys_page == 'SECTION':
         a, b = section(obj, p) if ok else (0, 0)
