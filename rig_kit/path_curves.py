@@ -70,7 +70,8 @@ class _Space:
     """Baked data of one path target (bone or object)."""
     __slots__ = ("P", "fresh", "approx", "deps", "dep_objects", "order", "links", "blocked",
                  "animated", "constrained", "F", "Finv", "O", "PO", "chan", "dirty",
-                 "sig", "validated", "no_live", "own_dirty", "own_mode", "has_constraints", "B", "L")
+                 "sig", "validated", "no_live", "own_dirty", "own_mode", "has_constraints", "B", "L",
+                 "pending")
 
     def __init__(self):
         self.P = {}             
@@ -102,6 +103,9 @@ class _Space:
         
         
         self.L = {}
+        # frame ranges whose shown positions may have changed since the last live update
+        # (None = all of them): the live update recomputes only those frames
+        self.pending = None
 
 
 _spaces = {}    
@@ -205,27 +209,6 @@ def _prefix(bone_name):
 def _own_paths(bone_name):
     pre = _prefix(bone_name)
     return {pre + p for p in TRANSFORM_PROPS}
-
-
-def _fcurve_signature(fc):
-    kps = fc.keyframe_points
-    n = len(kps)
-    parts = [n, fc.mute, len(fc.modifiers)]
-    if n:
-        co = array('f', bytes(8 * n))
-        hl = array('f', bytes(8 * n))
-        hr = array('f', bytes(8 * n))
-        kps.foreach_get("co", co)
-        kps.foreach_get("handle_left", hl)
-        kps.foreach_get("handle_right", hr)
-        parts += [co.tobytes(), hl.tobytes(), hr.tobytes()]
-        ip = array('i', bytes(4 * n))
-        try:
-            kps.foreach_get("interpolation", ip)
-            parts.append(ip.tobytes())
-        except Exception:
-            pass
-    return hash(tuple(parts))
 
 
 def selection_hash(ob):
@@ -364,20 +347,103 @@ def path_frames(scene=None, key=None):
 
 
 
+INF = float("inf")
+ALL_FRAMES = ((-INF, INF),)
+# Blender 5's default auto smoothing (Continuous Acceleration) moves the handles of keys far from an
+# edit by amounts that fade out fast: smaller moves than this cannot be seen on a path
+HANDLE_TOL = 1e-5
+
+
+def _fcurve_state(fc):
+    """(setup, co, handle_left, handle_right, interpolation) of an F-Curve, as flat arrays."""
+    kps = fc.keyframe_points
+    n = len(kps)
+    meta = (n, fc.mute, len(fc.modifiers), fc.extrapolation)
+    if not n:
+        return (meta, None, None, None, None)
+    co = array('f', bytes(8 * n))
+    hl = array('f', bytes(8 * n))
+    hr = array('f', bytes(8 * n))
+    kps.foreach_get("co", co)
+    kps.foreach_get("handle_left", hl)
+    kps.foreach_get("handle_right", hr)
+    ip = array('i', bytes(4 * n))
+    try:
+        kps.foreach_get("interpolation", ip)
+    except Exception:
+        pass
+    return (meta, co, hl, hr, ip)
+
+
+def _changed_range(old, new):
+    """(first, last) frame an F-Curve edit can move, None if nothing changed.
+
+    A curve segment only depends on the two keys around it (their values, handles and
+    interpolation), and Blender's recomputed auto handles show up as changed keys
+    themselves, so a change of keys i..j moves frames from key i-1 to key j+1 (handle moves under
+    HANDLE_TOL are left out). Before
+    the first and after the last key the curve extrapolates: the range is open there."""
+    if old is None or new is None or old[0] != new[0]:
+        return ALL_FRAMES[0]
+    if old[1:] == new[1:]:
+        return None
+    n = new[0][0]
+    oco, nco = old[1], new[1]
+    ohl, nhl, ohr, nhr = old[2], new[2], old[3], new[3]
+    lo_i = hi_i = None
+    for i in range(n):
+        a, b = 2 * i, 2 * i + 1
+        if (oco[a] != nco[a] or oco[b] != nco[b] or old[4][i] != new[4][i]
+                or abs(ohl[a] - nhl[a]) > HANDLE_TOL or abs(ohl[b] - nhl[b]) > HANDLE_TOL
+                or abs(ohr[a] - nhr[a]) > HANDLE_TOL or abs(ohr[b] - nhr[b]) > HANDLE_TOL):
+            if lo_i is None:
+                lo_i = i
+            hi_i = i
+    if lo_i is None:
+        return None
+    lo = -INF if lo_i == 0 else math.floor(min(oco[2 * lo_i - 2], nco[2 * lo_i - 2]))
+    hi = INF if hi_i == n - 1 else math.ceil(max(oco[2 * hi_i + 2], nco[2 * hi_i + 2]))
+    return (lo, hi)
+
+
 def _scan(ob):
-    """Return set of changed data paths since the last scan (None = first scan)."""
+    """{changed data path: [(first, last) frame it can move]} since the last scan (None = first scan)."""
     fcurves = get_anim_fcurves(ob)
     new = {}
     if fcurves:
         for fc in fcurves:
-            new[(fc.data_path, fc.array_index)] = _fcurve_signature(fc)
+            new[(fc.data_path, fc.array_index)] = _fcurve_state(fc)
     old = _sigs.get(ob.name)
     _sigs[ob.name] = new
     if old is None:
         return None
-    if old == new:
-        return set()
-    return {k[0] for k in (old.keys() | new.keys()) if old.get(k) != new.get(k)}
+    out = {}
+    for k in old.keys() | new.keys():
+        o, n = old.get(k), new.get(k)
+        if o is None and n is None:
+            continue
+        rng = _changed_range(o, n) if (o is not None and n is not None) else ALL_FRAMES[0]
+        if rng is not None:
+            out.setdefault(k[0], []).append(rng)
+    return out
+
+
+def _merge_ranges(ranges):
+    out = []
+    for lo, hi in sorted(ranges):
+        if out and lo <= out[-1][1] + 1:
+            if hi > out[-1][1]:
+                out[-1] = (out[-1][0], hi)
+        else:
+            out.append((lo, hi))
+    return out
+
+
+def _in_ranges(f, ranges):
+    for lo, hi in ranges:
+        if lo <= f <= hi:
+            return True
+    return False
 
 
 def _path_node(obj_name, data_path):
@@ -412,9 +478,13 @@ def _classify(space, key, obj_name, changed_paths):
                 stale = True   
             continue
         if node in space.deps:
-            stale = True
-            if node in space.animated and node not in space.no_live:
+            live = node in space.animated and node not in space.no_live
+            if live:
                 dirty.add(node)
+            # A followed bone the live solver was checked against Blender for (and that is not under
+            # IK) is shown exactly from its F-Curves: nothing to re-bake. The rest re-bakes on release.
+            if not (live and space.validated and not space.approx and node not in space.blocked):
+                stale = True
     return stale, dirty
 
 
@@ -447,14 +517,18 @@ def poll_changes(obj_names, force=False):
         if not changed:
             continue
         any_change = True
+        ranges = _merge_ranges(r for rs in changed.values() for r in rs)
         for key, space in _spaces.items():
             if name not in space.dep_objects:
                 continue
             stale, dirty = _classify(space, key, name, changed)
             if stale:
-                space.fresh.clear()
+                # only the frames the edit can move need the accurate re-bake
+                space.fresh = {f for f in space.fresh if not _in_ranges(f, ranges)}
             if dirty:
                 space.dirty |= dirty
+            if space.pending is not None:
+                space.pending = _merge_ranges(space.pending + ranges)
     _dirty_actions.difference_update(scanned_actions)
     if any_change:
         _rt["version"] += 1
@@ -1614,6 +1688,20 @@ def _key_frames(key, point=None):
     every = getattr(_settings(), "mpp_keys_all", False)
     bone_pre = _prefix(key[1])[:-1] if key[1] else None   
     out = set()
+    states = _sigs.get(key[0])
+    if states is not None and len(states) == len(fcurves):
+        # the key times the last change scan already read (no second pass over the F-Curves)
+        for (dp, _i), st in states.items():
+            if not every:
+                if bone_pre is not None:
+                    if not dp.startswith(bone_pre):
+                        continue
+                elif dp.startswith("pose.bones["):
+                    continue
+            co = st[1]
+            if co is not None:
+                out.update(int(round(co[j])) for j in range(0, len(co), 2))
+        return out
     for fc in fcurves:
         if not every:
             dp = fc.data_path
@@ -1819,17 +1907,59 @@ def update_paths(keys=None, refine=False, bake_missing=True, preserve_pose=False
 
     _pass_basis.clear()
     for item, key in items:
-        if _spaces.get(key) is None:
-            continue  
-        res = compute_positions(key, frames_of[key], point, allow_freeze=not refine)
+        space = _spaces.get(key)
+        if space is None:
+            continue
+        frames = frames_of[key]
+        old = _paths.get(key)
+        if (old is not None and space.pending is not None
+                and old.get("asked") == frames and old.get("point") == point
+                and len(old["frames"]) == len(frames)):
+            # only the frames the edits since the last update can move, and the ones just re-baked
+            baked = need.get(key, ())
+            if not space.pending and not baked:
+                continue
+            todo = [f for f in frames if f in baked or _in_ranges(f, space.pending)]
+            res = compute_positions(key, todo, point, allow_freeze=not refine)
+            if res is None:
+                continue
+            index = old.get("index")
+            if index is None:
+                index = old["index"] = {f: i for i, f in enumerate(old["frames"])}
+            pos = list(old["positions"])
+            for f, p in zip(*res):
+                i = index.get(f)
+                if i is not None:
+                    pos[i] = p
+            space.pending = []
+            _paths[key] = {"frames": old["frames"], "positions": pos, "keys": _key_frames(key),
+                           "asked": frames, "point": point, "index": index}
+            if refine:
+                _store(item, old["frames"], pos)
+            continue
+        res = compute_positions(key, frames, point, allow_freeze=not refine)
         if res is None:
-            continue  
+            continue
         fr, pos = res
-        _store(item, fr, pos)
-        _paths[key] = {"frames": fr, "positions": pos, "keys": _key_frames(key)}
+        if refine:
+            _store(item, fr, pos)   # ID properties: written once per settled edit, not on every live tick
+        space.pending = [] if len(fr) == len(frames) else None
+        _paths[key] = {"frames": fr, "positions": pos, "keys": _key_frames(key), "asked": frames, "point": point}
     _pass_basis.clear()
     tag_redraw()
     return len(items)
+
+
+@persistent
+def _on_save_pre(*_args):
+    """Keep the shown positions in the file (live updates do not write them)."""
+    try:
+        for item, key in _path_items():
+            info = _paths.get(key)
+            if info is not None:
+                _store(item, info["frames"], info["positions"])
+    except Exception:
+        traceback.print_exc()
 
 
 def refresh_keys(key):
@@ -1837,6 +1967,7 @@ def refresh_keys(key):
     info = _paths.get(key)
     if info is not None:
         info["keys"] = _key_frames(key)
+        info.pop("dots", None)
         tag_redraw()
 
 
@@ -2265,7 +2396,126 @@ def draw_labels(labels):
     blf.disable(font, blf.SHADOW)
 
 
+def _dot_radii(wm):
+    px = pixel_size()
+    pt = max(int(round(getattr(wm, "mpp_line_width", 2.0))) - 1, 1)
+    return (pt + 2) * 0.5 * px, (pt + 5) * 0.5 * px, (pt + 8) * 0.5 * px
+
+
+_point_shader = []   # [shader or None]: Blender's round point shader, if this build has it
+
+
+def _points_shader():
+    if not _point_shader:
+        try:
+            _point_shader.append(gpu.shader.from_builtin('POINT_FLAT_COLOR'))
+        except Exception:
+            _point_shader.append(None)
+    return _point_shader[0]
+
+
+def _np_positions(info):
+    """The path's positions as one float32 (n, 3) array, made once per path update."""
+    arr = info.get("np")
+    if arr is None:
+        nan = float("nan")
+        flat = [c for p in info["positions"] for c in ((p[0], p[1], p[2]) if p is not None else (nan, nan, nan))]
+        if np is not None:
+            arr = np.asarray(flat, dtype=np.float32).reshape(-1, 3)
+        else:
+            arr = [tuple(p) if p is not None else (nan, nan, nan) for p in info["positions"]]
+        info["np"] = arr
+    return arr
+
+
+def _draw_dots_3d():
+    """Frame, key and current-frame dots as GPU points in world space. The point batches are made
+    once per path update (not on every redraw), so orbiting, dragging and scrubbing cost no Python
+    per dot; only the one current-frame dot is new on each redraw."""
+    try:
+        ctx = bpy.context
+        wm = ctx.window_manager
+        show_points = getattr(wm, "mpp_show_dots", True)
+        show_keys = getattr(wm, "mpp_show_keyframes", True)
+        if not (show_points or show_keys):
+            return
+        shader = _points_shader()
+        if shader is None:
+            return
+        paths = _visible_paths(ctx)
+        if not paths:
+            return
+        cur = ctx.scene.frame_current
+        th = theme_colors()
+        r_frame, r_key, r_cur = _dot_radii(wm)
+        col_key = th["key"] + (1.0,)
+        col_cur = th["current"] + (1.0,)
+        around = getattr(wm, "mpp_display_type", 'RANGE') == 'CURRENT_FRAME'
+        sig = (show_points, show_keys, col_key, cur if around else None,
+               getattr(wm, "mpp_frames_before", 10), getattr(wm, "mpp_frames_after", 10), around)
+        smalls, keys, current = [], [], []
+        for _key, info, _sel in paths:
+            cached = info.get("dots")
+            if cached is None or cached[0] != sig:
+                frames, key_frames = info["frames"], info["keys"]
+                i0, i1, _s, _e = display_range(wm, frames, cur)
+                arr = _np_positions(info)
+                ks = [i for i in range(i0, i1) if frames[i] in key_frames] if show_keys else []
+                kset = set(ks)
+                ss = [i for i in range(i0, i1) if i not in kset] if show_points else []
+                def batch(idx, col):
+                    if not idx:
+                        return None
+                    pos = arr[idx] if np is not None else [arr[i] for i in idx]
+                    return batch_for_shader(shader, 'POINTS', {"pos": pos, "color": [col] * len(idx)})
+                cached = info["dots"] = (sig, batch(ss, (0.0, 0.0, 0.0, 1.0)), batch(ks, col_key),
+                                         {f: i for i, f in enumerate(frames)})
+            if cached[1] is not None:
+                smalls.append(cached[1])
+            if cached[2] is not None:
+                keys.append(cached[2])
+            if show_keys:
+                i = cached[3].get(cur)
+                if i is not None and info["positions"][i] is not None:
+                    current.append(tuple(info["positions"][i]))
+        gpu.state.blend_set('ALPHA')
+        gpu.state.depth_mask_set(False)
+        gpu.state.depth_test_set('NONE')
+        shader.bind()
+        for batches, r in ((smalls, r_frame), (keys, r_key)):
+            if batches:
+                gpu.state.point_size_set(2.0 * r)
+                for b in batches:
+                    b.draw(shader)
+        if current:
+            gpu.state.point_size_set(2.0 * r_cur)
+            batch_for_shader(shader, 'POINTS', {"pos": current, "color": [col_cur] * len(current)}).draw(shader)
+        gpu.state.point_size_set(1.0)
+        gpu.state.blend_set('NONE')
+    except Exception as e:
+        print("Motion Path Pro: dot drawing error:", e)
+
+
+def _project(region, rv3d, arr, i0, i1):
+    """Screen positions of arr[i0:i1] in one matrix product: (xs, ys, visible) lists."""
+    if np is None or not len(arr):
+        to_2d = view3d_utils.location_3d_to_region_2d
+        out = [to_2d(region, rv3d, Vector(p)) for p in arr[i0:i1]]
+        return ([v.x if v else 0.0 for v in out], [v.y if v else 0.0 for v in out], [v is not None for v in out])
+    pts = arr[i0:i1]
+    m = np.array(rv3d.perspective_matrix, dtype=np.float64)
+    h = pts @ m[:3, :3].T + m[:3, 3]
+    w = pts @ m[3, :3] + m[3, 3]
+    ok = w > 0.0
+    w = np.where(ok, w, 1.0)
+    xs = (region.width / 2.0) * (1.0 + h[:, 0] / w)
+    ys = (region.height / 2.0) * (1.0 + h[:, 1] / w)
+    return xs.tolist(), ys.tolist(), ok.tolist()
+
+
 def _draw_dots():
+    """Pixel pass: frame numbers (all positions projected at once), and the dots themselves when this
+    Blender has no point shader."""
     try:
         ctx = bpy.context
         wm = ctx.window_manager
@@ -2273,7 +2523,8 @@ def _draw_dots():
         show_keys = getattr(wm, "mpp_show_keyframes", True)
         show_fnum = getattr(wm, "mpp_show_frame_numbers", False)
         show_knum = show_keys and getattr(wm, "mpp_show_keyframe_numbers", False)
-        if not (show_points or show_keys or show_fnum or show_knum):
+        dots_here = _points_shader() is None and (show_points or show_keys)
+        if not (dots_here or show_fnum or show_knum):
             return
         paths = _visible_paths(ctx)
         if not paths:
@@ -2283,47 +2534,41 @@ def _draw_dots():
             return
         cur = ctx.scene.frame_current
         th = theme_colors()
-        px = pixel_size()
-        
-        pt = max(int(round(getattr(wm, "mpp_line_width", 2.0))) - 1, 1)
-        r_frame, r_key, r_cur = (pt + 2) * 0.5 * px, (pt + 5) * 0.5 * px, (pt + 8) * 0.5 * px
-        col_frame = (0.0, 0.0, 0.0, 1.0)   
+        r_frame, r_key, r_cur = _dot_radii(wm)
+        col_frame = (0.0, 0.0, 0.0, 1.0)
         col_key = th["key"] + (1.0,)
         col_cur = th["current"] + (1.0,)
-        to_2d = view3d_utils.location_3d_to_region_2d
         small, keys, current = ([], []), ([], []), ([], [])
         labels = []
         for _key, info, _sel in paths:
             frames, positions, key_frames = info["frames"], info["positions"], info["keys"]
             i0, i1, _s, _e = display_range(wm, frames, cur)
-            for i in range(i0, i1):
-                f = frames[i]
-                p = positions[i]
-                s = to_2d(region, rv3d, p)
-                if s is None:
+            xs, ys, ok = _project(region, rv3d, _np_positions(info), i0, i1)
+            for j, i in enumerate(range(i0, i1)):
+                if not ok[j]:
                     continue
+                f = frames[i]
+                x, y = xs[j], ys[j]
                 is_key = f in key_frames
-                if show_keys and f == cur:
-                    add_dot(*current, s.x, s.y, r_cur, col_cur)
-                elif show_keys and is_key:
-                    add_dot(*keys, s.x, s.y, r_key, col_key)
-                elif show_points:
-                    add_dot(*small, s.x, s.y, r_frame, col_frame)
+                if dots_here:
+                    if show_keys and f == cur:
+                        add_dot(*current, x, y, r_cur, col_cur)
+                    elif show_keys and is_key:
+                        add_dot(*keys, x, y, r_key, col_key)
+                    elif show_points:
+                        add_dot(*small, x, y, r_frame, col_frame)
                 if show_knum and is_key:
-                    labels.append((s.x, s.y, str(f), th["key"]))
+                    labels.append((x, y, str(f), th["key"]))
                 elif show_fnum:
-                    
+                    p = positions[i]
                     if (i == i0 or p != positions[i - 1]
                             or (i + 1 < i1 and p != positions[i + 1])):
-                        labels.append((s.x, s.y, str(f), th["key"] if (show_keys and is_key) else th["text"]))
-        draw_dots(small, keys, current)
+                        labels.append((x, y, str(f), th["key"] if (show_keys and is_key) else th["text"]))
+        if dots_here:
+            draw_dots(small, keys, current)
         draw_labels(labels)
-    except Exception as e:  
+    except Exception as e:
         print("Motion Path Pro: dot drawing error:", e)
-
-
-
-
 
 
 @persistent
@@ -2452,6 +2697,7 @@ def _on_style_changed(self, context):
 def _on_keys_changed(self, context):
     for key, info in _paths.items():
         info["keys"] = _key_frames(key)
+        info.pop("dots", None)
     tag_redraw()
 
 
@@ -2609,6 +2855,8 @@ def register():
         setattr(bpy.types.WindowManager, name, make())
     if _on_load_post not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_on_load_post)
+    if _on_save_pre not in bpy.app.handlers.save_pre:
+        bpy.app.handlers.save_pre.append(_on_save_pre)
     if _on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(_on_depsgraph_update)
     for hlist in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
@@ -2616,6 +2864,7 @@ def register():
             hlist.append(_on_undo_redo)
     if not _draw_handles and not bpy.app.background:
         _draw_handles.append(bpy.types.SpaceView3D.draw_handler_add(_draw_lines, (), 'WINDOW', 'POST_VIEW'))
+        _draw_handles.append(bpy.types.SpaceView3D.draw_handler_add(_draw_dots_3d, (), 'WINDOW', 'POST_VIEW'))
         _draw_handles.append(bpy.types.SpaceView3D.draw_handler_add(_draw_dots, (), 'WINDOW', 'POST_PIXEL'))
     
     bpy.app.timers.register(_migrate_timer, first_interval=0.2)
@@ -2634,6 +2883,8 @@ def unregister():
             hlist.remove(_on_undo_redo)
     if _on_load_post in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_on_load_post)
+    if _on_save_pre in bpy.app.handlers.save_pre:
+        bpy.app.handlers.save_pre.remove(_on_save_pre)
     if _on_depsgraph_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(_on_depsgraph_update)
     for name in _PROPS:

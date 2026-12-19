@@ -66,7 +66,7 @@ No connection? **Copy to clipboard** and **Save .rbxanim** get the animation acr
 | **Pose** | Resets a pose to rest (Alt+R and Alt+G in one), mirrors a pose or a whole animation, makes in-betweens, and slides arms out of the body. |
 | **Paths** | Draws the path a bone travels. Drag its keys and handles right in the view. |
 | **Onion** | Shows see-through ghosts of the poses around the current frame, and pins poses to compare. |
-| **Keys** | Smooths curves, splits keys, makes stepped animation, and changes the frame rate without changing the timing. Makes a section longer, shorter or backwards. |
+| **Keys** | Drag a bone's keys right on its graph. Smooths curves, splits keys, makes stepped animation, and changes the frame rate without changing the timing. Makes a section longer, shorter or backwards. |
 | **Library** | Saves clips to paste on other rigs, saves whole rigs to add to any scene, and plays reference videos at real speed. |
 | **Check** | Plays an R6 animation and lists what looks off: arms in the body, sliding feet, jolts. Click one to go there. |
 | **Roblox** | Brings rigs in, sends animations out, and links to Studio. |

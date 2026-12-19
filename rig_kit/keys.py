@@ -8,6 +8,7 @@ every half frame. Both are shares of each curve's own range.
 From Draco's Roblox Blender Link add-on (2026-12-15), on Blender 5's slotted actions.
 """
 import math
+import time
 
 import bpy
 
@@ -489,8 +490,13 @@ def _longer(d):
 KEYS_PAGES = (('SMOOTH', "Smooth"), ('TIMING', "Timing"), ('SECTION', "Section"))
 
 
-def _picture(obj, pb, scene):
-    """The bone's busiest curve for the card: (its line, its keys, the playhead), all in 0..1."""
+_AXES = "XYZW"
+_NAMES = {"location": "Move", "rotation_euler": "Turn", "rotation_quaternion": "Turn (quat)",
+          "rotation_axis_angle": "Turn (axis)", "scale": "Size"}
+
+
+def _busiest(obj, pb):
+    """The bone's curve that moves the most: the one the card shows and edits."""
     best, span = None, 0.0
     for fc in curves.fcurves(obj):
         n = len(fc.keyframe_points)
@@ -500,22 +506,252 @@ def _picture(obj, pb, scene):
         fc.keyframe_points.foreach_get("co", co)
         reach = (max(co[1::2]) - min(co[1::2])) / (1.0 if "location" in fc.data_path else 2.0)
         if best is None or reach > span:
-            best, span = (fc, co), reach
-    if best is None:
-        return [], [], None
-    fc, co = best
-    xs = co[0::2]
-    a, b = min(xs), max(xs)
-    if b <= a:
-        return [], [], None
-    line = [(i / 64.0, fc.evaluate(a + (b - a) * i / 64.0)) for i in range(65)]
-    lo = min(min(y for _, y in line), min(co[1::2]))
-    hi = max(max(y for _, y in line), max(co[1::2]))
-    size = hi - lo
-    norm = (lambda v: (v - lo) / size) if size > 1e-6 else (lambda v: 0.5)
-    now = scene.frame_current
-    keys = [((x - a) / (b - a), norm(v), abs(x - now) < 0.5) for x, v in zip(xs, co[1::2])] if len(xs) <= 40 else []
-    return [(x, norm(v)) for x, v in line], keys, (now - a) / (b - a) if a <= now <= b else None
+            best, span = fc, reach
+    return best
+
+
+class KeyGraph:
+    """The Keys card's graph, editable with the mouse.
+
+    Drag a key: left / right moves the bone's pose key in time (every channel of the bone keyed on that frame goes
+    with it), up / down changes the shown channel's value. Shift: finer. Ctrl: value only. Drag on empty graph:
+    scrub. Double-click the graph: a key there (the motion stays the same). Alt-click a key: delete it (on every
+    channel of the bone). Esc or right-click while dragging: put it back. One undo step per drag.
+
+    While a key is held the graph's frame and value range stay as they were at the press, so the key stays under
+    the mouse, and only that key's F-Curves are touched on each mouse move."""
+
+    PICK = 9.0   # pixels: how near a key a press must be to take it
+
+    def __init__(self):
+        self.hold = None      # what a drag on a key remembers
+        self.scrub = None     # (first frame, last frame) while scrubbing
+        self.view = None      # the frozen (curve, first frame, last frame, low, high) while a key is held
+        self.last_press = 0.0
+        self.said = ""
+
+    # ---- what the card shows
+
+    def picture(self, obj, pb, scene):
+        """(its line, its keys, the playhead), all in 0..1, and the channel's name."""
+        fc = self._fc() if self.view is not None else _busiest(obj, pb)
+        if fc is None:
+            return [], [], None, ""
+        n = len(fc.keyframe_points)
+        co = [0.0] * (2 * n)
+        fc.keyframe_points.foreach_get("co", co)
+        xs, ys = co[0::2], co[1::2]
+        if self.view is not None:
+            _fc, a, b, lo, hi = self.view
+        else:
+            a, b = min(xs), max(xs)
+            if b <= a:
+                return [], [], None, ""
+            raw = [fc.evaluate(a + (b - a) * i / 128.0) for i in range(129)]
+            lo, hi = min(min(raw), min(ys)), max(max(raw), max(ys))
+            pad = (hi - lo) * 0.06
+            lo, hi = lo - pad, hi + pad
+        size = hi - lo
+        norm = (lambda v: (v - lo) / size) if size > 1e-6 else (lambda v: 0.5)
+        if self.view is not None:
+            raw = [fc.evaluate(a + (b - a) * i / 128.0) for i in range(129)]
+        line = [(i / 128.0, norm(y)) for i, y in enumerate(raw)]
+        now = scene.frame_current
+        keys = [((x - a) / (b - a), norm(v), abs(x - now) < 0.5) for x, v in zip(xs, ys)] if n <= 150 else []
+        self.shown = (fc.id_data, fc.data_path, fc.array_index, a, b, lo, hi)
+        prop = fc.data_path.rsplit(".", 1)[-1]
+        name = "%s %s" % (_NAMES.get(prop, prop), _AXES[fc.array_index] if fc.array_index < 4 else fc.array_index)
+        return line, keys, (now - a) / (b - a) if a <= now <= b else None, name
+
+    def _fc(self):
+        sh = getattr(self, "shown", None)
+        if sh is None:
+            return None
+        act, path, index = sh[:3]
+        try:
+            for fc in curves.action_fcurves(act) if isinstance(act, bpy.types.Action) else ():
+                if fc.data_path == path and fc.array_index == index:
+                    return fc
+        except Exception:
+            pass
+        obj = rig_of(bpy.context)
+        return next((fc for fc in curves.fcurves(obj) if fc.data_path == path and fc.array_index == index), None) \
+            if obj is not None else None
+
+    def lit(self, keys, mouse, rect, s):
+        """Index of the key to light: the held one, else the one under the mouse."""
+        if self.hold is not None:
+            return self.hold["i"]
+        if mouse is None:
+            return None
+        x0, y0, w, h = rect
+        best, near = None, self.PICK * s
+        for i, (a, b, _here) in enumerate(keys):
+            d = math.hypot(x0 + a * w - mouse[0], y0 + b * h - mouse[1])
+            if d < near:
+                best, near = i, d
+        return best
+
+    def readout(self):
+        """What the card's title says while a key is held or the graph scrubbed (frame and value)."""
+        return self.said
+
+    # ---- the mouse
+
+    def _value_text(self, fc, v):
+        if "rotation_euler" in fc.data_path:
+            return "%.1f°" % math.degrees(v)
+        return "%.3f" % v
+
+    def press(self, context, event, u, v, rect, s):
+        fc = self._fc()
+        sh = getattr(self, "shown", None)
+        if fc is None or sh is None:
+            return
+        _act, _path, _index, a, b, lo, hi = sh
+        x0, y0, w, h = rect
+        n = len(fc.keyframe_points)
+        co = [0.0] * (2 * n)
+        fc.keyframe_points.foreach_get("co", co)
+        size = (hi - lo) or 1.0
+        pick, near = None, self.PICK * s
+        for i in range(n):
+            px = x0 + (co[2 * i] - a) / (b - a) * w
+            py = y0 + (co[2 * i + 1] - lo) / size * h
+            d = math.hypot(px - event.mouse_region_x, py - event.mouse_region_y)
+            if d < near:
+                pick, near = i, d
+        now = time.monotonic()
+        double = now - self.last_press < 0.35
+        self.last_press = now
+        frame = a + max(0.0, min(1.0, u)) * (b - a)
+        obj = rig_of(context)
+        bone = curves.bone_of(fc)
+        if pick is not None and event.alt:
+            f = co[2 * pick]
+            gone = 0
+            for c in curves.bone_fcurves(obj):
+                if curves.bone_of(c) != bone:
+                    continue
+                kp = next((k for k in c.keyframe_points if abs(k.co[0] - f) < 0.5), None)
+                if kp is not None and len(c.keyframe_points) > 1:
+                    c.keyframe_points.remove(kp)
+                    c.update()
+                    gone += 1
+            self._changed(context, obj)
+            self.said = "Deleted the key on frame %d" % round(f) if gone else ""
+            _undo("Delete key")
+            return
+        if pick is None and double:
+            f = round(frame)
+            added = sum(curves.split(c, f) for c in curves.bone_fcurves(obj) if curves.bone_of(c) == bone)
+            self._changed(context, obj)
+            self.said = "Key on frame %d" % f if added else ""
+            _undo("Add key")
+            return
+        if pick is None:
+            self.scrub = (a, b)
+            self._scrub(context, u)
+            return
+        # hold the key: the bone's keys on that frame move in time with it, the shown one also up and down
+        f0 = co[2 * pick]
+        group = []
+        for c in curves.bone_fcurves(obj):
+            if curves.bone_of(c) != bone:
+                continue
+            for j, k in enumerate(c.keyframe_points):
+                if abs(k.co[0] - f0) < 0.5:
+                    group.append((c, j, tuple(k.co), tuple(k.handle_left), tuple(k.handle_right)))
+                    break
+        lo_f, hi_f = -math.inf, math.inf   # it stays between the neighbouring keys of every channel it moves
+        for c, j, _co, _l, _r in group:
+            kps = c.keyframe_points
+            if j > 0:
+                lo_f = max(lo_f, kps[j - 1].co[0] + 1.0)
+            if j < len(kps) - 1:
+                hi_f = min(hi_f, kps[j + 1].co[0] - 1.0)
+        self.view = (fc, a, b, lo, hi)
+        self.hold = {"i": pick, "fc": fc, "group": group, "f0": f0, "v0": co[2 * pick + 1], "u0": u, "v": v,
+                     "range": (lo_f, hi_f), "obj": obj, "gain": 1.0, "anchor": (u, v, 0.0, 0.0),
+                     "last": (0.0, 0.0)}
+        self.said = "Frame %d · %s" % (round(f0), self._value_text(fc, co[2 * pick + 1]))
+
+    def _scrub(self, context, u):
+        a, b = self.scrub
+        f = int(round(a + max(0.0, min(1.0, u)) * (b - a)))
+        if context.scene.frame_current != f:
+            context.scene.frame_current = f
+        self.said = "Frame %d" % f
+
+    def move(self, context, event, u, v):
+        if self.scrub is not None:
+            self._scrub(context, u)
+            return
+        H = self.hold
+        if H is None:
+            return
+        _fc, a, b, lo, hi = self.view
+        # Shift: ten times finer. When it goes down or up the drag carries on from where it is (no jump).
+        gain = 0.1 if event.shift else 1.0
+        if gain != H["gain"]:
+            H["anchor"], H["gain"] = (u, v) + H["last"], gain
+        ua, va, dfa, dva = H["anchor"]
+        df, dv = dfa + (u - ua) * (b - a) * gain, dva + (v - va) * (hi - lo) * gain
+        if event.ctrl:
+            df = 0.0
+        lo_f, hi_f = H["range"]
+        new_f = max(lo_f, min(hi_f, round(H["f0"] + df)))
+        H["last"] = (df, dv)
+        self._apply(H, new_f - H["f0"], dv)
+        self._changed(context, H["obj"])
+        self.said = "Frame %d · %s" % (round(new_f), self._value_text(H["fc"], H["v0"] + dv))
+
+    @staticmethod
+    def _apply(H, df, dv):
+        shown = H["fc"]
+        touched = set()
+        for c, j, co, hl, hr in H["group"]:
+            k = c.keyframe_points[j]
+            dy = dv if c == shown else 0.0
+            k.co = (co[0] + df, co[1] + dy)
+            k.handle_left = (hl[0] + df, hl[1] + dy)
+            k.handle_right = (hr[0] + df, hr[1] + dy)
+            touched.add(c)
+        for c in touched:
+            c.update()
+
+    @staticmethod
+    def _changed(context, obj):
+        """Show the pose for the edited keys. Only tagged: Blender evaluates once per redraw, however many mouse
+        moves came in between (no frame_set per move)."""
+        try:
+            obj.animation_data.action.update_tag()
+            obj.update_tag(refresh={'OBJECT', 'DATA', 'TIME'})
+        except Exception:
+            pass
+
+    def release(self, context, cancel):
+        H, self.hold, self.view, scrub, self.scrub = self.hold, None, None, self.scrub, None
+        if H is not None:
+            if cancel:
+                self._apply(H, 0.0, 0.0)
+                self._changed(context, H["obj"])
+                self.said = ""
+            elif H["last"] != (0.0, 0.0):
+                _undo("Edit key")
+        elif scrub is not None:
+            self.said = ""
+        hud.tag_redraw()
+
+
+def _undo(message):
+    try:
+        bpy.ops.ed.undo_push(message=message)
+    except Exception:
+        pass
+
+
+GRAPH = KeyGraph()
 
 
 def build(B, context):
@@ -528,9 +764,12 @@ def build(B, context):
     B.pages("keys:page", KEYS_PAGES, wm.rigkit_keys_page, lambda v: setattr(wm, "rigkit_keys_page", v))
     if wm.rigkit_keys_page == 'SMOOTH':
         pb = context.active_pose_bone if obj is not None and context.active_object == obj else None
-        B.block(hud.plain(pb.name) if pb is not None else "Keys", 240.0)
-        line, keys, now = _picture(obj, pb, context.scene) if ok and pb is not None else ([], [], None)
-        B.curve(line, keys, now, empty="No keys on this bone" if ok else "Select a rig with keys")
+        line, keys, now, chan = GRAPH.picture(obj, pb, context.scene) if ok and pb is not None else ([], [], None, "")
+        say = GRAPH.readout() if GRAPH.hold is not None or GRAPH.scrub is not None else ""
+        B.block((hud.plain(pb.name) + (" · " + (say or chan) if (say or chan) else "")) if pb is not None else "Keys",
+                240.0)
+        B.curve(line, keys, now, empty="No keys on this bone" if ok else "Select a rig with keys", edit=GRAPH,
+                key="graph:keys")
         B.segmented(*scope)
         B.block("Amount", 170.0)
         B.steppers([("keys:bump", "Bumps", "%d%%" % p.bump, _nudge("bump"))])
@@ -540,7 +779,8 @@ def build(B, context):
         B.switch("keys:over", "Fix overshoot", p.overshoot, _flip("overshoot"))
         B.switch("keys:opt", "Remove spare keys", p.optimize, _flip("optimize"))
         B.buttons([("keys:smooth", "Smooth keys", ("op", "rig_kit.keys_smooth", {}), {"style": "primary"} if ok else no)])
-        B.note(_said["smooth"])
+        B.note(_said["smooth"] or ("Drag a key on the graph: Shift finer, Ctrl only up / down. Double-click adds a "
+                                   "key, Alt-click deletes one." if line else ""))
         return
     if wm.rigkit_keys_page == 'SECTION':
         a, b = section(obj, p) if ok else (0, 0)

@@ -177,6 +177,13 @@ def hud_scale(context):
 _DRAGGED = {"region": 0}   # the view the dock is being dragged in: only that one redraws meanwhile, so it keeps up
 
 
+def _tag_region(context):
+    try:
+        context.area.tag_redraw()
+    except Exception:
+        tag_redraw()
+
+
 def tag_redraw():
     only, found = _DRAGGED["region"], False
     for win in bpy.context.window_manager.windows:
@@ -366,10 +373,13 @@ class Builder:
         h = TALL * self.s
         self.L.add("picture", None, 0.0, self._take(h), self.w, h, path=path, text=empty)
 
-    def curve(self, curve, keys, now, rows=2, empty=""):
-        """A drawn F-curve: curve points are (x, y) in 0..1, keys (x, y, is the current frame), now the playhead's x."""
+    def curve(self, curve, keys, now, rows=2, empty="", edit=None, key=None):
+        """A drawn F-curve: curve points are (x, y) in 0..1, keys (x, y, is the current frame), now the playhead's x.
+        edit: an object that takes the mouse on the graph (see CurveEdit), key: its zone's name."""
         h = (rows * ROW + (rows - 1) * GAP) * self.s
-        self.L.add("curve", None, 0.0, self._take(h), self.w, h, curve=curve, keys=keys, now=now, text=empty)
+        live = edit is not None and bool(curve)
+        self.L.add("curve", key if live else None, 0.0, self._take(h), self.w, h, curve=curve, keys=keys, now=now,
+                   text=empty, edit=edit if live else None)
 
     def listing(self, title, key, rows, w, offset, scroll_action, empty="", cols=2):
         """A block of its own: up to cols columns of three rows. rows: dicts text, note (at the right), on, muted, dot (a
@@ -1302,21 +1312,40 @@ def _d_limb(P, L, it, hot, down):
         P.text_mid(it, it.d["text"], 12.0 * L.s, C["on"] if on else C["soft"])
 
 
+def curve_rect(it, s):
+    """The graph's own area inside a curve item: (x, y, w, h) in region pixels."""
+    return it.x + 14.0 * s, it.y + 13.0 * s, it.w - 28.0 * s, it.h - 26.0 * s
+
+
+MOUSE = {}   # region pointer -> where the mouse is over it (for the hover on an editable graph)
+
+
 def _d_curve(P, L, it, hot, down):
     s = L.s
+    edit = it.d.get("edit")
     P.box(it.x, it.y, it.w, it.h, R_BTN * s, C["well"])
     if not it.d["curve"]:
         P.text_mid(it, fit(it.d["text"], FS * s, it.w - 20.0 * s), FS * s, C["dim"])
         return
-    x0, y0, w, h = it.x + 14.0 * s, it.y + 13.0 * s, it.w - 28.0 * s, it.h - 26.0 * s
+    x0, y0, w, h = curve_rect(it, s)
     for k in (0.0, 0.5, 1.0):
         P.box(x0, y0 + k * h, w, 1.0, 0.0, C["line"])
     if it.d["now"] is not None:
         P.box(x0 + it.d["now"] * w - 0.5, it.y + 5.0 * s, 1.0, it.h - 10.0 * s, 0.0, C["text"])
     P.poly([(x0 + a * w, y0 + b * h) for a, b in it.d["curve"]], C["accent"], 2.0 * s)
+    lit = None
+    if edit is not None:
+        try:
+            m = MOUSE.get(bpy.context.region.as_pointer()) if hot == it.key or down == it.key else None
+        except Exception:
+            m = None
+        lit = edit.lit(it.d["keys"], m, (x0, y0, w, h), s)
     d = 5.5 * s
-    for a, b, here in it.d["keys"]:
-        P.box(x0 + a * w - d, y0 + b * h - d, 2 * d, 2 * d, 0.0, C["text"] if here else C["accent"], diamond=True)
+    for i, (a, b, here) in enumerate(it.d["keys"]):
+        big = d * 1.35 if i == lit else d
+        P.box(x0 + a * w - big, y0 + b * h - big, 2 * big, 2 * big, 0.0,
+              C["text"] if here or i == lit else C["accent"], diamond=True)
+
 
 
 _pictures = {}   # {path: its GPU texture, or None for a file that can't be read}
@@ -1548,9 +1577,11 @@ class Interaction:
         self.over = False
         self.drag = None
         self.size = None   # a corner of the card is held
+        self.edit = None   # (the graph's editor, its rect): an editable graph is held
 
     def down_key(self):
-        return self.active if self.active is not None and (self.drag is not None or self.size is not None or self.over) else None
+        return self.active if self.active is not None and (self.drag is not None or self.size is not None
+                                                           or self.edit is not None or self.over) else None
 
     def press(self, context, event):
         L = build_layout(context)
@@ -1561,7 +1592,14 @@ class Interaction:
         key = hit[1]
         MODS.update(shift=event.shift, ctrl=event.ctrl)
         self.active, self.over, self.drag = key, True, None
-        self.size = None
+        self.size = self.edit = None
+        it = next((i for i in L.items if i.key == key and i.kind == "curve"), None)
+        if it is not None and it.d.get("edit") is not None:
+            rect = curve_rect(it, L.s)
+            self.edit = (it.d["edit"], rect)
+            it.d["edit"].press(context, event, (mx - rect[0]) / rect[2], (my - rect[1]) / rect[3], rect, L.s)
+            tag_redraw()
+            return {'RUNNING_MODAL'}
         if key == "move":
             self.drag = self._grab(context, L, mx, my)
         elif key.startswith("size:"):
@@ -1691,6 +1729,12 @@ class Interaction:
         if event.type not in {'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'}:
             return {'RUNNING_MODAL'}
         mx, my = event.mouse_region_x, event.mouse_region_y
+        MOUSE[_ptr(context.region)] = (mx, my)
+        if self.edit is not None:   # no layout rebuilt per mouse move: the graph's rect is kept from the press
+            edit, rect = self.edit
+            edit.move(context, event, (mx - rect[0]) / rect[2], (my - rect[1]) / rect[3])
+            _tag_region(context)
+            return {'RUNNING_MODAL'}
         d = self.drag
         if d is not None:
             self._drag_to(context, d, mx, my)
@@ -1705,9 +1749,11 @@ class Interaction:
         return {'RUNNING_MODAL'}
 
     def release(self, context, cancel):
-        key, d, over, size = self.active, self.drag, self.over, self.size
-        self.active, self.drag, self.over, self.size = None, None, False, None
-        if size is not None:
+        key, d, over, size, edit = self.active, self.drag, self.over, self.size, self.edit
+        self.active, self.drag, self.over, self.size, self.edit = None, None, False, None, None
+        if edit is not None:
+            edit[0].release(context, cancel)
+        elif size is not None:
             if cancel:
                 context.window_manager.rigkit_card_w = size["was"]
             _SIZING["region"] = _DRAGGED["region"] = 0
@@ -1840,6 +1886,12 @@ class RIGKIT_GT_hud(bpy.types.Gizmo):
             traceback.print_exc()
             hit = None
         key = hit[1] if hit is not None else None
+        try:
+            MOUSE[context.region.as_pointer()] = (location[0], location[1])
+            if key is not None and key.startswith("graph:"):
+                tag_redraw()   # the key under the mouse lights up as it moves over the graph
+        except Exception:
+            pass
         if key != getattr(self, "rk_hot", None):
             self.rk_hot = key
             tag_redraw()
