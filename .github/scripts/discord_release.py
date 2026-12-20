@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import urllib.error
 import urllib.request
 
 YELLOW = 0xF0C945
@@ -62,6 +63,9 @@ def main() -> None:
             "description": notes(body) or "See the release page.",
             "fields": [{"name": "Download", "value": url, "inline": False}],
         }],
+        "components": [{"type": 1, "components": [   # link buttons (style 5): webhooks may send these with with_components
+            {"type": 2, "style": 5, "label": "Download on GitHub", "url": url},
+            {"type": 2, "style": 5, "label": "GitHub page", "url": "https://github.com/zteriox/mastery"}]}],
     }
 
     hook = os.environ.get("DISCORD_WEBHOOK", "").strip()
@@ -69,11 +73,18 @@ def main() -> None:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         print("DISCORD_WEBHOOK not set: printed instead of posting.")
         return
-    req = urllib.request.Request(
-        hook, data=json.dumps(payload).encode("utf-8"), method="POST",
-        headers={"Content-Type": "application/json", "User-Agent": "mastery-release-post/1.0"})
-    with urllib.request.urlopen(req) as resp:
-        print(f"Posted to Discord ({resp.status}).")
+    def send(body, query):
+        req = urllib.request.Request(
+            hook + query, data=json.dumps(body).encode("utf-8"), method="POST",
+            headers={"Content-Type": "application/json", "User-Agent": "mastery-release-post/1.0"})
+        with urllib.request.urlopen(req) as resp:
+            return resp.status
+    try:
+        print(f"Posted to Discord with buttons ({send(payload, '?with_components=true')}).")
+    except urllib.error.HTTPError as error:   # buttons refused: post it without them rather than not at all
+        print(f"Buttons refused ({error.code}: {error.read()[:200]!r}); posting without them.")
+        payload.pop("components")
+        print(f"Posted to Discord ({send(payload, '')}).")
 
 
 if __name__ == "__main__":

@@ -3,18 +3,29 @@ name: Post release to Discord
 on:
   release:
     types: [published]
+  workflow_dispatch:   # post a release again by hand
+    inputs:
+      tag:
+        description: "Release tag, e.g. v0.18.0"
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   post:
-    if: ${{ !github.event.release.prerelease }}
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: .github/scripts
+      - name: Read the release (when posted by hand)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json name,tagName,url,body > release.json
       - name: Post the notes to #releases
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_RELEASES_WEBHOOK }}
@@ -22,4 +33,9 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           RELEASE_URL: ${{ github.event.release.html_url }}
           RELEASE_BODY: ${{ github.event.release.body }}
-        run: python3 .github/scripts/discord_release.py
+        run: |
+          if [ -f release.json ]; then
+            export RELEASE_NAME="$(jq -r .name release.json)" RELEASE_TAG="$(jq -r .tagName release.json)"
+            export RELEASE_URL="$(jq -r .url release.json)" RELEASE_BODY="$(jq -r .body release.json)"
+          fi
+          python3 .github/scripts/discord_release.py
