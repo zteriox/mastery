@@ -4,7 +4,8 @@ Reads from the environment (the workflow sets them):
   DISCORD_WEBHOOK   the #releases webhook URL (unset = print the message instead)
   RELEASE_NAME, RELEASE_TAG, RELEASE_URL, RELEASE_BODY
 
-In the release notes: [no-discord] skips the post, [ping] pings @everyone.
+Every post pings the Updates role (members pick it in #roles).
+In the release notes: [no-discord] skips the post, [ping] pings @everyone too.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import urllib.request
 
 YELLOW = 0xF0C945
 STOP = ("everything from", "everyone whose work", "## install")
+UPDATES_ROLE = "1584284190361387240"  # the Mastery server's Updates role
 LIMIT = 4000  # Discord allows 4096 in an embed description
 
 
@@ -54,8 +56,8 @@ def main() -> None:
 
     payload = {
         "username": "Mastery",
-        "content": "@everyone" if ping else None,
-        "allowed_mentions": {"parse": ["everyone"] if ping else []},
+        "content": f"<@&{UPDATES_ROLE}>" + (" @everyone" if ping else ""),
+        "allowed_mentions": {"parse": ["everyone"] if ping else [], "roles": [UPDATES_ROLE]},
         "embeds": [{
             "title": name,
             "url": url,
