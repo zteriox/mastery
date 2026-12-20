@@ -1587,6 +1587,36 @@ class RIGKIT_OT_controls_remove(_ControlsOp, bpy.types.Operator):
         return {'FINISHED'}
 
 
+class RIGKIT_OT_rig_remove(bpy.types.Operator):
+    """Take this rig out of the scene for good: the armature, its meshes and parts, and their data. Its animation stays in the file"""
+    bl_idname = "rig_kit.rig_remove"
+    bl_label = "Remove Rig"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return rig_of(context) is not None
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event, title="Remove %s from the scene?" % rig_of(context).name,
+                                                     message="The rig and its meshes leave the file. Its animation stays.",
+                                                     confirm_text="Remove", icon='WARNING')
+
+    def execute(self, context):
+        from . import shared
+        obj = rig_of(context)
+        name = obj.name
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        objects, _removed, kept = shared.delete_whole(obj, take_actions=False)
+        hud.tag_redraw()
+        said = "Removed %s: %d object%s" % (name, objects, "" if objects == 1 else "s")
+        if kept:
+            said += "; %d action%s kept with a fake user" % (kept, "" if kept == 1 else "s")
+        self.report({'INFO'}, said)
+        return {'FINISHED'}
+
+
 class RIGKIT_OT_controls_limb(_ControlsOp, bpy.types.Operator):
     """IK on or off for one limb; the animation stays the same"""
     bl_idname = "rig_kit.controls_limb"
@@ -1836,6 +1866,7 @@ def _this_rig(builder, context, obj):
     if has_controls(obj):
         builder.buttons([("ctl:remove", "Back to its own IK" if "rk_took" in obj else "Back to its own" if "rk_switches" in obj else "Remove IK legs" if "rk_own" in obj else "Remove controls",
                     ("op", "rig_kit.controls_remove", {}), {})])
+    builder.buttons([("ctl:delete", "Remove rig", ("op", "rig_kit.rig_remove", {}), {})])
     if props:
         builder.note("Weapon bones: " + ", ".join(props))
 
@@ -1926,7 +1957,7 @@ def build_panel(builder, context):
 
 
 CLASSES = (RIGKIT_OT_controls_add, RIGKIT_OT_controls_mode, RIGKIT_OT_controls_limb, RIGKIT_OT_controls_follow,
-           RIGKIT_OT_controls_head, RIGKIT_OT_controls_option, RIGKIT_OT_controls_remove,
+           RIGKIT_OT_controls_head, RIGKIT_OT_controls_option, RIGKIT_OT_controls_remove, RIGKIT_OT_rig_remove,
            RIGKIT_OT_prop_add, RIGKIT_OT_controls_match)
 _JUMP_HANDLERS = ((bpy.app.handlers.frame_change_post, _look_soon), (bpy.app.handlers.depsgraph_update_post, _look_soon),
                   (bpy.app.handlers.load_post, _on_load_jumps))

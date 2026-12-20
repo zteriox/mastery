@@ -16,7 +16,7 @@ import math
 import bpy
 from mathutils import Matrix, Vector
 
-from . import controls, dock_icons, hud
+from . import controls, dock_icons, hud, shared
 
 CAM_PART, CAM_TARGET, FOV_PART, ROOT_PART = "CamPart", "CamTarget", "FovPart", "RootPart"
 DEFAULT_MM = 1.7851849794387817   # lens 71.4 mm on the 100 mm sensor: Roblox's default 70° field of view
@@ -371,6 +371,34 @@ class RIGKIT_OT_camera_look(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class RIGKIT_OT_camera_remove(bpy.types.Operator):
+    """Take the camera rig out of the scene for good: the rig, its camera, their data and their animation"""
+    bl_idname = "rig_kit.camera_remove"
+    bl_label = "Remove Camera Rig"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return the_camera_rig(context) is not None
+
+    def invoke(self, context, event):
+        rig = the_camera_rig(context)
+        return context.window_manager.invoke_confirm(self, event, title="Remove %s?" % rig.name,
+                                                     message="The rig, its camera and their animation leave the file.",
+                                                     confirm_text="Remove", icon='WARNING')
+
+    def execute(self, context):
+        rig = the_camera_rig(context)
+        name = rig.name
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        objects, actions, _kept = shared.delete_whole(rig, take_actions=True)
+        hud.tag_redraw()
+        self.report({'INFO'}, "Removed %s: %d object%s, %d action%s" % (name, objects, "" if objects == 1 else "s",
+                                                                       actions, "" if actions == 1 else "s"))
+        return {'FINISHED'}
+
+
 _character_items = []
 
 
@@ -421,6 +449,7 @@ def build(builder, context):
         builder.buttons([("cam:look", "Looking through it" if looking else "Look through", ("op", "rig_kit.camera_look", {}),
                           {} if camera_of(rig) else {"disabled": True}),
                          ("cam:add", "Add another", ("op", "rig_kit.camera_add", {}), {})])
+        builder.buttons([("cam:remove", "Remove camera rig", ("op", "rig_kit.camera_remove", {}), {})])
     builder.block("Aim at a face", 240.0)
     builder.buttons([("cam:who", "Face: %s  ▾" % character.name if character else "Pick a character  ▾",
                       ("op", "rig_kit.camera_pick_face", {}), {})])
@@ -435,7 +464,8 @@ def build(builder, context):
                  color="dim")
 
 
-CLASSES = (RIGKIT_OT_camera_add, RIGKIT_OT_camera_face, RIGKIT_OT_camera_look, RIGKIT_OT_camera_pick_face)
+CLASSES = (RIGKIT_OT_camera_add, RIGKIT_OT_camera_face, RIGKIT_OT_camera_look, RIGKIT_OT_camera_remove,
+           RIGKIT_OT_camera_pick_face)
 _WM_PROPS = {
     "rigkit_cam_face": lambda: bpy.props.StringProperty(default=""),
     "rigkit_cam_shot": lambda: bpy.props.EnumProperty(items=[(key, label, "") for key, label, _h, _b in SHOTS], default="CLOSE"),
