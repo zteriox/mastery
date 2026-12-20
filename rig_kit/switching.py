@@ -569,11 +569,14 @@ def _convert(obj, values, tags, start, end, stud_size):
 def _reparent(obj, value, tags, start, end, stud_size):
     """Unparented <-> Parented FK legs: each leg keeps its own keys, on the frames it already had them, and only their
     values change, so the leg is where it was on each of those frames. No key is added on a new frame (in between, a
-    parented leg goes with the torso: that is the point), and a leg without keys gets none. -> most studs a keyed
-    frame moved"""
+    parented leg goes with the torso: that is the point), and a leg without keys gets none. Only a switch from
+    mid-clip keys a keyed leg on its switch frame (else it jumps there) and the frame before (so the frames before
+    don't move). -> most studs a keyed frame moved"""
     scene, channelbag = bpy.context.scene, curves.channelbag(obj)
     limbs = limbs_of(obj)
     legs = [fk_name(obj, limbs[tag][0]) for tag in tags]
+    span = curves.key_range(curves.bone_fcurves(obj))
+    seam = {start, start - 1} if span is not None and span[0] < start - 0.01 else {start}
     keyed = {}
     for name in legs:
         pose_bone = obj.pose.bones[name]
@@ -581,6 +584,8 @@ def _reparent(obj, value, tags, start, end, stud_size):
         found = [channelbag.fcurves.find(path, index=index) for path, index in paths]
         frames = sorted({round(point.co.x) for fcurve in found if fcurve is not None for point in fcurve.keyframe_points
                          if start - 0.01 <= point.co.x <= end + 0.01})
+        if any(fcurve is not None and len(fcurve.keyframe_points) for fcurve in found):
+            frames = sorted(set(frames) | seam)
         if frames:
             keyed[name] = (paths, frames)
     every = sorted({frame for _paths, frames in keyed.values() for frame in frames})
@@ -608,7 +613,8 @@ def _reparent(obj, value, tags, start, end, stud_size):
         group = channelbag.groups.get(name) or channelbag.groups.new(name)
         for channel, (path, index) in enumerate(paths):
             fcurve = channelbag.fcurves.find(path, index=index)
-            values = {frame: new[name][frame][channel] for frame in frames}
+            # latest first: the switch frame's new key bends the curve before it, so the frame before is then keyed
+            values = {frame: new[name][frame][channel] for frame in reversed(frames)}
             if fcurve is None:   # a channel the leg never needed (its place, mostly): keyed on the leg's own frames only
                 if all(abs(v - values[frames[0]]) < 1e-6 for v in values.values()) and abs(values[frames[0]] - getattr(obj.pose.bones[name], path.rsplit(".", 1)[1])[index]) < 1e-6:
                     continue

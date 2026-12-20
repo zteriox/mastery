@@ -33,6 +33,16 @@ local CARD_TIME, CLOSE_TIME = 0.28, 0.22 -- a card fades and slides in from its 
 local FADE_M = 16 -- room round the card in its fade, for its notch
 local GRIP, MIN_W = 18, 180 -- a card's corner that resizes it; the narrowest a card is asked to be
 local QUICK = TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out) -- tiles rise and settle softly
+-- the dock folded to one tool (zter, 2026-12-20; rig_kit/hud.py fold(): change both): the tile at its end
+local FOLD_SLOT = 32
+local LOGO_SLOT = 62 -- folded, the logo is the whole dock: this long (SLOT_H square, its gaps)
+local FOLD_ICON = { { { 9, 5 }, { 16, 12 }, { 9, 19 } } } -- folded: one arrow along it, opens it out
+local UNFOLD_ICON = { { { 15, 5 }, { 8, 12 }, { 15, 19 } } } -- open: the arrow back, folds it up
+-- the logo's tile (Draco / zter, 2026-12-20): the open tool in every theme, and a folded dock's arrow is the logo
+local YELLOW, DARK = Color3.fromHex("#f0c945"), Color3.fromHex("#1a1a1a")
+local LOGO = "rbxassetid://126257493034151" -- logo/mastery-icon-32.png, the toolbar button's
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
 
 type Box = { x: number, y: number, w: number, h: number }
 type Place = { box: Box, k: number, long: number, turn: number }
@@ -73,6 +83,9 @@ function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) ->
 	self.cardW = tonumber(setting("CardW", 0)) or 0 -- how wide a corner made the cards (inside); 0: their own width
 	self.sizing = nil :: any -- a corner being held
 	self.glide = false -- the next layout moves the blocks smoothly
+	self.folded = setting("DockFolded", false) == true -- the dock down to one tool
+	self.pick = tostring(setting("DockPick", "")) -- …which one, when none is open
+	self.fold = { target = if self.folded then 1 else 0, off = 0, vel = 0, start = -1e9 } -- how folded, on the dock's spring
 
 	local root = holder(gui, "Root")
 	root.Size = UDim2.fromScale(1, 1)
@@ -91,7 +104,7 @@ function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) ->
 	dock.Parent = root
 	self.dock = dock
 	self.plate = self:_plate(dock, 15, C.bg) -- what is seen of it, and what turns
-	UI.stroke(self.plate, C.line)
+	self.plateStroke = UI.stroke(self.plate, C.line)
 	self.dockScale = Instance.new("UIScale") -- narrow views get a smaller dock
 	self.dockScale.Parent = dock
 
@@ -203,8 +216,81 @@ function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) ->
 		return self.scale.Scale
 	end
 
+	local foldButton = Instance.new("TextButton") -- the dock's end: fold it up, open it out
+	foldButton.Name = "Fold"
+	foldButton.Text = ""
+	foldButton.AutoButtonColor = false
+	foldButton.BackgroundTransparency = 1
+	foldButton.BorderSizePixel = 0
+	foldButton.ZIndex = 2
+	foldButton.Parent = dock
+	self.foldPlate = self:_plate(foldButton, 8, C.btn)
+	self.foldPlate.BackgroundTransparency = 1
+	self.foldButton = foldButton
+	local logo = Instance.new("ImageLabel")
+	logo.Name = "Logo"
+	logo.BackgroundTransparency = 1
+	logo.Image = LOGO
+	logo.AnchorPoint = Vector2.new(0.5, 0.5)
+	logo.Position = UDim2.fromScale(0.5, 0.5)
+	logo.Size = UDim2.fromOffset(26, 26)
+	logo.ZIndex = 3
+	logo.Parent = foldButton
+	self.foldLogo = logo
+	self.foldIcons = {}
+	for name, strokes in pairs({ fold = FOLD_ICON, unfold = UNFOLD_ICON, foldUp = FOLD_ICON, unfoldUp = UNFOLD_ICON }) do
+		local icon = holder(foldButton, name)
+		icon.AnchorPoint = Vector2.new(0.5, 0.5)
+		icon.Position = UDim2.fromScale(0.5, 0.5)
+		icon.Size = UDim2.fromOffset(18, 18)
+		icon.ZIndex = 2
+		if name:sub(-2) == "Up" then -- a standing dock: the arrows point along it
+			local turned = {}
+			for _, stroke in ipairs(strokes) do
+				local line = {}
+				for _, point in ipairs(stroke) do
+					table.insert(line, { point[2], point[1] })
+				end
+				table.insert(turned, line)
+			end
+			strokes = turned
+		end
+		self.foldIcons[name] = { holder = icon, paint = UI.icon(icon, strokes, C.btnText, 1.7) }
+	end
+	foldButton.MouseEnter:Connect(function()
+		self.foldHot = true
+		self:_draw(true)
+	end)
+	foldButton.MouseLeave:Connect(function()
+		self.foldHot = false
+		self:_draw(true)
+	end)
+	foldButton.Activated:Connect(function()
+		if self.logoClicked and os.clock() - self.logoClicked < 0.3 then
+			return -- the logo's press already opened it
+		end
+		local wasFolded = self.folded
+		self:setFolded(not wasFolded)
+		self.peek = wasFolded -- opened out by its logo: a click on the background folds it again
+		if wasFolded then
+			self:_reopen()
+		end
+	end)
+	UserInputService.InputBegan:Connect(function(input) -- a click off a folded dock and its card closes the tool
+		if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.MouseButton2)
+			and ((self.folded and self.openId ~= "") or self.peek) and not self:_over(input.Position) then
+			if self.openId ~= "" then
+				self:open("")
+			end
+			if self.peek then
+				self:setFolded(true) -- opened by its arrow: back to one tile
+			end
+		end
+	end)
+
 	self:_drag(dock)
 	self:_drag(face)
+	self:_drag(foldButton)
 	self.gui = gui
 	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
 		UI.closeMenus()
@@ -345,6 +431,9 @@ function Hud:_drag(handle: GuiObject)
 		if handle == self.face and (input.Position.Y - handle.AbsolutePosition.Y) / self:_s() > PAD_T + 36 then
 			return
 		end
+		if handle == self.foldButton and not self.folded then
+			return -- the arrow: a click only; folded, the logo is held to move the dock
+		end
 		for _, tool in ipairs(self.tools) do
 			local box = tool.pageBox
 			if (tool.hot and handle == self.dock) or (handle == self.face and box and tool.id == self.openId
@@ -361,9 +450,13 @@ function Hud:_drag(handle: GuiObject)
 		sheet.Size = UDim2.fromScale(1, 1)
 		sheet.ZIndex = 20
 		sheet.Parent = self.root
-		sheet.InputChanged:Connect(function(moved)
-			if moved.UserInputType == Enum.UserInputType.MouseMovement then
-				self:_dragTo(drag, self:_mouse(moved.Position))
+		local pressedAt, moved = input.Position, false
+		sheet.InputChanged:Connect(function(change)
+			if change.UserInputType == Enum.UserInputType.MouseMovement then
+				moved = moved or (change.Position - pressedAt).Magnitude > 4
+				if moved or handle ~= self.foldButton then
+					self:_dragTo(drag, self:_mouse(change.Position))
+				end
 			end
 		end)
 		local function stop()
@@ -371,6 +464,12 @@ function Hud:_drag(handle: GuiObject)
 				sheet:Destroy()
 				self.dragging = false
 				self:_settle()
+				if handle == self.foldButton and not moved and self.folded then
+					self.logoClicked = os.clock()
+					self:setFolded(false) -- a click on the logo, not a drag: the dock opens out
+					self.peek = true
+					self:_reopen()
+				end
 			end
 		end
 		sheet.InputEnded:Connect(function(up)
@@ -533,9 +632,9 @@ function Hud:_place(): Place
 	local function within(value: number, size: number, view: number): number
 		return math.clamp(value, margin, math.max(margin, view - margin - size))
 	end
-	local long, group = 20 - SLOT_GAP, nil
-	for _, tool in ipairs(self.tools) do
-		long += SLOT + SLOT_GAP + (if group and tool.group ~= group then SPLIT else 0)
+	local long, group, folded = 20 + self:_foldSlot(), nil, self:_folded()
+	for _, tool in ipairs(self.tools) do -- folding: the tools going away take less of it
+		long += (SLOT + SLOT_GAP) * self:_weight(tool, folded) + (if group and tool.group ~= group then SPLIT * (1 - folded) else 0)
 		group = tool.group
 	end
 	local standing, left = self.side ~= "", self.side == "L"
@@ -617,15 +716,28 @@ function Hud:_run(seconds: number)
 			if swing and os.clock() - swing.start >= STILL then
 				self.swing = nil
 			end
+			if self.folding and os.clock() - self.fold.start >= STILL then
+				self.folding = false
+			end
 			if os.clock() >= self.until_ then
 				break
 			end
-			self:_draw(false)
+			if self.folding then
+				self:layout() -- the dock's length changes while it folds: place it again every frame
+			else
+				self:_draw(false)
+			end
 			RunService.Heartbeat:Wait()
 		end
 		self.running = false
+		local folded = self.folding
+		self.folding = false
 		if self.gui.Parent then
-			self:_draw(false)
+			if folded then
+				self:layout()
+			else
+				self:_draw(false)
+			end
 		end
 	end)
 end
@@ -646,10 +758,122 @@ function Hud:_settle()
 	end)
 end
 
+-- 0 open .. 1 folded to one tool, on its way there.
+function Hud:_folded(): number
+	local fold = self.fold
+	return math.clamp(fold.target + (spring(fold.off, fold.vel, os.clock() - fold.start)), 0, 1)
+end
+
+-- The one tool a folded dock shows: the open one, else the one last used or scrolled to.
+function Hud:shownTool(): string
+	for _, id in ipairs({ self.openId, self.pick }) do
+		for _, tool in ipairs(self.tools) do
+			if tool.id == id and id ~= "" then
+				return id
+			end
+		end
+	end
+	return if self.tools[1] then self.tools[1].id else ""
+end
+
+-- How much of its place on the dock a tool takes: 1, or less while it folds away.
+function Hud:_weight(_tool: any, folded: number): number
+	return 1 - folded -- folded, the dock is the logo alone: every tool goes
+end
+
+-- How long the fold tile's place is now: the arrow's, growing to the logo's as the dock folds.
+function Hud:_foldSlot(): number
+	return FOLD_SLOT + self:_folded() * (LOGO_SLOT - FOLD_SLOT)
+end
+
+-- Fold the dock down to the tool in use, or open it out again: it glides there.
+function Hud:setFolded(folded: boolean)
+	local now, fold = os.clock(), self.fold
+	local offset, velocity = spring(fold.off, fold.vel, now - fold.start)
+	local target = if folded then 1 else 0
+	if folded and self.openId ~= "" then
+		self:open("") -- folded, no tool is open
+	end
+	self.fold = { target = target, off = fold.target + offset - target, vel = velocity, start = now }
+	self.folded = folded
+	self.peek = false
+	self:_saveLater("DockFolded", folded)
+	self.folding = true
+	self:layout()
+	self:_run(STILL)
+end
+
+-- Opened out from the logo: the tool that was open before the dock folded comes back.
+function Hud:_reopen()
+	if self.openId == "" and self.pick ~= "" then
+		for _, tool in ipairs(self.tools) do
+			if tool.id == self.pick then
+				self:open(self.pick)
+				return
+			end
+		end
+	end
+end
+
+-- The wheel over a folded dock: the next or previous tool (opened, if one is open).
+function Hud:scrollTool(way: number)
+	local count = #self.tools
+	if count == 0 then
+		return
+	end
+	local now, at = self:shownTool(), 1
+	for i, tool in ipairs(self.tools) do
+		if tool.id == now then
+			at = i
+		end
+	end
+	self.pick = self.tools[(at - 1 + way) % count + 1].id
+	self:_saveLater("DockPick", self.pick)
+	if self.openId ~= "" then
+		self:open(self.pick)
+	else
+		self:layout(true)
+	end
+end
+
+-- A setting saved once the dock is still: every save stops Studio for a moment.
+function Hud:_saveLater(name: string, value: any)
+	self.later = self.later or {}
+	local mine = {}
+	self.later[name] = mine
+	task.delay(STILL + 0.1, function()
+		if self.later[name] == mine then
+			self.save(name, value)
+		end
+	end)
+end
+
+-- Whether the mouse is on the dock, its card or a menu of theirs.
+function Hud:_over(position: Vector3): boolean
+	for _, object in ipairs(CoreGui:GetGuiObjectsAtPosition(position.X, position.Y)) do
+		if object:IsDescendantOf(self.root) and (object:IsA("GuiButton") or object.BackgroundTransparency < 1) then
+			local shown, inst: Instance? = true, object
+			while inst and inst ~= self.root do
+				if inst:IsA("GuiObject") and not inst.Visible then
+					shown = false
+				end
+				inst = inst.Parent
+			end
+			if shown then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 function Hud:reset()
 	self.x, self.y, self.side = 0, 0, ""
 	self.cardW = 0
 	self.save("CardW", 0)
+	if self.folded then
+		self:setFolded(false)
+	end
 	self:setSize(1)
 	self:layout()
 	self:_settle()
@@ -685,7 +909,7 @@ function Hud:tool(id: string, name: string, icon: any, group: number)
 	bigIcon.Size = UDim2.fromOffset(27, 27)
 	bigIcon.ZIndex = 2
 	bigIcon.Visible = false
-	UI.icon(bigIcon, icon, C.mainText, 2)
+	UI.icon(bigIcon, icon, DARK, 2)
 	local label = Instance.new("TextLabel") -- its name, always there
 	label.Name = "Label"
 	label.BackgroundTransparency = 1
@@ -719,6 +943,13 @@ function Hud:tool(id: string, name: string, icon: any, group: number)
 	end)
 	button.Activated:Connect(function()
 		self:say("")
+		if self.folded then -- on a folded dock its tile opens the dock out too, until a click on the background
+			self:setFolded(false)
+			self.peek = true
+			if self.openId == id then
+				return
+			end
+		end
 		self:open(if self.openId == id then "" else id)
 	end)
 	return entry
@@ -809,6 +1040,10 @@ function Hud:open(id: string)
 	end
 	UI.closeMenus()
 	self.openId = id
+	if id ~= "" then
+		self.pick = id -- a folded dock shows the tool last used
+		self:_saveLater("DockPick", id)
+	end
 	self.leanNow = true -- the new tile rises on its side at once
 	self.tip.Visible = false
 	self.toast.Visible = false
@@ -872,19 +1107,25 @@ end
 function Hud:_tiles(quick: boolean, turn: number?, lean: number?)
 	local alongDock, group = 10, nil
 	local tipped = false
-	for i, tool in ipairs(self.tools) do
+	local folded = self:_folded()
+	local shownId = self:shownTool()
+	for _, tool in ipairs(self.tools) do
 		if group and tool.group ~= group then
-			alongDock += SPLIT
+			alongDock += SPLIT * (1 - folded)
 		end
 		group = tool.group
+		local weight = self:_weight(tool, folded)
+		-- folding away: it slides in under its neighbour, and is gone before it is under it
+		tool.button.Visible = weight > 0.35
+		tool.button.Active = weight > 0.5
 		local isOpen = tool.id == self.openId
 		local size, across = if isOpen then OPEN_W else SLOT, if isOpen then OPEN_H else SLOT_H
 		local outward = 8 + (if isOpen then RISE elseif tool.hot and not self.dragging then 3 else 0)
 		local farSide = DOCK_H - outward - across
-		local along = alongDock + (SLOT - size) / 2
+		local along = alongDock + (SLOT * weight - size) / 2
 		local tileBox: Box
 		if turn and lean then
-			local x, y = spotAt(turn, 1, Vector2.new(alongDock + SLOT / 2 - self.placed.long / 2, lean * (outward + across / 2 - DOCK_H / 2)))
+			local x, y = spotAt(turn, 1, Vector2.new(alongDock + SLOT * weight / 2 - self.placed.long / 2, lean * (outward + across / 2 - DOCK_H / 2)))
 			tileBox = { x = x - size / 2, y = y - across / 2, w = size, h = across }
 		elseif self.side ~= "" then
 			tileBox = { x = if self.side == "L" then outward else farSide, y = along, w = across, h = size }
@@ -893,17 +1134,40 @@ function Hud:_tiles(quick: boolean, turn: number?, lean: number?)
 		end
 		tool.plate.Rotation = (turn or 0) * 90
 		-- its face fades from one look to the next, so a tool that closes settles back softly
-		go(tool.plate, quick and not turn, { BackgroundColor3 = if isOpen then C.main else C.btn,
+		go(tool.plate, quick and not turn, { BackgroundColor3 = if isOpen then YELLOW else C.btn,
 			BackgroundTransparency = if isOpen or (tool.hot and not self.dragging) then 0 else 1 })
-		tool.button.ZIndex = if isOpen then 3 else 2
+		tool.button.ZIndex = if isOpen then 4 elseif tool.id == shownId then 3 else 2
 		tool.pic.Visible, tool.big.Visible = not isOpen, isOpen
 		tool.paint(if tool.hot and not self.dragging then C.text else C.btnText)
-		go(tool.label, quick and not turn, { TextColor3 = if isOpen then C.mainText elseif tool.hot and not self.dragging then C.text else C.btnText })
-		go(tool.button, quick and not turn, { Position = UDim2.fromOffset(tileBox.x, tileBox.y), Size = UDim2.fromOffset(tileBox.w, tileBox.h) })
-		tool.centre = alongDock + SLOT / 2
-		alongDock += SLOT + (if i < #self.tools then SLOT_GAP else 0)
+		go(tool.label, quick and not turn, { TextColor3 = if isOpen then DARK elseif tool.hot and not self.dragging then C.text else C.btnText })
+		go(tool.button, quick and not turn and not self.folding, { Position = UDim2.fromOffset(tileBox.x, tileBox.y), Size = UDim2.fromOffset(tileBox.w, tileBox.h) })
+		tool.centre = alongDock + SLOT * weight / 2
+		alongDock += (SLOT + SLOT_GAP) * weight
 	end
 	self.tip.Visible = tipped -- the names are on the tiles now
+	-- the fold tile, at the dock's end
+	local foldAlong, foldAcross, standingNow = self:_foldSlot() - 4, SLOT_H, (turn ~= nil and turn > 0.5) or (turn == nil and self.side ~= "")
+	self.plate.BackgroundTransparency = folded -- the dock's own plate goes: only the logo is left
+	self.plateStroke.Transparency = folded
+	local foldBox: Box
+	if turn and lean then
+		local x, y = spotAt(turn, 1, Vector2.new(alongDock + foldAlong / 2 - self.placed.long / 2, lean * (8 + foldAcross / 2 - DOCK_H / 2)))
+		foldBox = { x = x - foldAlong / 2, y = y - foldAcross / 2, w = foldAlong, h = foldAcross }
+	elseif self.side ~= "" then
+		foldBox = { x = if self.side == "L" then 8 else DOCK_H - 8 - foldAcross, y = alongDock, w = foldAcross, h = foldAlong }
+	else
+		foldBox = { x = alongDock, y = if self.down then 8 else DOCK_H - 8 - foldAcross, w = foldAlong, h = foldAcross }
+	end
+	self.foldButton.Position, self.foldButton.Size = UDim2.fromOffset(foldBox.x, foldBox.y), UDim2.fromOffset(foldBox.w, foldBox.h)
+	self.foldPlate.Rotation = (turn or 0) * 90
+	go(self.foldPlate, quick and not turn, { BackgroundTransparency = if self.foldHot and not self.dragging then 0 else 1 })
+	self.foldLogo.Visible = self.folded
+	self.foldLogo.Size = UDim2.fromScale(if self.foldHot then 1 else 0.96, if self.foldHot then 1 else 0.96)
+	self.foldLogo.SizeConstraint = if standingNow then Enum.SizeConstraint.RelativeXX else Enum.SizeConstraint.RelativeYY
+	for name, icon in pairs(self.foldIcons) do
+		icon.holder.Visible = not self.folded and name == "unfold" .. (if standingNow then "Up" else "")
+		icon.paint(if self.foldHot and not self.dragging then C.text else C.btnText)
+	end
 end
 
 -- Put the dock, its tiles and its card where they are right now. quick: the open tool or the hovered one just changed.

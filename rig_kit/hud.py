@@ -621,9 +621,96 @@ def _animate(seconds):
         bpy.app.timers.register(_anim_tick, first_interval=0.0)
 
 
+FOLD_SLOT = 30.0   # the fold / unfold tile at the dock's end, along it
+LOGO_SLOT = 56.0   # …folded, the logo is the whole dock: this long (SLOT_H square, its gaps)
+
+
+def _fold_slot():
+    """How long the fold tile's place is now: the arrow's, growing to the logo's as the dock folds."""
+    return FOLD_SLOT + folded_by() * (LOGO_SLOT - FOLD_SLOT)
+FOLD_ICON = [[(9, 5), (16, 12), (9, 19)]]     # folded: one arrow along it, opens it out
+UNFOLD_ICON = [[(15, 5), (8, 12), (15, 19)]]   # open: the arrow back, folds it up
+_FOLD = {"target": 0.0, "off": 0.0, "vel": 0.0, "start": -1e9}   # how folded the dock is, on the dock's spring
+_PEEK = {"on": False}   # opened out from folded by its arrow: a click on the background folds it again
+
+
+def folded_by():
+    """0 open .. 1 folded to one tool, on its way there."""
+    offset = _spring(_FOLD["off"], _FOLD["vel"], time.perf_counter() - _FOLD["start"])[0]
+    return max(0.0, min(1.0, _FOLD["target"] + offset))
+
+
+def fold(context, folded):
+    """Fold the dock down to the Mastery logo (its tool closes), or open it out again: it glides there."""
+    wm, now = context.window_manager, time.perf_counter()
+    offset, velocity = _spring(_FOLD["off"], _FOLD["vel"], now - _FOLD["start"])
+    target = 1.0 if folded else 0.0
+    if MOVES:
+        _FOLD.update(off=_FOLD["target"] + offset - target, vel=velocity, start=now, target=target)
+        _animate(STILL)
+    else:
+        _FOLD.update(off=0.0, vel=0.0, start=-1e9, target=target)
+    if folded and wm.rigkit_tab:
+        _set_tab(wm, wm.rigkit_tab)
+    wm.rigkit_hud_folded = folded
+    _PEEK["on"] = False
+    _keep_card_w(context)
+    tag_redraw()
+
+
+def _open_tab(wm, panel_id):
+    """A tool's tile: on a folded dock it also opens the dock out, until a click on the background."""
+    if wm.rigkit_hud_folded:
+        peek(bpy.context)
+        if wm.rigkit_tab == panel_id:
+            return
+    _set_tab(wm, panel_id)
+
+
+def peek(context):
+    """The logo on a folded dock: open it out, with the tool that was open before it folded, until a click on the
+    background folds it again."""
+    wm = context.window_manager
+    fold(context, False)
+    _PEEK["on"] = True
+    if not wm.rigkit_tab and panel(wm.rigkit_hud_pick) is not None:
+        _set_tab(wm, wm.rigkit_hud_pick)
+
+
+def shown_tool(wm):
+    """The one tool a folded dock shows: the open one, else the one last used or scrolled to."""
+    for panel_id in (wm.rigkit_tab, wm.rigkit_hud_pick):
+        if panel(panel_id) is not None:
+            return panel_id
+    return PANELS[0]["id"] if PANELS else ""
+
+
+def _slots(wm):
+    """[(panel, how much of its place it takes: 1, or less while it folds away)], and how much of each split is left."""
+    left = 1.0 - folded_by()   # folded, the dock is the logo alone: every tool goes
+    return [(entry, left) for entry in PANELS], left
+
+
+def scroll_tool(context, way):
+    """The wheel over a folded dock: the next or previous tool (opened, if one is open)."""
+    wm = context.window_manager
+    ids = [entry["id"] for entry in PANELS]
+    if not ids:
+        return
+    now = shown_tool(wm)
+    pick = ids[(ids.index(now) + way) % len(ids)] if now in ids else ids[0]
+    wm.rigkit_hud_pick = pick
+    if wm.rigkit_tab:
+        _set_tab(wm, pick)
+    _keep_card_w(context)
+    tag_redraw()
+
+
 def _set_tab(wm, panel_id):
     """Open this tool, or close it if it is open."""
     wm.rigkit_tab = "" if wm.rigkit_tab == panel_id else panel_id
+    if wm.rigkit_tab:
+        wm.rigkit_hud_pick = panel_id   # a folded dock shows the tool last used
     if MOVES:
         now = time.perf_counter()
         _ANIM["start"] = _ANIM["card"] = now
@@ -680,10 +767,12 @@ class _Place:
         wm = context.window_manager
         scale = self.s = hud_scale(context)
         left, bottom, right, top = self.rect = visible_rect(area, region)
-        margin, tool_count, side = 4.0 * scale, len(PANELS), wm.rigkit_hud_side
+        margin, side = 4.0 * scale, wm.rigkit_hud_side
         starts = {next((entry["id"] for entry in PANELS if entry["order"] >= order), None) for order in GROUPS}
         self.starts = {entry["id"] for entry in PANELS[1:] if entry["id"] in starts}
-        length = self.long = 20.0 + tool_count * SLOT + max(0, tool_count - 1) * SLOT_GAP + len(self.starts) * SPLIT
+        self.slots, self.split_left = _slots(wm)   # folding: the tools going away take less of the dock
+        length = self.long = 20.0 + sum(weight * (SLOT + SLOT_GAP) for _entry, weight in self.slots) \
+            + len(self.starts) * SPLIT * self.split_left + _fold_slot()
         along, across = (top - bottom, right - left) if side else (right - left, top - bottom)
         dock_scale = self.k = scale * max(0.3, min(1.0, (along - 2.0 * margin) / (length * scale),
                                                    (across - 2.0 * margin) / ((DOCK_H + RISE) * scale)))
@@ -794,20 +883,26 @@ def build_layout(context, area=None, region=None):
             layout.way = (0, -1)
 
     first_dock_item, along, open_middle = len(layout.items), 10.0 * dock_scale, 0.0   # along: from its left or its top
-    for entry in PANELS:
+    for entry, weight in place.slots:
         if entry["id"] in starts:
-            middle = along + (SPLIT - SLOT_GAP) * 0.5 * dock_scale
-            if side:
-                layout.add("split", None, x + 16.0 * dock_scale, y + dock_height - middle, 30.0 * dock_scale, 1.0)
-            else:
-                layout.add("split", None, x + middle, y + 16.0 * dock_scale, 1.0, 30.0 * dock_scale)
-            along += SPLIT * dock_scale
+            split = place.split_left
+            if split > 0.01:
+                middle = along + (SPLIT - SLOT_GAP) * 0.5 * split * dock_scale
+                if side:
+                    layout.add("split", None, x + 16.0 * dock_scale, y + dock_height - middle, 30.0 * dock_scale, 1.0, fade=split)
+                else:
+                    layout.add("split", None, x + middle, y + 16.0 * dock_scale, 1.0, 30.0 * dock_scale, fade=split)
+            along += SPLIT * split * dock_scale
+        if weight < 0.01:   # folded away
+            continue
         is_open = wm.rigkit_tab == entry["id"]
         if is_open:
             tile_along, tile_across, tile_out = OPEN_W * dock_scale, OPEN_H * dock_scale, (8.0 + RISE) * dock_scale
         else:
             tile_along, tile_across, tile_out = SLOT * dock_scale, SLOT_H * dock_scale, 8.0 * dock_scale
-        middle = along + SLOT * 0.5 * dock_scale
+        shrink = 0.4 + 0.6 * weight   # a tile folding away shrinks as it slides in under its neighbour
+        tile_along, tile_across, tile_out = tile_along * shrink, tile_across * shrink, tile_out + (1.0 - shrink) * SLOT_H * 0.5 * dock_scale
+        middle = along + SLOT * 0.5 * weight * dock_scale
         if side:
             tile_width, tile_height = tile_across, tile_along
             tile_y = y + dock_height - middle - tile_along * 0.5
@@ -817,10 +912,24 @@ def build_layout(context, area=None, region=None):
             tile_y = y + dock_height - tile_out - tile_height if layout.down else y + tile_out
         if is_open:
             open_middle = y + dock_height - middle if side else x + middle
-        layout.add("tab", "tab:" + entry["id"], tile_x, tile_y, tile_width, tile_height,
-                   (lambda panel_id=entry["id"]: _set_tab(wm, panel_id)),
-                   on=is_open, icon=entry["icon"], text=entry["short"], k=dock_scale)
-        along += (SLOT + SLOT_GAP) * dock_scale
+        layout.add("tab", "tab:" + entry["id"] if weight > 0.5 else None, tile_x, tile_y, tile_width, tile_height,
+                   (lambda panel_id=entry["id"]: _open_tab(wm, panel_id)),
+                   on=is_open, icon=entry["icon"], text=entry["short"] if weight > 0.95 else "", k=dock_scale * shrink, fade=weight)
+        along += (SLOT + SLOT_GAP) * weight * dock_scale
+    is_folded = wm.rigkit_hud_folded   # the end of the dock: fold it up / open it out; folded, the logo is all of it
+    fold_along, fold_across = (_fold_slot() - 4.0) * dock_scale, SLOT_H * dock_scale
+    middle = along + (_fold_slot() - 4.0) * 0.5 * dock_scale
+    layout.items[0].d["fade"] = 1.0 - folded_by()   # the dock's own plate goes: only the logo is left
+    if side:
+        fold_x = x + 8.0 * dock_scale if side == 'L' else x + dock_width - 8.0 * dock_scale - fold_across
+        fold_box = (fold_x, y + dock_height - middle - fold_along * 0.5, fold_across, fold_along)
+    else:
+        fold_box = (x + middle - fold_along * 0.5,
+                    y + dock_height - 8.0 * dock_scale - fold_across if layout.down else y + 8.0 * dock_scale, fold_along, fold_across)
+    layout.add("fold", "fold", *fold_box, (lambda: peek(bpy.context) if is_folded else fold(bpy.context, True)),
+               icon=UNFOLD_ICON if not is_folded else FOLD_ICON, k=dock_scale, side=side, logo=is_folded)
+    # what folds away goes under what stays: drawn first
+    layout.items[first_dock_item:] = sorted(layout.items[first_dock_item:], key=lambda item: item.d.get("fade", 1.0))
     # the open tile overlaps its neighbours by a pixel: it wins the click there
     layout.zones.sort(key=lambda zone: zone.key == "tab:" + wm.rigkit_tab)
     way = layout.way[0] + layout.way[1]
@@ -1343,13 +1452,14 @@ def _d_tab(painter, layout, item, hot, down):
         painter.shift(layout.way, -closing * RISE * dock_scale)
         alpha = painter.alpha
         painter.alpha = alpha * closing
-        painter.box(item.x, item.y, item.w, item.h, 10.0 * dock_scale, C["accent"], turn=turn)
+        painter.box(item.x, item.y, item.w, item.h, 10.0 * dock_scale, MASTERY_YELLOW, turn=turn)
         painter.alpha = alpha
         painter.shift(layout.way, -closing * RISE * dock_scale)
     if item.d["on"]:
         painter.shift(layout.way, -(1.0 - _anim()) * RISE * dock_scale)
-        painter.box(item.x, item.y, item.w, item.h, 10.0 * dock_scale, C["accent_hot"] if state != "idle" else C["accent"], turn=turn)
-        size, color, line_width = 27.0 * dock_scale, C["on"], 2.0 * dock_scale
+        painter.box(item.x, item.y, item.w, item.h, 10.0 * dock_scale,
+                    _mix(MASTERY_YELLOW, (1.0, 1.0, 1.0, 1.0), 0.15) if state != "idle" else MASTERY_YELLOW, turn=turn)
+        size, color, line_width = 27.0 * dock_scale, MASTERY_DARK, 2.0 * dock_scale
     else:
         if state != "idle":
             painter.shift(layout.way, 3.0 * dock_scale)
@@ -1359,8 +1469,29 @@ def _d_tab(painter, layout, item, hot, down):
     name_size = 10.5 * dock_scale   # its name, under the icon
     name = fit(item.d["text"], name_size, item.w - 4.0 * dock_scale)
     painter.text(round(item.x + (item.w - text_w(name, name_size)) * 0.5), round(item.y + 8.0 * dock_scale), name, name_size,
-           C["on"] if item.d["on"] else color)
+           MASTERY_DARK if item.d["on"] else color)
     painter.shift()
+
+
+MASTERY_YELLOW, MASTERY_DARK = _hex("#f0c945"), _hex("#1a1a1a")   # the logo's tile: the open tool in every theme
+LOGO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "mastery-icon-256.png")
+
+
+def _d_fold(painter, layout, item, hot, down):
+    dock_scale, state, turn = item.d["k"], _state(item, hot, down), item.d.get("turn")
+    logo = _texture(LOGO) if item.d.get("logo") else None
+    if logo is not None:   # folded: the arrow is the Mastery logo, yellow and black (Draco / zter, 2026-12-20)
+        size = min(item.w, item.h) * (0.96 if state == "idle" else 1.0)
+        painter.image(logo, item.x + (item.w - size) * 0.5, item.y + (item.h - size) * 0.5, size, size)
+        return
+    if state != "idle":
+        painter.box(item.x, item.y, item.w, item.h, 8.0 * dock_scale, _fill(state), turn=turn)
+    strokes = item.d["icon"]
+    if turn is not None and abs(turn[0][1]) > 0.5 or turn is None and item.d.get("side"):   # a standing dock: the arrows point along it
+        strokes = [[(py, px) for px, py in stroke] for stroke in strokes]
+    size = 18.0 * dock_scale
+    _icon(painter, item.x + (item.w - size) * 0.5, item.y + (item.h - size) * 0.5, size, strokes,
+          C["text"] if state != "idle" else C["soft"], 1.7 * dock_scale)
 
 
 def _d_title(painter, layout, item, hot, down):
@@ -1588,7 +1719,7 @@ def _d_step(painter, layout, item, hot, down):
         painter.poly([(middle_x, middle_y - half), (middle_x, middle_y + half)], color, 1.5 * scale)
 
 
-_DRAW = {"frame": _d_frame, "grip": _d_grip, "dock": _d_dock, "split": _d_split, "tab": _d_tab, "title": _d_title, "label": _d_label,
+_DRAW = {"frame": _d_frame, "grip": _d_grip, "dock": _d_dock, "split": _d_split, "tab": _d_tab, "fold": _d_fold, "title": _d_title, "label": _d_label,
          "text": _d_text, "led": _d_led, "button": _d_button, "tile": _d_tile, "limb": _d_limb, "curve": _d_curve, "picture": _d_picture,
          "row": _d_row, "eye": _d_eye, "scroll": _d_scroll, "pair": _d_pair, "switch": _d_switch, "seg_bg": _d_seg_bg,
          "seg": _d_seg, "stepper": _d_stepper, "step": _d_step}   # the notch is drawn by its frame; move_head only clicks
@@ -1614,7 +1745,7 @@ def draw_layout(layout, hot=None, down=None, gone=None):
         draw = _DRAW.get(item.kind)
         if draw is not None:
             painter.shift(layout.way, slide if i >= layout.card else 0.0)
-            painter.alpha = come if i >= layout.card else 1.0
+            painter.alpha = come if i >= layout.card else item.d.get("fade", 1.0) ** 4   # folding away: gone before it is under
             draw(painter, layout, item, hot, down)
     painter.shift()
     painter.alpha = 1.0   # no tip by the tool: its name is on its tile
@@ -1757,8 +1888,11 @@ class Interaction:
             item.d["edit"].press(context, event, (mouse_x - rect[0]) / rect[2], (mouse_y - rect[1]) / rect[3], rect, layout.s)
             tag_redraw()
             return {'RUNNING_MODAL'}
+        self.logo_at = None
         if key == "move":
             self.drag = self._grab(context, layout, mouse_x, mouse_y)
+        elif key == "fold" and context.window_manager.rigkit_hud_folded:
+            self.logo_at = (mouse_x, mouse_y)   # the logo: a click opens the dock, a drag moves it
         elif key.startswith("size:"):
             self.size = self._hold(context, layout, key, mouse_x)
         tag_redraw()
@@ -1910,6 +2044,9 @@ class Interaction:
             edit.move(context, event, (mouse_x - rect[0]) / rect[2], (mouse_y - rect[1]) / rect[3])
             _tag_region(context)
             return {'RUNNING_MODAL'}
+        logo_at = getattr(self, "logo_at", None)
+        if logo_at is not None and self.drag is None and math.hypot(mouse_x - logo_at[0], mouse_y - logo_at[1]) > 4.0 * hud_scale(context):
+            self.drag = self._grab(context, build_layout(context), *logo_at)   # held from where it was pressed
         drag = self.drag
         if drag is not None:
             self._drag_to(context, drag, mouse_x, mouse_y)
@@ -2011,6 +2148,9 @@ def _keep_card_w(context):
     now = (wm.rigkit_card_w, wm.rigkit_hud_x, wm.rigkit_hud_y, wm.rigkit_hud_side)
     if any(abs(current - saved) > 0.5 for current, saved in zip(now[:3], (preferences.hud_card_w, preferences.hud_x, preferences.hud_y))) or now[3] != preferences.hud_side:
         preferences.hud_card_w, preferences.hud_x, preferences.hud_y, preferences.hud_side = now
+        context.preferences.is_dirty = True
+    if (wm.rigkit_hud_folded, wm.rigkit_hud_pick) != (preferences.hud_folded, preferences.hud_pick):
+        preferences.hud_folded, preferences.hud_pick = wm.rigkit_hud_folded, wm.rigkit_hud_pick
         context.preferences.is_dirty = True
 
 
@@ -2170,6 +2310,29 @@ class RIGKIT_OT_hud_wheel(bpy.types.Operator):
             return {'PASS_THROUGH'}
 
 
+class RIGKIT_OT_hud_away(bpy.types.Operator):
+    """A click in the view off a folded dock and its card closes the tool, so the dock is one tile again; the click
+    itself goes on to whatever is under it"""
+    bl_idname = "rig_kit.hud_away"
+    bl_label = "HUD Click Away"
+    bl_options = {'INTERNAL'}
+
+    def invoke(self, context, event):
+        try:
+            wm = context.window_manager
+            if (wm.rigkit_hud_folded and wm.rigkit_tab or _PEEK["on"]) and context.area is not None \
+                    and context.area.type == 'VIEW_3D' and context.region is not None and context.region.type == 'WINDOW' \
+                    and hud_visible(context) and build_layout(context).hit(event.mouse_region_x, event.mouse_region_y) is None:
+                if wm.rigkit_tab:
+                    _set_tab(wm, wm.rigkit_tab)
+                if _PEEK["on"]:
+                    fold(context, True)   # opened by its arrow: back to one tile
+                tag_redraw()
+        except Exception:
+            traceback.print_exc()
+        return {'PASS_THROUGH'}
+
+
 _KEYMAPS = []
 
 
@@ -2180,6 +2343,8 @@ def _add_keymaps():
     keymap = keyconfig.keymaps.new(name="3D View", space_type='VIEW_3D')
     for event_type in ('WHEELUPMOUSE', 'WHEELDOWNMOUSE'):
         _KEYMAPS.append((keymap, keymap.keymap_items.new(RIGKIT_OT_hud_wheel.bl_idname, event_type, 'PRESS', any=True)))
+    for event_type in ('LEFTMOUSE', 'RIGHTMOUSE'):
+        _KEYMAPS.append((keymap, keymap.keymap_items.new(RIGKIT_OT_hud_away.bl_idname, event_type, 'PRESS', any=True)))
 
 
 def _remove_keymaps():
@@ -2203,7 +2368,7 @@ class RIGKIT_OT_hud_reset(bpy.types.Operator):
         wm.rigkit_hud_scale = 1.0
         wm.rigkit_card_w = 0.0
         wm.rigkit_hud_show = True
-        _keep_card_w(context)
+        fold(context, False)
         tag_redraw()
         return {'FINISHED'}
 
@@ -2248,7 +2413,7 @@ class RIGKIT_PT_credits(bpy.types.Panel):
         credits.draw(self.layout)
 
 
-CLASSES = (RIGKIT_GT_hud, RIGKIT_GGT_hud, RIGKIT_OT_hud_wheel, RIGKIT_OT_hud_reset, RIGKIT_PT_sidebar, RIGKIT_PT_credits)
+CLASSES = (RIGKIT_GT_hud, RIGKIT_GGT_hud, RIGKIT_OT_hud_wheel, RIGKIT_OT_hud_away, RIGKIT_OT_hud_reset, RIGKIT_PT_sidebar, RIGKIT_PT_credits)
 
 PROPS = {
     "rigkit_hud_show": lambda: bpy.props.BoolProperty(name="Show HUD", default=True, update=_on_redraw),
@@ -2259,6 +2424,8 @@ PROPS = {
     # how wide the cards are made by a corner, inside their padding; 0: as wide as they like
     "rigkit_card_w": lambda: bpy.props.FloatProperty(name="Card Width", default=0.0, min=0.0, options={'SKIP_SAVE'}, update=_on_redraw),
     "rigkit_tab": lambda: bpy.props.StringProperty(default="", update=_on_redraw),
+    "rigkit_hud_folded": lambda: bpy.props.BoolProperty(default=False, options={'SKIP_SAVE'}),   # use fold() to change it
+    "rigkit_hud_pick": lambda: bpy.props.StringProperty(default="", options={'SKIP_SAVE'}),   # the tool a folded dock shows
 }
 
 
@@ -2281,6 +2448,8 @@ def _kept():
         wm.rigkit_card_w = preferences.hud_card_w
         wm.rigkit_hud_x, wm.rigkit_hud_y = preferences.hud_x, preferences.hud_y
         wm.rigkit_hud_side = preferences.hud_side if preferences.hud_side in ("", "L", "R") else ""
+        wm.rigkit_hud_folded, wm.rigkit_hud_pick = preferences.hud_folded, preferences.hud_pick
+        _FOLD.update(target=1.0 if preferences.hud_folded else 0.0, off=0.0, vel=0.0, start=-1e9)
 
 
 def unregister():
