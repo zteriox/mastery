@@ -416,6 +416,75 @@ def _key(obj, pose_bones, cols, frames, hold, stud_size, exact=1.0):
     return {first + i for i in knots} | {first, frames[-1]}
 
 
+def _set_keys(fcurve, values):
+    """{frame: value} onto an F-curve: a key already on that frame moves with its handles (the curve keeps its
+    shape), others are inserted. Existing keys first: inserting can move the key list, which leaves old references
+    pointing at the wrong keys."""
+    points = {round(point.co.x): index for index, point in enumerate(fcurve.keyframe_points)}
+    for frame, wanted in values.items():
+        if frame in points:
+            point = fcurve.keyframe_points[points[frame]]
+            delta = wanted - point.co.y
+            point.co.y += delta
+            point.handle_left.y += delta
+            point.handle_right.y += delta
+    fcurve.update()
+    for frame, wanted in values.items():
+        if frame not in points and abs(fcurve.evaluate(frame) - wanted) > 1e-5:   # the curve is right there already
+            fcurve.keyframe_points.insert(frame, wanted)
+            fcurve.update()
+
+
+def _fill_on_keys(obj, cb, tag, frames, was, keyed, ik=False):
+    """Key one limb's controls in the new mode (FK bones, or IK foot / hip / knee) with as few keys as hold the pose:
+    first only on the frames those controls are keyed on already; then, one at a time, the frame the limb is
+    furthest off on, of the frames something of that limb was keyed on in either mode. Never any other frame, and a
+    curve that already says the right value gets no key (zter, 2026-12-20: no baked keys, either way).
+    Between those keys the limb follows its own curves, not the old mode's path."""
+    scene, stud_size = bpy.context.scene, None
+    from .controls import stud
+    stud_size = stud(obj)
+    pose_bones = [obj.pose.bones[name] for name in controls_for(obj, tag, ik)]
+    names = {pose_bone.name for pose_bone in pose_bones}
+    candidates = sorted({frame for frame in frames if frame in keyed}) or sorted({frames[0], frames[-1]})
+    own = sorted({round(frame) for frame in _frames_of(cb, names)} & set(candidates))
+    chosen = own or [candidates[0]]
+
+    def write(chosen):
+        last, rows = {}, {}
+        for frame in chosen:
+            scene.frame_set(frame)
+            bases = solve(obj, tag, ik, was[frame][tag])
+            for pose_bone in pose_bones:
+                basis = bases.get(pose_bone.name, pose_bone.matrix_basis.copy())
+                last[pose_bone.name] = rows.setdefault(pose_bone.name, {})[frame] = _values(pose_bone, basis, last.get(pose_bone.name))
+        for pose_bone in pose_bones:
+            for channel, (data_path, index) in enumerate(_channels(pose_bone)):
+                path = pose_bone.path_from_id(data_path)
+                fcurve = cb.fcurves.find(path, index=index)
+                wanted = {frame: rows[pose_bone.name][frame][channel] for frame in chosen}
+                if fcurve is None:
+                    if all(abs(value - getattr(pose_bone, data_path)[index]) < 1e-5 for value in wanted.values()):
+                        continue   # never animated, and doesn't need to be
+                    fcurve = cb.fcurves.new(path, index=index)
+                    fcurve.group = cb.groups.get(pose_bone.name) or cb.groups.new(pose_bone.name)
+                _set_keys(fcurve, wanted)
+    for _ in range(len(candidates)):
+        write(chosen)
+        worst, worst_frame = SAME, None
+        for frame in candidates:
+            if frame in chosen:
+                continue
+            scene.frame_set(frame)
+            distance = off(obj, was[frame][tag], look(obj, [tag])[tag], stud_size)
+            if distance > worst:
+                worst, worst_frame = distance, frame
+        if worst_frame is None:
+            break
+        chosen = sorted(set(chosen) | {worst_frame})
+    return candidates
+
+
 def _fill(obj, cb, tag, ik, frames, was, hold, stud_size):
     """Key one limb's controls so that it stands as in was on all of these frames."""
     pose_bones = [obj.pose.bones[name] for name in controls_for(obj, tag, ik)]
@@ -468,6 +537,7 @@ def _convert(obj, values, tags, start, end, stud_size):
         fcurve.update()
         _key_mode(channelbag, prop, start, value)
 
+    measured = {}   # limbs keyed only on their own frames: {tag: the frames they must hold on}
     for tag, frames in todo.items():
         pose_bones = [obj.pose.bones[name] for name in controls_for(obj, tag, aim[tag])]
         names = {pose_bone.name for pose_bone in pose_bones}
@@ -482,16 +552,73 @@ def _convert(obj, values, tags, start, end, stud_size):
                 if not aim[tag]:
                     bad = _grown(bad, distance, SAME / EXACT_FK)
                 parts = _stale(bad, _frames_of(channelbag, names), run)
-            # the frames the limb itself was keyed on; a hip's keys only say where the torso was
-            hold = set(_frames_of(channelbag, {name for mode_ik in (True, False) for name in controls_for(obj, tag, mode_ik) if "-Hip-" not in name}))
-            for part in parts:
-                _fill(obj, channelbag, tag, aim[tag], part, was, hold, stud_size)
+            posed = set(_frames_of(channelbag, {name for mode_ik in (True, False) for name in controls_for(obj, tag, mode_ik)}))
+            for part in parts:   # on the frames the limb was posed on, nothing baked
+                measured[tag] = measured.get(tag, set()) | set(
+                    _fill_on_keys(obj, channelbag, tag, list(part), was, {round(frame) for frame in posed}, aim[tag]))
 
     worst = 0.0
     for frame, pose in was.items():
         scene.frame_set(frame)
         now = look(obj, everything)
-        worst = max([worst] + [off(obj, pose[tag], now[tag], stud_size) for tag in everything])
+        worst = max([worst] + [off(obj, pose[tag], now[tag], stud_size) for tag in everything
+                               if tag not in measured or frame in measured[tag]])
+    return worst
+
+
+def _reparent(obj, value, tags, start, end, stud_size):
+    """Unparented <-> Parented FK legs: each leg keeps its own keys, on the frames it already had them, and only their
+    values change, so the leg is where it was on each of those frames. No key is added on a new frame (in between, a
+    parented leg goes with the torso: that is the point), and a leg without keys gets none. -> most studs a keyed
+    frame moved"""
+    scene, channelbag = bpy.context.scene, curves.channelbag(obj)
+    limbs = limbs_of(obj)
+    legs = [fk_name(obj, limbs[tag][0]) for tag in tags]
+    keyed = {}
+    for name in legs:
+        pose_bone = obj.pose.bones[name]
+        paths = [(pose_bone.path_from_id(data_path), index) for data_path, index in _channels(pose_bone)]
+        found = [channelbag.fcurves.find(path, index=index) for path, index in paths]
+        frames = sorted({round(point.co.x) for fcurve in found if fcurve is not None for point in fcurve.keyframe_points
+                         if start - 0.01 <= point.co.x <= end + 0.01})
+        if frames:
+            keyed[name] = (paths, frames)
+    every = sorted({frame for _paths, frames in keyed.values() for frame in frames})
+    was = {}
+    for frame in every:
+        scene.frame_set(frame)
+        was[frame] = {name: obj.pose.bones[name].matrix.copy() for name in keyed if frame in keyed[name][1]}
+
+    fcurve = channelbag.fcurves.find(_path("rk_unparent"))   # the mode, from start on
+    if fcurve is not None:
+        for index in reversed(range(len(fcurve.keyframe_points))):
+            if fcurve.keyframe_points[index].co.x > start - 0.01:
+                fcurve.keyframe_points.remove(fcurve.keyframe_points[index], fast=True)
+        fcurve.update()
+    _key_mode(channelbag, "rk_unparent", start, value)
+    obj["rk_unparent"] = value
+
+    new, last = {}, {}
+    for frame in every:   # what each key must say now, read with the keys as they are (a key's neighbours don't matter)
+        scene.frame_set(frame)
+        for name in was[frame]:
+            pose_bone = obj.pose.bones[name]
+            last[name] = new.setdefault(name, {})[frame] = _values(pose_bone, _basis(pose_bone, was[frame][name]), last.get(name))
+    for name, (paths, frames) in keyed.items():
+        group = channelbag.groups.get(name) or channelbag.groups.new(name)
+        for channel, (path, index) in enumerate(paths):
+            fcurve = channelbag.fcurves.find(path, index=index)
+            values = {frame: new[name][frame][channel] for frame in frames}
+            if fcurve is None:   # a channel the leg never needed (its place, mostly): keyed on the leg's own frames only
+                if all(abs(v - values[frames[0]]) < 1e-6 for v in values.values()) and abs(values[frames[0]] - getattr(obj.pose.bones[name], path.rsplit(".", 1)[1])[index]) < 1e-6:
+                    continue
+                fcurve = channelbag.fcurves.new(path, index=index)
+                fcurve.group = group
+            _set_keys(fcurve, values)
+    worst = 0.0
+    for frame in every:
+        scene.frame_set(frame)
+        worst = max([worst] + [off(obj, {name: matrix}, {name: obj.pose.bones[name].matrix}, stud_size) for name, matrix in was[frame].items()])
     return worst
 
 
@@ -532,8 +659,13 @@ def switch(obj, values, whole_clip, limit=LIMIT):
     backup, old = action.copy(), {prop: obj[prop] for prop in values}
     first_frame, last_frame = math.floor(span[0]), math.ceil(span[1])
     start = first_frame if whole_clip else now
+    only_parent = set(values) == {"rk_unparent"} and not any(
+        mode_at(obj, "rk_ik_" + tag, frame) for tag in tags for frame in range(start, max(last_frame, start) + 1))
     try:
-        worst = _convert(obj, values, tags, start, max(last_frame, start), stud_size)
+        if only_parent:   # FK legs on or off the torso: their keys stay theirs
+            worst = _reparent(obj, values["rk_unparent"], tags, start, max(last_frame, start), stud_size)
+        else:
+            worst = _convert(obj, values, tags, start, max(last_frame, start), stud_size)
         if worst > limit:
             raise SwitchError("The switch would have moved the animation by %.2f studs, so nothing was changed" % worst)
     except Exception:

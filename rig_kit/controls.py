@@ -49,6 +49,8 @@ COLORS = {"L": 'THEME04', "R": 'THEME01', "C": 'THEME09', "ROOT": 'THEME06', "PR
 NUDGE = {"R6": 0.25, "R15": 0.02}
 FLOOR_NOTE = "A foot is under the floor in this animation, so Feet stop at the floor is off"
 MODES = (('FK', "FK"), ('IK', "IK"))
+# where FK legs hang, the Options switch: (mode id, label, rk_unparent)
+FOLLOW_MODES = (('FK_FREE', "Unparented", 1.0), ('FK_PARENT', "Parented", 0.0))
 ADDED = {"Controls", "IK Controls", "Mechanism", "Roblox parts"}   # the bone collections this module makes
 
 
@@ -583,11 +585,70 @@ def _finish_leg(obj, tag, leg, floor=False, onto=None):
 
 def _master_of(obj):
     """The bone an own rig is carried around by: what its legs, or else its torso, follow besides the torso."""
+    if FOLLOW_WAS in obj:   # its legs' Child Of is driven now, and may be at 0
+        return json.loads(obj[FOLLOW_WAS])["master"]
     for name in ("Left Leg", "Right Leg", "Torso"):
         for constraint in obj.pose.bones[name].constraints:
             if constraint.type == 'CHILD_OF' and constraint.target == obj and constraint.subtarget not in ("", "Torso") and constraint.influence > 0:
                 return constraint.subtarget
     return ""
+
+
+FOLLOW_WAS = "rk_follow_was"   # an own rig's legs' Child Of influences before Mastery drove them, to give back
+
+
+def _own_follow_pairs(obj):
+    """{leg: (its Child Of the torso, its Child Of the master)} on a rig with its own controls, or {} if it has none."""
+    master, pairs = _master_of(obj), {}
+    for leg in ("Left Leg", "Right Leg"):
+        pose_bone = obj.pose.bones.get(leg)
+        found = {constraint.subtarget: constraint for constraint in (pose_bone.constraints if pose_bone else ())
+                 if constraint.type == 'CHILD_OF' and constraint.target == obj and not constraint.name.startswith("RK-")}
+        if "Torso" in found and master in found:
+            pairs[leg] = (found["Torso"], found[master])
+    return pairs if len(pairs) == 2 else {}
+
+
+def add_own_follow(obj):
+    """Let rk_unparent move an own rig's legs between its torso and its master, through the rig's own two Child Of
+    (zter's cutscene rigs: Torso at 0, Master at 1). -> whether the rig can do it"""
+    if "rk_unparent" in obj:
+        return True
+    pairs = _own_follow_pairs(obj)
+    if not pairs:
+        return False
+    obj[FOLLOW_WAS] = json.dumps({"master": _master_of(obj), "legs": {leg: [torso.name, torso.influence, master.name, master.influence]
+                                                                      for leg, (torso, master) in pairs.items()}})
+    _prop(obj, "rk_unparent", 1.0 if all(master.influence >= 0.5 for _torso, master in pairs.values()) else 0.0,
+          "Legs ignore the torso")
+    for torso, master in pairs.values():
+        _drive(obj, torso, "1 - u", u="rk_unparent")
+        _drive(obj, master, "u", u="rk_unparent")
+    obj.update_tag()
+    bpy.context.view_layer.update()
+    switching.stamp(obj)
+    return True
+
+
+def _give_back_follow(obj):
+    """The influences an own rig's legs had before add_own_follow (its drivers are gone by now)."""
+    if FOLLOW_WAS not in obj:
+        return
+    for leg, (torso, torso_on, master, master_on) in json.loads(obj[FOLLOW_WAS])["legs"].items():
+        constraints = obj.pose.bones[leg].constraints
+        if torso in constraints and master in constraints:
+            constraints[torso].influence, constraints[master].influence = torso_on, master_on
+
+
+def can_follow(obj):
+    """Can this rig's FK legs be picked as unparented or parented?"""
+    if obj is None or kind_of(obj) == "Custom":
+        return False
+    if "rk_unparent" in obj:
+        return True
+    if "rk_own" in obj or own_controls(obj):
+        return bool(_own_follow_pairs(obj))
+    return not has_controls(obj) and posed_by(obj) is None and own_ik_legs(obj) is None and not own_switches(obj)
 
 
 def add_own_ik(obj):
@@ -1125,17 +1186,36 @@ def _from_controls(obj, names):
         channelbag.groups.remove(group)
 
 
-def _hold(obj, names, was, keyed):
-    """Key the bones that are not where was ({frame: {bone: matrix}}) has them, so that they are."""
+def _hold(obj, names, was, keyed, sparse=()):
+    """Key the bones that are not where was ({frame: {bone: matrix}}) has them, so that they are.
+    sparse: bones keyed only on their keyed frames (an own rig's legs coming off IK): nothing baked, and they are
+    measured there only."""
     stud_size, frames, scene, pose_bones = stud(obj), sorted(was), bpy.context.scene, obj.pose.bones
+    sparse = {name: sorted(f for f in {round(frame) for frame in keyed.get(name, ())} if f in was) for name in sparse}
 
     def off(frame, name):
         return switching.off(obj, {name: was[frame][name]}, {name: pose_bones[name].matrix}, stud_size)
+
+    def counts(frame, name):
+        return name not in sparse or frame in sparse[name]
     bad = set()
     for frame in frames:
         scene.frame_set(frame)
-        bad |= {name for name in names if name not in bad and off(frame, name) > switching.SAME}
-    for name in sorted(bad, key=lambda name: depth(obj.data.bones[name])):
+        bad |= {name for name in names if name not in bad and counts(frame, name) and off(frame, name) > switching.SAME}
+    for name in [name for name in sorted(bad, key=lambda name: depth(obj.data.bones[name])) if name in sparse]:
+        pose_bone, rows, last = pose_bones[name], {}, None
+        for frame in sparse[name]:
+            scene.frame_set(frame)
+            last = rows[frame] = switching._values(pose_bone, switching._basis(pose_bone, was[frame][name]), last)
+        channelbag = curves.channelbag(obj)
+        for channel, (data_path, index) in enumerate(switching._channels(pose_bone)):
+            path = pose_bone.path_from_id(data_path)
+            fcurve = channelbag.fcurves.find(path, index=index)
+            if fcurve is None:
+                fcurve = channelbag.fcurves.new(path, index=index)
+                fcurve.group = channelbag.groups.get(name) or channelbag.groups.new(name)
+            switching._set_keys(fcurve, {frame: row[channel] for frame, row in rows.items()})
+    for name in [name for name in sorted(bad, key=lambda name: depth(obj.data.bones[name])) if name not in sparse]:
         pose_bone, rows, hold = pose_bones[name], [], set(keyed.get(name, ()))
         for frame in frames:
             scene.frame_set(frame)
@@ -1154,7 +1234,7 @@ def _hold(obj, names, was, keyed):
     worst = 0.0
     for frame in frames:
         scene.frame_set(frame)
-        worst = max([worst] + [off(frame, name) for name in names])
+        worst = max([worst] + [off(frame, name) for name in names if counts(frame, name)])
     return worst
 
 
@@ -1200,6 +1280,7 @@ def remove(obj):
     for driver in list(anim.drivers) if anim is not None else []:
         if any(target.data_path.startswith('["rk_') for variable in driver.driver.variables for target in variable.targets):
             anim.drivers.remove(driver)
+    _give_back_follow(obj)
     colls = json.loads(obj.get("rk_colls", "{}"))
     for name in names:
         pose_bone = obj.pose.bones[name]
@@ -1227,7 +1308,7 @@ def remove(obj):
     for action, slot, was, keyed in todo:
         use(action, slot)
         if was:
-            worst = max(worst, _hold(obj, names, was, keyed))
+            worst = max(worst, _hold(obj, names, was, keyed, legs))
         if action.name.endswith(" (controls)"):
             action.name = action.name[:-len(" (controls)")] + " (no controls)"
     if open_one is not None:
@@ -1322,10 +1403,13 @@ def switch(obj, values, whole_clip):
     return ok
 
 
-def set_rig_mode(obj, mode, whole_clip):
+def set_rig_mode(obj, mode, whole_clip, follow=None):
+    """mode FK or IK; follow: FK legs ignore the torso (1, unparented) or go with it (0, parented), None = as they are."""
     rename_old_controls(obj)
-    if mode == 'IK' and own_controls(obj):
+    if (mode == 'IK' or follow is not None) and own_controls(obj):
         add_own_ik(obj)
+    if follow is not None and "rk_own" in obj:
+        add_own_follow(obj)
     _dress_old(obj)
     values = {}
     for prop in mode_props(obj):
@@ -1333,7 +1417,10 @@ def set_rig_mode(obj, mode, whole_clip):
             values[prop] = 1.0 if mode == 'IK' else 0.0
         elif prop.endswith("_arm") and mode != 'IK':
             values[prop] = 0.0
-    return switch(obj, values, whole_clip) if values else True
+    worst = switch(obj, values, whole_clip) if values else 0.0
+    if follow is not None and "rk_unparent" in obj:   # on its own after: only the legs' own keys change, none are added
+        worst = max(worst, switch(obj, {"rk_unparent": float(follow)}, whole_clip))
+    return worst if values or follow is not None else True
 
 
 def current_mode(obj):
@@ -1428,7 +1515,7 @@ class RIGKIT_OT_controls_mode(_RigOp, bpy.types.Operator):
     bl_idname = "rig_kit.controls_mode"
     bl_label = "Rig Mode"
 
-    mode: bpy.props.EnumProperty(items=[(k, v, "") for k, v in MODES])
+    mode: bpy.props.EnumProperty(items=[(k, v, "") for k, v in MODES] + [(k, v, "") for k, v, _u in FOLLOW_MODES])
 
     @classmethod
     def poll(cls, context):
@@ -1437,6 +1524,20 @@ class RIGKIT_OT_controls_mode(_RigOp, bpy.types.Operator):
 
     def execute(self, context):
         obj = rig_of(context)
+        follow = next((free for mode_id, _label, free in FOLLOW_MODES if mode_id == self.mode), None)
+        if follow is not None:
+            if not can_follow(obj):
+                self.report({'INFO'}, "This rig's legs can't be unparented here")
+                return {'CANCELLED'}
+            fresh = not has_controls(obj) and not own_controls(obj)
+            if fresh:
+                try:
+                    build(obj)
+                except RuntimeError as error:
+                    self.report({'ERROR'}, str(error))
+                    return {'CANCELLED'}
+            done = _turn(self, context, lambda whole: set_rig_mode(obj, 'FK', whole or fresh, follow))
+            return {'FINISHED'} if fresh else done
         if own_ik_legs(obj) is not None:
             if self.mode == 'IK':
                 self.report({'INFO'}, "Its legs are on the rig's own IK already")
@@ -1571,6 +1672,12 @@ class RIGKIT_OT_prop_add(_RigOp, bpy.types.Operator):
 
 # 44x46 boxes, y down: a torso turning off its legs, feet held by their boxes while the hip drops
 PICS = {
+    # FK with the legs off the torso: a gap between them
+    'FK_FREE': [[(22, 6), (22, 18)], [(12, 18), (32, 18)], [(16, 25), (14, 41)], [(28, 25), (30, 41)],
+                [(13, 22), (19, 22)], [(25, 22), (31, 22)]],
+    # FK with the legs hanging from the torso: joined
+    'FK_PARENT': [[(22, 6), (22, 18)], [(12, 18), (32, 18)], [(16, 18), (14, 41)], [(28, 18), (30, 41)],
+                  [(14, 30), (17, 30)], [(26, 30), (29, 30)]],
     'FK': [[(25, 5), (23, 17)], [(12, 24), (32, 24)], [(14, 24), (12, 41)], [(30, 24), (32, 41)],
            [(14, 20), (17, 20)], [(21, 20), (24, 20)], [(28, 20), (31, 20)],
            [(35, 6), (37, 8.5), (37.8, 11), (37.4, 13.5), (36, 16)], [(33, 14), (36, 16), (39, 14)]],
@@ -1583,8 +1690,8 @@ PICS = {
 def _mode_tiles(builder, obj, title, on, mode=None):
     """FK and IK, side by side. A rig that is neither R6 nor R15 has no limbs Mastery could put IK on."""
     mode = mode or current_mode(obj)
-    builder.block(title, 172.0 if on else 200.0)
     has_ik = kind_of(obj) != "Custom"
+    builder.block(title, 172.0 if on else 200.0)
     builder.tiles([("ctl:mode:" + mode_id, label, PICS[mode_id], ("op", "rig_kit.controls_mode", {"mode": mode_id}), on and mode_id == mode)
              for mode_id, label in MODES if mode_id == 'FK' or has_ik])
     return has_ik
@@ -1733,12 +1840,19 @@ def _this_rig(builder, context, obj):
         builder.note("Weapon bones: " + ", ".join(props))
 
 
+def _legs_switch(builder, obj):
+    """FK legs off the torso or hanging from it: a switch, not a rig mode (zter, 2026-12-20)."""
+    free = obj.get("rk_unparent", 1.0 if "rk_own" in obj or own_controls(obj) else 1.0) > 0.5
+    builder.segmented("ctl:legs", [(mode_id, label) for mode_id, label, _u in FOLLOW_MODES], 'FK_FREE' if free else 'FK_PARENT',
+                      {mode_id: ("op", "rig_kit.controls_mode", {"mode": mode_id}) for mode_id, _label, _u in FOLLOW_MODES})
+
+
 def _options(builder, context, obj):
     """Only what matters in this mode: three rows at most."""
     wm, mode, head = context.window_manager, current_mode(obj), obj.data.bones.get(ring_name("Head"))
     builder.block("Options", 250.0)
-    if "rk_unparent" in obj and mode == 'FK':
-        builder.switch("ctl:follow", "Legs follow the torso", obj["rk_unparent"] < 0.5, ("op", "rig_kit.controls_follow", {}))
+    if mode == 'FK' and can_follow(obj):
+        _legs_switch(builder, obj)
     if "rk_floor" in obj and mode == 'IK':
         builder.switch("ctl:floor", "Feet stop at the floor", obj["rk_floor"] > 0.5,
                  ("op", "rig_kit.controls_option", {"prop": "rk_floor"}))
@@ -1795,6 +1909,9 @@ def build_panel(builder, context):
         _options(builder, context, obj)
     elif own_controls(obj):
         _mode_tiles(builder, obj, "Animate the legs with", True)
+        if can_follow(obj):
+            builder.block("Legs in FK", 220.0)
+            _legs_switch(builder, obj)
         builder.block("What they do", 300.0)
         builder.text("FK: the rig's own legs, as they are now.")
         builder.text("IK: feet stay planted, you move feet and body.")

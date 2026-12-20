@@ -13,10 +13,10 @@ Everyone whose work is in here, and where: credits.py.
 bl_info = {
     "name": "Mastery",
     "author": "zter",
-    "version": (0, 17, 5),
+    "version": (0, 18, 0),
     "blender": (5, 0, 0),
     "location": "3D Viewport > HUD (bottom), Sidebar > Mastery",
-    "description": "Animation tools for Roblox rigs in one HUD: FK / IK controls, bone collections, pivots, dynamic parents, pose tools, motion paths, onion skin, key tools, animation checks, a clip library, rig presets, reference video, Roblox import / export and Studio sync",
+    "description": "Animation tools for Roblox rigs in one HUD: FK / IK controls, bone collections, pivots, dynamic parents, pose tools, motion paths, onion skin, key tools, animation checks, a cutscene camera rig that aims at a face, a clip library, rig presets, reference video, Roblox import / export and Studio sync",
     "category": "Animation",
 }
 
@@ -49,12 +49,13 @@ if "hud" in locals():
     roblox_hud = importlib.reload(roblox_hud)
     blocky = importlib.reload(blocky)
     export_place = importlib.reload(export_place)
+    camera = importlib.reload(camera)
 else:
-    from . import logo, dock_icons, shared, hud, bones, pivot, parent, path_curves, path_ghosts, path_handles, paths, onion, curves, leg_ik, fk_handles, switching, controls, body, posing, check, keys, rigs, library, roblox_fbx, roblox_hud, blocky, export_place
+    from . import logo, dock_icons, shared, hud, bones, pivot, parent, path_curves, path_ghosts, path_handles, paths, onion, curves, leg_ik, fk_handles, switching, controls, body, posing, check, keys, rigs, library, roblox_fbx, roblox_hud, blocky, export_place, camera
 
 import bpy
 
-MODULES = (logo, hud, controls, blocky, bones, pivot, parent, posing, paths, onion, keys, rigs, library, check, roblox_fbx, roblox_hud, export_place)
+MODULES = (logo, hud, controls, blocky, bones, pivot, parent, posing, paths, onion, keys, rigs, library, check, roblox_fbx, roblox_hud, export_place, camera)
 
 
 class RigKitPreferences(bpy.types.AddonPreferences):
