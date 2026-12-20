@@ -5,7 +5,7 @@ Reads from the environment (the workflow sets them):
   RELEASE_NAME, RELEASE_TAG, RELEASE_URL, RELEASE_BODY
 
 Every post pings the Updates role (members pick it in #roles).
-In the release notes: [no-discord] skips the post, [ping] pings @everyone too.
+In the release notes: [no-discord] skips the post, [ping] pings @everyone too, [quiet] posts without pinging anyone.
 """
 from __future__ import annotations
 
@@ -47,8 +47,8 @@ def main() -> None:
     if "[no-discord]" in body:
         print("[no-discord] in the notes: not posting.")
         return
-    ping = "[ping]" in body
-    body = body.replace("[ping]", "")
+    ping, quiet = "[ping]" in body, "[quiet]" in body
+    body = body.replace("[ping]", "").replace("[quiet]", "")
 
     tag = os.environ.get("RELEASE_TAG", "")
     name = os.environ.get("RELEASE_NAME") or f"Mastery {tag.lstrip('v')}"
@@ -56,8 +56,8 @@ def main() -> None:
 
     payload = {
         "username": "Mastery",
-        "content": f"<@&{UPDATES_ROLE}>" + (" @everyone" if ping else ""),
-        "allowed_mentions": {"parse": ["everyone"] if ping else [], "roles": [UPDATES_ROLE]},
+        "content": "" if quiet else f"<@&{UPDATES_ROLE}>" + (" @everyone" if ping else ""),
+        "allowed_mentions": {"parse": [], "roles": []} if quiet else {"parse": ["everyone"] if ping else [], "roles": [UPDATES_ROLE]},
         "embeds": [{
             "title": name,
             "url": url,

@@ -266,8 +266,8 @@ function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) ->
 		self:_draw(true)
 	end)
 	foldButton.Activated:Connect(function()
-		if self.logoClicked and os.clock() - self.logoClicked < 0.3 then
-			return -- the logo's press already opened it
+		if (self.logoClicked and os.clock() - self.logoClicked < 0.3) or self.logoMoved then
+			return -- the logo's press already opened it, or it was dragged, not clicked
 		end
 		local wasFolded = self.folded
 		self:setFolded(not wasFolded)
@@ -454,6 +454,9 @@ function Hud:_drag(handle: GuiObject)
 		sheet.InputChanged:Connect(function(change)
 			if change.UserInputType == Enum.UserInputType.MouseMovement then
 				moved = moved or (change.Position - pressedAt).Magnitude > 4
+				if moved and handle == self.foldButton then
+					self.logoMoved = true -- its button's click on the release is not one, whichever comes first
+				end
 				if moved or handle ~= self.foldButton then
 					self:_dragTo(drag, self:_mouse(change.Position))
 				end
@@ -464,6 +467,11 @@ function Hud:_drag(handle: GuiObject)
 				sheet:Destroy()
 				self.dragging = false
 				self:_settle()
+				if handle == self.foldButton and moved then
+					task.delay(0.2, function()
+						self.logoMoved = false
+					end)
+				end
 				if handle == self.foldButton and not moved and self.folded then
 					self.logoClicked = os.clock()
 					self:setFolded(false) -- a click on the logo, not a drag: the dock opens out
