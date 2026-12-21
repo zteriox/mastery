@@ -914,7 +914,7 @@ def build_layout(context, area=None, region=None):
             open_middle = y + dock_height - middle if side else x + middle
         layout.add("tab", "tab:" + entry["id"] if weight > 0.5 else None, tile_x, tile_y, tile_width, tile_height,
                    (lambda panel_id=entry["id"]: _open_tab(wm, panel_id)),
-                   on=is_open, icon=entry["icon"], text=entry["short"] if weight > 0.95 else "", k=dock_scale * shrink, fade=weight)
+                   on=is_open, icon=entry["icon"], text=entry["short"] if weight > 0.95 else "", k=dock_scale * shrink, fade=weight, shrink=shrink)
         along += (SLOT + SLOT_GAP) * weight * dock_scale
     is_folded = wm.rigkit_hud_folded   # the end of the dock: fold it up / open it out; folded, the logo is all of it
     fold_along, fold_across = (_fold_slot() - 4.0) * dock_scale, SLOT_H * dock_scale
@@ -1370,8 +1370,12 @@ def _raster(strokes, width, height, scale, line_width):
     return gpu.types.GPUTexture((width, height), format='RGBA16F', data=gpu.types.Buffer('FLOAT', width * height * 4, rgba.ravel()))
 
 
-def _icon(painter, x, y, size, strokes, color, line_width, box=(24.0, 24.0)):
-    """Strokes in a box (y down) drawn size wide, with (x, y) the bottom-left corner."""
+def _icon(painter, x, y, size, strokes, color, line_width, box=(24.0, 24.0), shrink=1.0):
+    """Strokes in a box (y down) drawn size wide, with (x, y) the bottom-left corner. shrink: how small the icon is of
+    its own size right now. Its full-size picture is scaled then: a new picture for every size on the way was most of
+    what a frame of the folding dock cost."""
+    if shrink < 0.999:
+        size, line_width = size / shrink, line_width / shrink
     scale = size / box[0]
     texture_width, texture_height = int(math.ceil(box[0] * scale)) + 2, int(math.ceil(box[1] * scale)) + 2
     cache_key = (id(strokes), texture_width, texture_height, round(line_width, 2), round(scale, 3))
@@ -1394,6 +1398,9 @@ def _icon(painter, x, y, size, strokes, color, line_width, box=(24.0, 24.0)):
                         for step in range(49)], color, line_width)
             else:
                 painter.poly([(x + point_x * scale, top - point_y * scale) for point_x, point_y in stroke], color, line_width)
+        return
+    if shrink < 0.999:
+        painter.image(texture, x - shrink, y - shrink, texture_width * shrink, texture_height * shrink, color)
         return
     # on whole pixels, so the edges stay crisp; the picture has a pixel of room round it
     painter.image(texture, round(x) - 1.0, round(y + box[1] * scale) - texture_height + 1.0, texture_width, texture_height, color)
@@ -1465,7 +1472,8 @@ def _d_tab(painter, layout, item, hot, down):
             painter.shift(layout.way, 3.0 * dock_scale)
             painter.box(item.x, item.y, item.w, item.h, 10.0 * dock_scale, _fill(state), turn=turn)
         size, color, line_width = 24.0 * dock_scale, C["text"] if state != "idle" else C["soft"], 1.7 * dock_scale
-    _icon(painter, item.x + (item.w - size) * 0.5, item.y + (item.h - size) * 0.5 + 7.0 * dock_scale, size, item.d["icon"], color, line_width)
+    _icon(painter, item.x + (item.w - size) * 0.5, item.y + (item.h - size) * 0.5 + 7.0 * dock_scale, size, item.d["icon"], color, line_width,
+          shrink=item.d.get("shrink", 1.0))
     name_size = 10.5 * dock_scale   # its name, under the icon
     name = fit(item.d["text"], name_size, item.w - 4.0 * dock_scale)
     painter.text(round(item.x + (item.w - text_w(name, name_size)) * 0.5), round(item.y + 8.0 * dock_scale), name, name_size,

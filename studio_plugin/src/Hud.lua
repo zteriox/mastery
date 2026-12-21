@@ -83,8 +83,16 @@ function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) ->
 	self.cardW = tonumber(setting("CardW", 0)) or 0 -- how wide a corner made the cards (inside); 0: their own width
 	self.sizing = nil :: any -- a corner being held
 	self.glide = false -- the next layout moves the blocks smoothly
-	self.folded = setting("DockFolded", false) == true -- the dock down to one tool
-	self.pick = tostring(setting("DockPick", "")) -- …which one, when none is open
+	-- folded: the dock down to its logo; pick: the tool its logo brings back; tool: the one that was open. One setting,
+	-- saved once everything is still (_keep): every save stops Studio for a moment
+	local dockKept = setting("Dock", nil) :: any
+	if type(dockKept) ~= "table" then -- from 0.19.1 and before
+		dockKept = { folded = setting("DockFolded", false) == true, pick = setting("DockPick", ""), tool = setting("Tool", "") }
+	end
+	self.folded = dockKept.folded == true
+	self.pick = tostring(dockKept.pick or "")
+	self.lastTool = if self.folded then "" else tostring(dockKept.tool or "") -- for the plugin to open at the start
+	self.kept = { folded = self.folded, pick = self.pick, tool = self.lastTool }
 	self.fold = { target = if self.folded then 1 else 0, off = 0, vel = 0, start = -1e9 } -- how folded, on the dock's spring
 
 	local root = holder(gui, "Root")
@@ -731,7 +739,7 @@ function Hud:_run(seconds: number)
 				break
 			end
 			if self.folding then
-				self:layout() -- the dock's length changes while it folds: place it again every frame
+				self:_slide() -- the dock's length changes while it folds: place it again every frame
 			else
 				self:_draw(false)
 			end
@@ -805,7 +813,7 @@ function Hud:setFolded(folded: boolean)
 	self.fold = { target = target, off = fold.target + offset - target, vel = velocity, start = now }
 	self.folded = folded
 	self.peek = false
-	self:_saveLater("DockFolded", folded)
+	self:_keep()
 	self.folding = true
 	self:layout()
 	self:_run(STILL)
@@ -836,7 +844,7 @@ function Hud:scrollTool(way: number)
 		end
 	end
 	self.pick = self.tools[(at - 1 + way) % count + 1].id
-	self:_saveLater("DockPick", self.pick)
+	self:_keep()
 	if self.openId ~= "" then
 		self:open(self.pick)
 	else
@@ -844,14 +852,20 @@ function Hud:scrollTool(way: number)
 	end
 end
 
--- A setting saved once the dock is still: every save stops Studio for a moment.
-function Hud:_saveLater(name: string, value: any)
-	self.later = self.later or {}
+-- Remember the dock once it has been still for a moment, and only if something changed: a save stops Studio for ~0.1 s,
+-- which showed as a stutter while the dock opened. A dock opened from its logo still counts as folded.
+function Hud:_keep()
 	local mine = {}
-	self.later[name] = mine
-	task.delay(STILL + 0.1, function()
-		if self.later[name] == mine then
-			self.save(name, value)
+	self.keeping = mine
+	task.delay(1, function()
+		if self.keeping ~= mine then
+			return
+		end
+		local folded = self.folded or self.peek == true
+		local now = { folded = folded, pick = self.pick, tool = if folded then "" else self.openId }
+		if now.folded ~= self.kept.folded or now.pick ~= self.kept.pick or now.tool ~= self.kept.tool then
+			self.kept = now
+			self.save("Dock", now)
 		end
 	end)
 end
@@ -1050,13 +1064,12 @@ function Hud:open(id: string)
 	self.openId = id
 	if id ~= "" then
 		self.pick = id -- a folded dock shows the tool last used
-		self:_saveLater("DockPick", id)
 	end
 	self.leanNow = true -- the new tile rises on its side at once
 	self.tip.Visible = false
 	self.toast.Visible = false
 	self:layout(true)
-	self.save("Tool", id)
+	self:_keep()
 	if self.onOpen then
 		self.onOpen(id)
 	end
@@ -1274,7 +1287,7 @@ function Hud:layout(quick: boolean?)
 
 	local place: Place = self:_place()
 	self.placed = place
-	local dock: Box, dockScale = place.box, place.k
+	local dock: Box = place.box
 	local standing, left = self.side ~= "", self.side == "L"
 	self.dockAt = dock
 
@@ -1428,26 +1441,8 @@ function Hud:layout(quick: boolean?)
 	local upRoom, downRoom = dock.y, viewH - dock.y - dock.h
 	local need = math.max(260, cardHeight + CARD_GAP) + (if self.down then 24 else 0) -- once below it stays there a little longer
 	self.down = upRoom < need and downRoom > upRoom
-	local centre, last = 10 + SLOT / 2, nil -- how far along the dock the open tool is
-	for _, tool in ipairs(self.tools) do
-		centre += if last and tool.group ~= last then SPLIT else 0
-		last = tool.group
-		if tool == open then
-			break
-		end
-		centre += SLOT + SLOT_GAP
-	end
-	local cardX, cardY, away
-	if standing then
-		cardX = if left then dock.x + dock.w + CARD_GAP else dock.x - CARD_GAP - cardWidth
-		cardY = dock.y + centre * dockScale - cardHeight / 2
-		away = Vector2.new(if left then 1 else -1, 0)
-	else
-		cardX = dock.x + (dock.w - cardWidth) / 2
-		cardY = if self.down then dock.y + dock.h + CARD_GAP else dock.y - CARD_GAP - cardHeight
-		away = Vector2.new(0, if self.down then 1 else -1)
-	end
-	cardX, cardY = within(cardX, cardWidth, viewW), within(cardY, cardHeight, viewH)
+	local cardX, cardY, away = self:_cardSpot(open, cardWidth, cardHeight)
+	self.cardSize = Vector2.new(cardWidth, cardHeight)
 	self.card.Size = UDim2.fromOffset(cardWidth, cardHeight)
 	self.fade.Size = UDim2.fromOffset(cardWidth + 2 * FADE_M, cardHeight + 2 * FADE_M)
 	if self.closingAt or self.shownId ~= open.id then
@@ -1464,17 +1459,76 @@ function Hud:layout(quick: boolean?)
 	end
 	self.card.Visible, self.fade.Visible = true, true
 	self:_draw(quick == true)
-	if standing then
-		local notchX, notchY = if left then 0 else cardWidth, math.clamp(dock.y + centre * dockScale - cardY, 24, cardHeight - 24)
+	self:_notch(open)
+end
+
+-- How far along the dock the middle of a tool is, now.
+function Hud:_centre(open: any): number
+	local folded, along, last = self:_folded(), 10, nil
+	for _, tool in ipairs(self.tools) do
+		along += if last and tool.group ~= last then SPLIT * (1 - folded) else 0
+		last = tool.group
+		local weight = self:_weight(tool, folded)
+		if tool == open then
+			return along + SLOT * weight / 2
+		end
+		along += (SLOT + SLOT_GAP) * weight
+	end
+	return along
+end
+
+-- Where the open tool's card goes by the dock as it is placed now, and the direction it comes from.
+function Hud:_cardSpot(open: any, cardWidth: number, cardHeight: number): (number, number, Vector2)
+	local viewW, viewH, margin = self.root.Size.X.Offset, self.root.Size.Y.Offset, 4
+	local dock: Box = self.placed.box
+	local cardX, cardY, away
+	if self.side ~= "" then
+		local left = self.side == "L"
+		cardX = if left then dock.x + dock.w + CARD_GAP else dock.x - CARD_GAP - cardWidth
+		cardY = dock.y + self:_centre(open) * self.placed.k - cardHeight / 2
+		away = Vector2.new(if left then 1 else -1, 0)
+	else
+		cardX = dock.x + (dock.w - cardWidth) / 2
+		cardY = if self.down then dock.y + dock.h + CARD_GAP else dock.y - CARD_GAP - cardHeight
+		away = Vector2.new(0, if self.down then 1 else -1)
+	end
+	return math.clamp(cardX, margin, math.max(margin, viewW - margin - cardWidth)),
+		math.clamp(cardY, margin, math.max(margin, viewH - margin - cardHeight)), away
+end
+
+-- The card's notch, at its tool.
+function Hud:_notch(open: any)
+	local dock: Box, card, size = self.placed.box, self.cardAt, self.cardSize
+	local centre = self:_centre(open) * self.placed.k
+	if self.side ~= "" then
+		local left = self.side == "L"
+		local notchX, notchY = if left then 0 else size.X, math.clamp(dock.y + centre - card.y, 24, size.Y - 24)
 		self.notch.Position = UDim2.fromOffset(notchX, notchY)
 		self.patch.Size = UDim2.fromOffset(3, 17)
 		self.patch.Position = UDim2.fromOffset(if left then notchX + 1 else notchX - 1, notchY)
 	else
-		local notchX, notchY = math.clamp(dock.x + centre * dockScale - cardX, 24, cardWidth - 24), if self.down then 0 else cardHeight
+		local notchX, notchY = math.clamp(dock.x + centre - card.x, 24, size.X - 24), if self.down then 0 else size.Y
 		self.notch.Position = UDim2.fromOffset(notchX, notchY)
 		self.patch.Size = UDim2.fromOffset(17, 3)
 		self.patch.Position = UDim2.fromOffset(notchX, if self.down then notchY + 1 else notchY - 1)
 	end
+end
+
+-- One frame of the dock folding or opening out: the dock and its card move, the card's inside stays as layout() left it.
+function Hud:_slide()
+	self.placed = self:_place()
+	self.dockAt = self.placed.box
+	if self.cardAt and self.cardSize and not self.closingAt and self.openId ~= "" then
+		for _, tool in ipairs(self.tools) do
+			if tool.id == self.openId then
+				local x, y, away = self:_cardSpot(tool, self.cardSize.X, self.cardSize.Y)
+				self.cardAt = { x = x, y = y, away = away }
+				self:_notch(tool)
+				break
+			end
+		end
+	end
+	self:_draw(false)
 end
 
 return Hud

@@ -1679,8 +1679,13 @@ local function shown()
 end
 toggle.Click:Connect(function()
 	gui.Enabled = not gui.Enabled
-	save("Shown", gui.Enabled)
 	shown()
+	local on = gui.Enabled
+	task.delay(1, function() -- a save stops Studio for a moment: not while the dock comes up
+		if gui.Enabled == on then
+			save("Shown", on)
+		end
+	end)
 end)
 hud.onOpen = function(id)
 	joints.open(id == "joints" and gui.Enabled)
@@ -1702,7 +1707,7 @@ end)
 showConnection()
 refreshSaved()
 refreshHeld()
-hud:open(setting("Tool", ""))
+hud:open(hud.lastTool)
 hud:layout()
 for _, inst in ipairs(Selection:Get()) do
 	local model = Rig.modelOf(inst)
