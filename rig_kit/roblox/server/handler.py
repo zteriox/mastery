@@ -149,7 +149,7 @@ class AnimationHandler(http.server.BaseHTTPRequestHandler):
             # Mastery: what Blender's Save to Studio / Send joints buttons queued
             from .requests import take_outbox
 
-            body = json.dumps(take_outbox()).encode("utf-8")
+            body = json.dumps(take_outbox(self.headers.get("X-Mastery-Rig") != "0")).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -292,8 +292,10 @@ class AnimationHandler(http.server.BaseHTTPRequestHandler):
                         target_bone_rest = request_data.get("target_bone_rest")
 
                 task_id = str(time.time())
+                clip = urllib.parse.parse_qs(parsed_url.query).get("clip", [""])[0]
                 pending_requests.append(
-                    ("export_animation", task_id, armature_name, target_bone_rest, live_preview)
+                    ("export_clip", task_id, armature_name, target_bone_rest, clip) if clip
+                    else ("export_animation", task_id, armature_name, target_bone_rest, live_preview)
                 )
 
                 from .requests import process_pending_requests

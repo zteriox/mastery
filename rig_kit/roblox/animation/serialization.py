@@ -1247,7 +1247,9 @@ def serialize(
     from ...export_place import at_origin
 
     with at_origin(ao):
-        return _serialize(ao, target_bone_rest)
+        result = _serialize(ao, target_bone_rest)
+    from ...events import add_to
+    return add_to(result, ao)
 
 
 def _serialize(

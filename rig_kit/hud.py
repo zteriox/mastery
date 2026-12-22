@@ -34,12 +34,13 @@ from gpu_extras.batch import batch_for_shader
 PANELS = []   # dicts: id, name, short, icon (strokes in a 24x24 box, y down), build(B, context), order, header
 
 
-def add_panel(panel_id, name, short, icon, build, order=50, header=None):
+def add_panel(panel_id, name, short, icon, build, order=50, header=None, pages=None):
     """short: its name on the dock and the card. header: optional fn(context) -> {"on": bool, "action": action},
-    a switch beside the card's title."""
+    a switch beside the card's title. pages: optional (key, opts, current() , action), the card's own pages, for a tool
+    that shares its tile with others (its builder doesn't call Builder.pages then)."""
     remove_panel(panel_id)
     PANELS.append({"id": panel_id, "name": name, "short": short, "icon": icon, "build": build, "order": order,
-                   "header": header})
+                   "header": header, "pages": pages})
     PANELS.sort(key=lambda entry: entry["order"])
 
 
@@ -50,6 +51,76 @@ def remove_panel(panel_id):
 def panel(panel_id):
     """The registered panel with this id, or None."""
     return next((entry for entry in PANELS if entry["id"] == panel_id), None)
+
+
+# Tools for the same job share a tile: one tile a tool made 13 of them with Driver, more than fits a view at full size
+# (zter, 2026-12-21). (tile id, its name, its tools as (panel id, page name)); every other tool is a tile of its own.
+TILES = (("rig", "Rig", (("rig", "Controls"), ("bones", "Bones"), ("parent", "Parent"))),
+         ("pose", "Pose", (("pose", "Pose"), ("pivot", "Pivot"))),
+         ("motion", "Motion", (("paths", "Paths"), ("onion", "Onion"))),
+         ("roblox", "Roblox", (("roblox", "Rig"), ("events", "Events"), ("check", "Check"))))
+_TILE_OF = {tool: tile for tile, _short, tools in TILES for tool, _page in tools}
+
+
+def tile_id(panel_id):
+    """The tile a tool is on."""
+    return _TILE_OF.get(panel_id, panel_id)
+
+
+def tiles():
+    """The dock's tiles in order: dicts id, short, icon, order, tools (the panels on it, in the order of its pages)."""
+    found, shared = [], {tile: (short, tools) for tile, short, tools in TILES}
+    for entry in PANELS:
+        tile = tile_id(entry["id"])
+        if any(other["id"] == tile for other in found):
+            continue
+        short, tools = shared.get(tile, (entry["short"], ((entry["id"], ""),)))
+        on_it = [(panel(tool), page) for tool, page in tools if panel(tool) is not None]
+        found.append({"id": tile, "short": short, "icon": on_it[0][0]["icon"], "order": on_it[0][0]["order"], "tools": on_it})
+    return sorted(found, key=lambda tile: tile["order"])
+
+
+def last_page(wm, tile):
+    """The tool a tile opens: the one used last, else its first."""
+    used = dict(part.split(":") for part in wm.rigkit_hud_pages.split(",") if ":" in part)
+    ids = [entry["id"] for entry, _page in tile["tools"]]
+    return used[tile["id"]] if used.get(tile["id"]) in ids else ids[0]
+
+
+def _use_page(wm, panel_id):
+    """Remember this tool as its tile's last one."""
+    used = dict(part.split(":") for part in wm.rigkit_hud_pages.split(",") if ":" in part)
+    if used.get(tile_id(panel_id)) != panel_id and tile_id(panel_id) in {tile for tile, _short, _tools in TILES}:
+        used[tile_id(panel_id)] = panel_id
+        wm.rigkit_hud_pages = ",".join("%s:%s" % pair for pair in used.items())
+
+
+def _tile_pages(entry):
+    """The page buttons of the tile this tool is on, as Builder.pages takes them; None for a tile with one tool."""
+    tile = next((tile for tile in tiles() if tile["id"] == tile_id(entry["id"])), None)
+    if tile is None or len(tile["tools"]) < 2:
+        return None
+    key, opts, own = tile["id"] + ":page", [], {}
+    for tool, page in tile["tools"]:
+        if tool["pages"] is None:
+            opts.append((tool["id"], page))
+            continue
+        key, tool_opts, current, action = tool["pages"]
+        opts += tool_opts
+        own.update({value: (tool["id"], action) for value, _name in tool_opts})
+        if tool is entry:
+            shown = current()
+
+    def go(value):
+        wm = bpy.context.window_manager
+        tool_id, action = own.get(value, (value, None))
+        if action is not None:
+            action(value)
+        if wm.rigkit_tab != tool_id:
+            wm.rigkit_tab = wm.rigkit_hud_pick = tool_id
+            _use_page(wm, tool_id)
+            _keep_card_w(bpy.context)
+    return key, tuple(opts), shown if entry["pages"] is not None else entry["id"], go
 
 
 # ---------------------------------------------------------------- look (sRGB, four colours to pick from)
@@ -95,6 +166,7 @@ FS, FS_TITLE = 13.0, 21.0                    # text sizes; Blender draws its int
 R_CARD, R_DOCK, R_BTN = 12.0, 15.0, 6.0
 ROW, GAP, LABEL_H, BLOCK_GAP = 30.0, 8.0, 26.0, 30.0   # a widget row, between rows, a block's title, between blocks
 TALL = 3 * ROW + 2 * GAP                     # what fills a block: mode tiles, the figure, the curve
+CARD_LIMIT = 756.0                            # a card wraps its blocks past this, unless a corner made it wider
 PAD_X, PAD_T, PAD_B, TITLE_H, CARD_MIN = 20.0, 16.0, 20.0, 44.0, 520.0   # the card; CARD_MIN is inside its padding
 DOCK_H, SLOT, SLOT_H, SLOT_GAP, SPLIT = 68.0, 44.0, 52.0, 3.0, 14.0   # a tile: its icon over its name
 OPEN_W, OPEN_H, RISE, CARD_GAP = 52.0, 60.0, 9.0, 18.0  # the open tool's tile, how far it leaves the dock, dock to card
@@ -214,6 +286,15 @@ def tag_redraw():
 
 
 def _on_redraw(self, context):
+    tag_redraw()
+
+
+def _on_scale(self, context):
+    """The size is kept in the preferences, so it is the same in every file and after an update."""
+    preferences = prefs()
+    if preferences is not None and abs(preferences.hud_scale - self.rigkit_hud_scale) > 1e-4:
+        preferences.hud_scale = self.rigkit_hud_scale
+        bpy.context.preferences.is_dirty = True
     tag_redraw()
 
 
@@ -658,6 +739,12 @@ def fold(context, folded):
     tag_redraw()
 
 
+def _click_tile(wm, tile):
+    """A tile of the dock: close its tool, or open the one used last on it."""
+    is_open = wm.rigkit_tab and tile_id(wm.rigkit_tab) == tile["id"]
+    _open_tab(wm, wm.rigkit_tab if is_open else last_page(wm, tile))
+
+
 def _open_tab(wm, panel_id):
     """A tool's tile: on a folded dock it also opens the dock out, until a click on the background."""
     if wm.rigkit_hud_folded:
@@ -677,6 +764,18 @@ def peek(context):
         _set_tab(wm, wm.rigkit_hud_pick)
 
 
+def summon(context, panel_id):
+    """A tool's shortcut: open it, from a folded dock too, or close it again (and fold the dock it opened out)."""
+    wm = context.window_manager
+    if wm.rigkit_tab != panel_id:
+        _open_tab(wm, panel_id)
+    elif _PEEK["on"]:
+        fold(context, True)
+    else:
+        _set_tab(wm, panel_id)
+    tag_redraw()
+
+
 def shown_tool(wm):
     """The one tool a folded dock shows: the open one, else the one last used or scrolled to."""
     for panel_id in (wm.rigkit_tab, wm.rigkit_hud_pick):
@@ -688,7 +787,7 @@ def shown_tool(wm):
 def _slots(wm):
     """[(panel, how much of its place it takes: 1, or less while it folds away)], and how much of each split is left."""
     left = 1.0 - folded_by()   # folded, the dock is the logo alone: every tool goes
-    return [(entry, left) for entry in PANELS], left
+    return [(tile, left) for tile in tiles()], left
 
 
 def scroll_tool(context, way):
@@ -711,11 +810,12 @@ def _set_tab(wm, panel_id):
     wm.rigkit_tab = "" if wm.rigkit_tab == panel_id else panel_id
     if wm.rigkit_tab:
         wm.rigkit_hud_pick = panel_id   # a folded dock shows the tool last used
+        _use_page(wm, panel_id)
     if MOVES:
         now = time.perf_counter()
         _ANIM["start"] = _ANIM["card"] = now
         _ANIM["close"] = now if not wm.rigkit_tab else -1.0
-        _ANIM["was"] = "tab:" + panel_id if not wm.rigkit_tab else None
+        _ANIM["was"] = "tab:" + tile_id(panel_id) if not wm.rigkit_tab else None
         _LEAN.clear()
         _animate(CARD_TIME)
 
@@ -768,9 +868,10 @@ class _Place:
         scale = self.s = hud_scale(context)
         left, bottom, right, top = self.rect = visible_rect(area, region)
         margin, side = 4.0 * scale, wm.rigkit_hud_side
-        starts = {next((entry["id"] for entry in PANELS if entry["order"] >= order), None) for order in GROUPS}
-        self.starts = {entry["id"] for entry in PANELS[1:] if entry["id"] in starts}
         self.slots, self.split_left = _slots(wm)   # folding: the tools going away take less of the dock
+        on_dock = [tile for tile, _weight in self.slots]
+        starts = {next((tile["id"] for tile in on_dock if tile["order"] >= order), None) for order in GROUPS}
+        self.starts = {tile["id"] for tile in on_dock[1:] if tile["id"] in starts}
         length = self.long = 20.0 + sum(weight * (SLOT + SLOT_GAP) for _entry, weight in self.slots) \
             + len(self.starts) * SPLIT * self.split_left + _fold_slot()
         along, across = (top - bottom, right - left) if side else (right - left, top - bottom)
@@ -841,6 +942,14 @@ def _swing(context, change, hold=(0.0, 0.0)):
     _animate(max(STILL, SWUNG + CARD_TIME))
 
 
+def _is_on(tile, context):
+    """Whether something of this tile's tools shows in the view: its switch may be on a page you don't see."""
+    try:
+        return any(tool["header"] is not None and tool["header"](context)["on"] for tool, _page in tile["tools"])
+    except Exception:
+        return False
+
+
 class Card(NamedTuple):
     """The open tool's card, built around its top-left corner: its size and the items and zones it added."""
     width: float
@@ -895,7 +1004,7 @@ def build_layout(context, area=None, region=None):
             along += SPLIT * split * dock_scale
         if weight < 0.01:   # folded away
             continue
-        is_open = wm.rigkit_tab == entry["id"]
+        is_open = wm.rigkit_tab != "" and tile_id(wm.rigkit_tab) == entry["id"]
         if is_open:
             tile_along, tile_across, tile_out = OPEN_W * dock_scale, OPEN_H * dock_scale, (8.0 + RISE) * dock_scale
         else:
@@ -913,7 +1022,7 @@ def build_layout(context, area=None, region=None):
         if is_open:
             open_middle = y + dock_height - middle if side else x + middle
         layout.add("tab", "tab:" + entry["id"] if weight > 0.5 else None, tile_x, tile_y, tile_width, tile_height,
-                   (lambda panel_id=entry["id"]: _open_tab(wm, panel_id)),
+                   (lambda tile=entry: _click_tile(wm, tile)), dot=entry["id"] == "motion" and _is_on(entry, context),
                    on=is_open, icon=entry["icon"], text=entry["short"] if weight > 0.95 else "", k=dock_scale * shrink, fade=weight, shrink=shrink)
         along += (SLOT + SLOT_GAP) * weight * dock_scale
     is_folded = wm.rigkit_hud_folded   # the end of the dock: fold it up / open it out; folded, the logo is all of it
@@ -931,7 +1040,7 @@ def build_layout(context, area=None, region=None):
     # what folds away goes under what stays: drawn first
     layout.items[first_dock_item:] = sorted(layout.items[first_dock_item:], key=lambda item: item.d.get("fade", 1.0))
     # the open tile overlaps its neighbours by a pixel: it wins the click there
-    layout.zones.sort(key=lambda zone: zone.key == "tab:" + wm.rigkit_tab)
+    layout.zones.sort(key=lambda zone: zone.key == "tab:" + tile_id(wm.rigkit_tab))
     way = layout.way[0] + layout.way[1]
     lean = _lean(region, way)
     card_lag = (0.0, 0.0)   # how far the dock still is from its place: its card comes along
@@ -1031,6 +1140,7 @@ def _build_card(layout, entry, context, room, tall, key):
             builder.block("", 420.0)
             builder.text("This panel hit an error; see the system console.", "text")
         builder.end()
+        builder.page = _tile_pages(entry) or builder.page
         return builder
 
     blocks_item, blocks_zone = len(layout.items), len(layout.zones)
@@ -1043,7 +1153,7 @@ def _build_card(layout, entry, context, room, tall, key):
             header_switch = entry["header"](context)
         except Exception:
             traceback.print_exc()
-    title = entry["short"]
+    title = next((short for tile, short, _tools in TILES if tile == tile_id(entry["id"])), entry["short"])
     title_width = text_w(title, FS_TITLE * scale)
     switch_width = 52.0 * scale if header_switch is not None else 0.0
     page_width = segments_w(builder.page[1], scale) if builder.page is not None else 0.0
@@ -1075,7 +1185,11 @@ def _build_card(layout, entry, context, room, tall, key):
         width = fit_width if is_sizing else min(inner, max([narrowest, min(fit_width, title_row_width)]
                                                            + [line_width for _, line_width in lines]))
     else:
-        lines, _ = _flow(builder.blocks, inner, scale)
+        fit_width = min(inner, max(narrowest, CARD_LIMIT * scale))
+        chrome_height = (PAD_T + TITLE_H + PAD_B + (34.0 if builder.footer else 0.0)) * scale
+        while fit_width < inner and _flow(builder.blocks, fit_width, scale)[1] + chrome_height > tall:
+            fit_width = min(inner, fit_width + 10.0 * scale)
+        lines, _ = _flow(builder.blocks, fit_width, scale)
         width = min(inner, max([CARD_MIN * scale, title_row_width] + [line_width for _, line_width in lines]))
     frame.d.update(least=narrowest / scale, most=max(CARD_MIN, one_line_width / scale, title_row_width / scale))
     if title_row_width > width:
@@ -1474,6 +1588,10 @@ def _d_tab(painter, layout, item, hot, down):
         size, color, line_width = 24.0 * dock_scale, C["text"] if state != "idle" else C["soft"], 1.7 * dock_scale
     _icon(painter, item.x + (item.w - size) * 0.5, item.y + (item.h - size) * 0.5 + 7.0 * dock_scale, size, item.d["icon"], color, line_width,
           shrink=item.d.get("shrink", 1.0))
+    if item.d.get("dot") and turn is None and item.d.get("fade", 1.0) > 0.95:
+        dot = 7.0 * dock_scale
+        painter.box(item.x + item.w - 3.5 * dock_scale - dot, item.y + item.h - 3.5 * dock_scale - dot, dot, dot, dot * 0.5,
+                    MASTERY_DARK if item.d["on"] else C["good"])
     name_size = 10.5 * dock_scale   # its name, under the icon
     name = fit(item.d["text"], name_size, item.w - 4.0 * dock_scale)
     painter.text(round(item.x + (item.w - text_w(name, name_size)) * 0.5), round(item.y + 8.0 * dock_scale), name, name_size,
@@ -1482,15 +1600,51 @@ def _d_tab(painter, layout, item, hot, down):
 
 
 MASTERY_YELLOW, MASTERY_DARK = _hex("#f0c945"), _hex("#1a1a1a")   # the logo's tile: the open tool in every theme
-LOGO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "mastery-icon-256.png")
+# logo/mastery-icon.svg, in its box of 100: each zigzag's points, its colour, its width. Studio has the same in Logo.lua.
+LOGO_LINES = (((25, 60), (25, 23), (50, 43), (75, 23), (75, 60)), "#cb9f22", 12), \
+             (((25, 70), (25, 35), (50, 55), (75, 35), (75, 70)), "#8a6c14", 12), \
+             (((25, 78), (25, 47), (50, 67), (75, 47), (75, 78)), "#f0c945", 18), \
+             (((25, 78), (25, 47), (50, 67), (75, 47), (75, 78)), "#221b03", 12)
+
+
+def _logo(size):
+    """The Mastery logo drawn for exactly this many pixels, so its edges are smooth (Draco, 2026-12-22: "it has like
+    pixels"): the 256 px picture shrunk on the graphics card skipped most of its pixels."""
+    texture = _ICONS.get(("logo", size), False)
+    if texture is not False:
+        return texture
+    import numpy as np
+    unit = size / 100.0
+    ys, xs = (np.mgrid[0:size, 0:size].astype(np.float32) + 0.5) / unit
+    rgba = np.empty((size, size, 4), dtype=np.float32)
+    rgba[..., :3] = MASTERY_YELLOW[:3]
+    # the tile: 100 wide, its corners rounded by 22
+    out_x, out_y = np.abs(xs - 50.0) - 28.0, np.abs(ys - 50.0) - 28.0
+    outside = np.hypot(np.maximum(out_x, 0.0), np.maximum(out_y, 0.0)) + np.minimum(np.maximum(out_x, out_y), 0.0) - 22.0
+    rgba[..., 3] = np.clip(0.5 - outside * unit, 0.0, 1.0)
+    for points, color, width in LOGO_LINES:
+        distance = np.full((size, size), 1e9, dtype=np.float32)
+        for (x0, y0), (x1, y1) in zip(points, points[1:]):
+            span_x, span_y = x1 - x0, y1 - y0
+            along = np.clip(((xs - x0) * span_x + (ys - y0) * span_y) / (span_x * span_x + span_y * span_y), 0.0, 1.0)
+            distance = np.minimum(distance, np.hypot(xs - x0 - along * span_x, ys - y0 - along * span_y))
+        cover = np.clip((width * 0.5 - distance) * unit + 0.5, 0.0, 1.0)[..., None]
+        rgba[..., :3] += (np.array(_hex(color)[:3], dtype=np.float32) - rgba[..., :3]) * cover
+    rgba = np.ascontiguousarray(rgba[::-1])   # rows from the bottom, as Blender has them
+    texture = _ICONS["logo", size] = gpu.types.GPUTexture((size, size), format='RGBA16F', data=gpu.types.Buffer('FLOAT', size * size * 4, rgba.ravel()))
+    return texture
 
 
 def _d_fold(painter, layout, item, hot, down):
     dock_scale, state, turn = item.d["k"], _state(item, hot, down), item.d.get("turn")
-    logo = _texture(LOGO) if item.d.get("logo") else None
-    if logo is not None:   # folded: the arrow is the Mastery logo, yellow and black (Draco / zter, 2026-12-20)
+    if item.d.get("logo"):   # folded: the arrow is the Mastery logo, yellow and black (Draco / zter, 2026-12-20)
         size = min(item.w, item.h) * (0.96 if state == "idle" else 1.0)
-        painter.image(logo, item.x + (item.w - size) * 0.5, item.y + (item.h - size) * 0.5, size, size)
+        if folded_by() < 1.0:   # on its way: one picture at its full size, scaled, not a new one for every frame
+            logo = _logo(max(1, round(max(item.w, item.h))))
+        else:   # on whole pixels
+            size = max(1, round(size))
+            logo = _logo(size)
+        painter.image(logo, round(item.x + (item.w - size) * 0.5), round(item.y + (item.h - size) * 0.5), size, size)
         return
     if state != "idle":
         painter.box(item.x, item.y, item.w, item.h, 8.0 * dock_scale, _fill(state), turn=turn)
@@ -1922,7 +2076,7 @@ class Interaction:
     def _resize(self, context, resize, mouse_x):
         width = resize.width + (mouse_x - resize.mouse_x) * resize.way / resize.scale
         # as wide as the card gets by itself: back to that, for every tool
-        context.window_manager.rigkit_card_w = 0.0 if width >= resize.most else max(MIN_W, width)
+        context.window_manager.rigkit_card_w = 0.0 if width >= resize.most and resize.most <= CARD_LIMIT else max(MIN_W, width)
 
     @staticmethod
     def _walls(context, scale, mouse_x, mouse_y):
@@ -2157,8 +2311,8 @@ def _keep_card_w(context):
     if any(abs(current - saved) > 0.5 for current, saved in zip(now[:3], (preferences.hud_card_w, preferences.hud_x, preferences.hud_y))) or now[3] != preferences.hud_side:
         preferences.hud_card_w, preferences.hud_x, preferences.hud_y, preferences.hud_side = now
         context.preferences.is_dirty = True
-    if (wm.rigkit_hud_folded, wm.rigkit_hud_pick) != (preferences.hud_folded, preferences.hud_pick):
-        preferences.hud_folded, preferences.hud_pick = wm.rigkit_hud_folded, wm.rigkit_hud_pick
+    if (wm.rigkit_hud_folded, wm.rigkit_hud_pick, wm.rigkit_hud_pages) != (preferences.hud_folded, preferences.hud_pick, preferences.hud_pages):
+        preferences.hud_folded, preferences.hud_pick, preferences.hud_pages = wm.rigkit_hud_folded, wm.rigkit_hud_pick, wm.rigkit_hud_pages
         context.preferences.is_dirty = True
 
 
@@ -2179,6 +2333,9 @@ def _draw_hud():
     try:
         if not hud_visible(context):
             return
+        folded = 1.0 if context.window_manager.rigkit_hud_folded else 0.0
+        if _FOLD["target"] != folded:   # never half of each: that drew the arrow alone, with no dock
+            _FOLD.update(target=folded, off=0.0, vel=0.0, start=-1e9)
         region_key = context.region.as_pointer()
         hot, down = _HOVER.get(region_key, (None, None))
         layout, gone = build_layout(context), None
@@ -2414,6 +2571,7 @@ class RIGKIT_PT_credits(bpy.types.Panel):
     bl_region_type = 'UI'
     bl_category = "Mastery"
     bl_parent_id = "RIGKIT_PT_sidebar"
+    bl_order = 1   # under Shortcuts
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
@@ -2425,7 +2583,7 @@ CLASSES = (RIGKIT_GT_hud, RIGKIT_GGT_hud, RIGKIT_OT_hud_wheel, RIGKIT_OT_hud_awa
 
 PROPS = {
     "rigkit_hud_show": lambda: bpy.props.BoolProperty(name="Show HUD", default=True, update=_on_redraw),
-    "rigkit_hud_scale": lambda: bpy.props.FloatProperty(name="HUD Size", default=1.0, min=0.5, max=2.0, update=_on_redraw),
+    "rigkit_hud_scale": lambda: bpy.props.FloatProperty(name="HUD Size", default=1.0, min=0.5, max=2.0, update=_on_scale),
     "rigkit_hud_x": lambda: bpy.props.FloatProperty(default=0.0, options={'SKIP_SAVE'}),
     "rigkit_hud_y": lambda: bpy.props.FloatProperty(default=0.0, options={'SKIP_SAVE'}),
     "rigkit_hud_side": lambda: bpy.props.StringProperty(default="", options={'SKIP_SAVE'}),   # "", "L" or "R"
@@ -2434,6 +2592,7 @@ PROPS = {
     "rigkit_tab": lambda: bpy.props.StringProperty(default="", update=_on_redraw),
     "rigkit_hud_folded": lambda: bpy.props.BoolProperty(default=False, options={'SKIP_SAVE'}),   # use fold() to change it
     "rigkit_hud_pick": lambda: bpy.props.StringProperty(default="", options={'SKIP_SAVE'}),   # the tool a folded dock shows
+    "rigkit_hud_pages": lambda: bpy.props.StringProperty(default="", options={'SKIP_SAVE'}),   # the last tool of each tile: rig:bones,…
 }
 
 
@@ -2445,6 +2604,7 @@ def register():
     preferences = prefs()
     apply_theme(preferences.hud_theme if preferences is not None else 'GRAY')
     _kept()
+    bpy.app.handlers.load_post.append(_on_load)
     _add_keymaps()
 
 
@@ -2453,14 +2613,28 @@ def _kept():
     preferences = prefs()
     if preferences is not None:
         wm = bpy.context.window_manager
+        if preferences.hud_scale > 0.0:
+            wm.rigkit_hud_scale = preferences.hud_scale
+        elif abs(wm.rigkit_hud_scale - 1.0) > 1e-4:   # until 0.19.2 only the running window knew the size: take that one over
+            preferences.hud_scale = wm.rigkit_hud_scale
         wm.rigkit_card_w = preferences.hud_card_w
         wm.rigkit_hud_x, wm.rigkit_hud_y = preferences.hud_x, preferences.hud_y
         wm.rigkit_hud_side = preferences.hud_side if preferences.hud_side in ("", "L", "R") else ""
         wm.rigkit_hud_folded, wm.rigkit_hud_pick = preferences.hud_folded, preferences.hud_pick
+        wm.rigkit_hud_pages = preferences.hud_pages
         _FOLD.update(target=1.0 if preferences.hud_folded else 0.0, off=0.0, vel=0.0, start=-1e9)
 
 
+@bpy.app.handlers.persistent
+def _on_load(_path):
+    """Opening a file gives Blender a new window manager, with none of the dock's settings: put them back."""
+    _kept()
+    tag_redraw()
+
+
 def unregister():
+    if _on_load in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_on_load)
     _remove_keymaps()
     remove_draw_handler()
     for cls in reversed(CLASSES):

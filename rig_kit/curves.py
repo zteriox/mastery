@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """F-Curve helpers for Blender 5's slotted actions, shared by Mastery's Controls, Keys and Library panels."""
+import re
+
 import bpy
 from bpy_extras import anim_utils
 
@@ -53,6 +55,9 @@ def ensure_fcurve(obj, path, index=0, group=None):
 def bone_of(fcurve):
     """The bone a curve animates, or None."""
     head = 'pose.bones["'
+    if "\\" in fcurve.data_path:   # a name with a quote or a backslash in it
+        found = re.match(r'pose\.bones\["((?:[^"\\]|\\.)*)"\]', fcurve.data_path)
+        return bpy.utils.unescape_identifier(found.group(1)) if found else None
     return fcurve.data_path[len(head):].split('"]', 1)[0] if fcurve.data_path.startswith(head) else None
 
 

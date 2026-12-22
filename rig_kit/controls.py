@@ -1202,7 +1202,8 @@ def _hold(obj, names, was, keyed, sparse=()):
     for frame in frames:
         scene.frame_set(frame)
         bad |= {name for name in names if name not in bad and counts(frame, name) and off(frame, name) > switching.SAME}
-    for name in [name for name in sorted(bad, key=lambda name: depth(obj.data.bones[name])) if name in sparse]:
+
+    def hold_sparse(name):
         pose_bone, rows, last = pose_bones[name], {}, None
         for frame in sparse[name]:
             scene.frame_set(frame)
@@ -1215,7 +1216,8 @@ def _hold(obj, names, was, keyed, sparse=()):
                 fcurve = channelbag.fcurves.new(path, index=index)
                 fcurve.group = channelbag.groups.get(name) or channelbag.groups.new(name)
             switching._set_keys(fcurve, {frame: row[channel] for frame, row in rows.items()})
-    for name in [name for name in sorted(bad, key=lambda name: depth(obj.data.bones[name])) if name not in sparse]:
+
+    def hold_all(name):
         pose_bone, rows, hold = pose_bones[name], [], set(keyed.get(name, ()))
         for frame in frames:
             scene.frame_set(frame)
@@ -1231,6 +1233,17 @@ def _hold(obj, names, was, keyed, sparse=()):
             if not more - hold:
                 break
             hold |= more
+
+    def moved(name):   # it was right, but what it hangs on is somewhere else now
+        for frame in frames:
+            scene.frame_set(frame)
+            if counts(frame, name) and off(frame, name) > switching.SAME:
+                return True
+        return False
+    for name in sorted(names, key=lambda name: depth(obj.data.bones[name])):   # the torso before the limbs that hang on it
+        if name in bad or any(parent.name in bad for parent in obj.data.bones[name].parent_recursive) and moved(name):
+            bad.add(name)
+            (hold_sparse if name in sparse else hold_all)(name)
     worst = 0.0
     for frame in frames:
         scene.frame_set(frame)

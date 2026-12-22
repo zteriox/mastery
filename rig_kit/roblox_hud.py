@@ -116,7 +116,6 @@ def build(builder, context):
     rig = bpy.data.objects.get(settings.rbx_anim_armature) if settings is not None and settings.rbx_anim_armature else None
     rig = rig if rig is not None and rig.type == 'ARMATURE' else None
     link = studio_status()
-    builder.pages("rbx:page", PAGES, wm.rigkit_rbx_page, _set_page)
     builder.block("Studio link", 190.0)
     builder.switch("rbx:link", "Connect", link != "off", _toggle_link)
     builder.pair("Studio", {"off": "off", "waiting": "waiting · port %d" % _server_port(context), "connected": "connected"}[link])
@@ -153,11 +152,13 @@ def _build_anim(builder, context, disabled):
     armature = fbx.target_armature(context)
     fbx_settings = fbx.props(context)
     live = link == "connected" and _can("rig_kit.studio_save")
-    builder.block("To Roblox", 160.0)
+    builder.block("To Roblox", 170.0)
     builder.buttons([
         ("rbx:save", "Save to Studio…", ("op", "rig_kit.studio_save", {}), {"style": "primary"} if live else disabled),
+        ("rbx:clips", "Send every clip…", ("op", "rig_kit.clips_send", {}), {} if link == "connected" and _can("rig_kit.clips_send") else disabled),
         ("rbx:copy", "Copy to clipboard", ("op", "object.rbxanims_bake", {}), {} if _can("object.rbxanims_bake") else disabled),
         ("rbx:file", "Save .rbxanim", ("op", "object.rbxanims_bake_file", {}), {} if _can("object.rbxanims_bake_file") else disabled),
+        ("rbx:clips_file", "Every clip to a file…", ("op", "rig_kit.clips_file", {}), {} if _can("rig_kit.clips_file") else disabled),
     ])
     from . import export_place
     if export_place.master_of(armature) is not None if armature is not None else False:
@@ -246,6 +247,14 @@ class RIGKIT_OT_studio_save(bpy.types.Operator):
     name: bpy.props.StringProperty(name="Name", default="")
     loop: bpy.props.BoolProperty(name="Loop", default=False)
     priority: bpy.props.EnumProperty(name="Priority", items=[(p, p, "") for p in PRIORITIES], default="Action")
+    camera: bpy.props.BoolProperty(name="Its camera too", description="Save the camera's move beside it, as a script that plays it",
+                                   default=False, options={'SKIP_SAVE'})
+
+    def draw(self, context):
+        from . import camera_send
+        self.layout.use_property_split = True
+        for name in ("name", "loop", "priority") + (("camera",) if camera_send.the_camera(context) else ()):
+            self.layout.prop(self, name)
 
     @classmethod
     def poll(cls, context):
@@ -255,7 +264,9 @@ class RIGKIT_OT_studio_save(bpy.types.Operator):
 
     def invoke(self, context, event):
         from .controls import rig_of
+        from . import camera
         self.name = self.name or rig_of(context).animation_data.action.name
+        self.camera = bool(camera.camera_rigs(context.scene))
         return context.window_manager.invoke_props_dialog(self, width=280, confirm_text="Save")
 
     def execute(self, context):
@@ -264,6 +275,12 @@ class RIGKIT_OT_studio_save(bpy.types.Operator):
         obj = rig_of(context)
         outbox.append({"type": "save", "armature": obj.name, "name": self.name.strip() or "Animation", "loop": self.loop,
                        "priority": self.priority})
+        if self.camera:
+            from . import camera_send
+            try:
+                outbox.append(camera_send.ask(context, (self.name.strip() or "Animation") + " camera"))
+            except ValueError as problem:
+                self.report({'WARNING'}, str(problem))
         studio_said.update(text="on its way…", bad=False)
         self.report({'INFO'}, "Studio saves %s in a moment" % (self.name or "it"))
         return {'FINISHED'}
@@ -333,7 +350,8 @@ def register():
     if not _skipped:
         _rbx().register()
         _registered = True
-    hud.add_panel("roblox", "Roblox", "Roblox", dock_icons.ROBLOX, build, order=70)
+    hud.add_panel("roblox", "Roblox", "Roblox", dock_icons.ROBLOX, build, order=70,
+                  pages=("rbx:page", PAGES, lambda: bpy.context.window_manager.rigkit_rbx_page, _set_page))
     hud.STATUS["fn"] = status
 
 

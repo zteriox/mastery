@@ -24,6 +24,9 @@ local Icons = require(script.Icons)
 local Rig = require(script.Rig)
 local Connection = require(script.Connection)
 local Preview = require(script.Preview)
+local CameraShot = require(script.CameraShot)
+local CameraFile = require(script.CameraFile)
+local DriverFile = require(script.DriverFile)
 local Weld = require(script.Weld)
 local WeldPopup = require(script.WeldPopup)
 local Dress = require(script.Dress)
@@ -108,17 +111,17 @@ local function say(text: string, bad: boolean?)
 	hud:say(text, bad)
 end
 
-local syncTool = hud:tool("sync", "Sync", Icons.sync, 1)
-local playTool = hud:tool("play", "Play", Icons.play, 1)
-local saveTool = hud:tool("save", "Save", Icons.save, 1)
-local swordTool = hud:tool("sword", "Sword", Icons.sword, 2)
-local rigTool = hud:tool("rig", "Rig", Icons.rig, 2)
-local jointsAt = #hud.tools + 1 -- the Joints tool goes here, once what it needs is there
-local avatarTool = hud:tool("avatar", "Avatar", Icons.avatar, 2)
-local setupTool = hud:tool("setup", "Setup", Icons.setup, 3)
+-- the tools; the dock's tiles come at the end of this file, once every card is filled
+local syncTool = hud:tool("sync", "Sync")
+local playTool = hud:tool("play", "Play")
+local saveTool = hud:tool("save", "Save")
+local swordTool = hud:tool("sword", "Sword")
+local rigTool = hud:tool("rig", "Rig")
+local avatarTool = hud:tool("avatar", "Avatar")
+local setupTool = hud:tool("setup", "Setup")
 
 -- One undo step. Returns false, with the reason shown, when fn fails.
-local function record(name: string, fn: () -> ()): boolean
+local function record(name: string, fn: () -> ()): (boolean, string?)
 	local id = History:TryBeginRecording("Mastery: " .. name)
 	local ok, err = pcall(fn)
 	if id then
@@ -126,9 +129,11 @@ local function record(name: string, fn: () -> ()): boolean
 			else Enum.FinishRecordingOperation.Cancel)
 	end
 	if not ok then
-		say((tostring(err):gsub("^.-:%d+: ", "")), true)
+		local why = (tostring(err):gsub("^.-:%d+: ", ""))
+		say(why, true)
+		return false, why
 	end
-	return ok
+	return true
 end
 
 local libraryShown: () -> () -- set by the Avatar card
@@ -239,7 +244,7 @@ Selection.SelectionChanged:Connect(function()
 	end
 end)
 
--- The Joints tool sits beside Rig on the dock; it is made here because it needs the rig functions above.
+-- The Joints tool shares Rig's tile; it is made here because it needs the rig functions above.
 local joints = JointsTool.new(hud, {
 	plugin = plugin, gui = gui, say = say, record = record, setting = setting, save = save,
 	model = function()
@@ -250,7 +255,6 @@ local joints = JointsTool.new(hud, {
 	end,
 	changed = reloadRig,
 })
-table.insert(hud.tools, jointsAt, table.remove(hud.tools) :: any)
 
 local function needRig(): boolean
 	if not state.rig then
@@ -423,7 +427,9 @@ local function toBlender()
 				names[name] = true
 			end
 		end
+		local events = data.events
 		data = preview:bake(state.rig, names, conn.fps)
+		data.events = events
 	end
 	local ok, err = conn:send(state.armature :: string, data)
 	say(if ok then string.format("Sent to %s (%d keyframes).", state.armature :: string, #data.kfs) else tostring(err), not ok)
@@ -479,8 +485,34 @@ local player = UI.player(playTab, state.loop, {
 	end,
 })
 setKeys = player.setKeys
+-- Through Blender's camera: the view follows the last camera move sent, in step with the animation
+local throughCamera: any = nil -- its data, while the switch is on
+local throughOf: Model? = nil -- the rig it is on
+local dropCamera: () -> () -- the switch goes off (set with it)
+local viewBefore: { any }? = nil
+local function leaveCamera()
+	local camera = workspace.CurrentCamera
+	if viewBefore and camera then
+		camera.CFrame, camera.FieldOfView, camera.FieldOfViewMode = table.unpack(viewBefore)
+	end
+	viewBefore = nil
+end
+local function lookThrough(seconds: number)
+	local camera = workspace.CurrentCamera
+	if throughCamera and throughOf ~= state.model then
+		dropCamera()
+	end
+	if not throughCamera or not camera or not preview.track or not state.model then
+		return leaveCamera()
+	end
+	viewBefore = viewBefore or { camera.CFrame, camera.FieldOfView, camera.FieldOfViewMode }
+	local seen, fov = CameraShot.at(seconds, throughCamera)
+	camera.FieldOfViewMode = Enum.FieldOfViewMode.Vertical
+	camera.CFrame, camera.FieldOfView = CameraShot.origin(state.model, throughCamera) * seen, fov
+end
 preview.onTick = function(seconds, length, playing, back)
 	player.set(seconds, length, playing, back, state.fps)
+	lookThrough(seconds)
 end
 player.set(0, 0, false, false, 60)
 
@@ -498,6 +530,40 @@ showSteps = UI.segments(speedBlock, { { id = "0.1", label = "0.1x" }, { id = "0.
 end)
 UI.switch(speedBlock, "Save at this speed too", false, function(on)
 	state.bakeSpeed = on
+end)
+
+local lastShot: ModuleScript? = nil -- the camera move Blender sent last
+local showThrough: (boolean) -> ()
+local function readCamera(): boolean -- the last one sent to this rig
+	local folder = state.model and state.model:FindFirstChild("CameraShots")
+	local shot: Instance? = if lastShot and folder and lastShot.Parent == folder then lastShot else nil
+	if folder and not shot then
+		for _, child in ipairs(folder:GetChildren()) do
+			shot = if child:IsA("ModuleScript") then child else shot
+		end
+	end
+	local ok, data = pcall(function()
+		return CameraFile.read((shot :: ModuleScript).Source)
+	end)
+	throughCamera, throughOf = if ok then data else nil, state.model
+	return throughCamera ~= nil
+end
+dropCamera = function()
+	throughCamera = nil
+	showThrough(false)
+end
+showThrough = UI.switch(speedBlock, "Through Blender's camera", false, function(on)
+	throughCamera = nil
+	if not on then
+		return lookThrough(0)
+	end
+	if not readCamera() then
+		showThrough(false)
+		return say("No camera on this rig yet. In Blender: Camera, Send to Studio.", true)
+	end
+	if ready() then
+		lookThrough(preview.time)
+	end
 end)
 
 local playRow = UI.row(playTab, 2)
@@ -793,6 +859,45 @@ for _, signal in ipairs({ History.OnUndo, History.OnRedo }) do
 	end)
 end
 
+-- Save several clips at once, as one undo step. clips: { name, loop, priority, get = () -> its animation }.
+-- Returns what to say, and whether something is wrong with it. One that fails doesn't stop the rest.
+local function saveClips(model: Model, clips: { any }): (string, boolean)
+	local made, failed, why = {}, {}, ""
+	for _, clip in ipairs(clips) do
+		local ok, err = pcall(function()
+			local rig = Rig.new(model)
+			assert(rig:load(clip.get()) > 0, "none of its bones are on " .. model.Name)
+			local sequence = rig:toKeyframeSequence(clip.loop == true, PRIORITY[clip.priority] or Enum.AnimationPriority.Action)
+			sequence.Name = tostring(clip.name)
+			table.insert(made, sequence)
+		end)
+		if not ok then
+			table.insert(failed, tostring(clip.name))
+			why = (tostring(err):gsub("^.-:%d+: ", ""))
+		end
+	end
+	if #made > 0 then
+		local saved = record(string.format("save %d clips", #made), function()
+			local folder = animSaves(model)
+			for _, sequence in ipairs(made) do
+				sequence.Name = uniqueName(folder, sequence.Name)
+				sequence.Parent = folder
+			end
+		end)
+		if not saved then
+			return "Studio could not save them.", true
+		end
+	end
+	if model == state.model then
+		refreshSaved()
+	end
+	local text = string.format("Saved %d clips on %s.", #made, model.Name)
+	if #failed > 0 then
+		text ..= string.format(" Not %s: %s", table.concat(failed, ", "), why)
+	end
+	return text, #failed > 0
+end
+
 local bringRow = hud:block(saveTool, "From a file or the place", 190, "bring")
 local pastePanel = hud:block(saveTool, "Or paste it", 260, "bring")
 local fbxRow = hud:block(saveTool, "FBX", 190, "bring")
@@ -839,6 +944,17 @@ UI.button(bringRow, "Open a file…", function()
 	local decoded, data = pcall(Connection.decode, (file :: File):GetBinaryContents())
 	if not decoded then
 		say("That file is not an animation.", true)
+		return
+	end
+	if type(data) == "table" and type(data.clips) == "table" then -- Blender's Every clip to a file
+		if needRig() then
+			for _, clip in ipairs(data.clips) do
+				clip.get = function()
+					return clip.animation
+				end
+			end
+			say(saveClips(state.model :: Model, data.clips))
+		end
 		return
 	end
 	if loadData(data) then
@@ -1506,7 +1622,7 @@ libraryShown = AvatarTab.build(hud, avatarTool, {
 })
 
 ------------------------------------------------------------------------------------------------ Setup
-hud:pages(setupTool, { { id = "setup", label = "Setup" }, { id = "credits", label = "Credits" } }, "setup")
+hud:pages(setupTool, { { id = "setup", label = "Setup" }, { id = "keys", label = "Shortcuts" }, { id = "credits", label = "Credits" } }, "setup")
 UI.themes((hud:block(setupTool, "Colour", 260, "setup")), setting("Theme", "Gray"), function(id)
 	UI.setTheme(id, gui)
 	save("Theme", id)
@@ -1522,6 +1638,15 @@ UI.button(sizeBlock, "Back to the bottom", function()
 end)
 local portBlock = hud:block(setupTool, "Blender's port", 120, "setup")
 local portBox = UI.field(portBlock, tostring(state.port), "31337")
+
+local howKeys = hud:block(setupTool, "Set your own keys", 300, "keys")
+for _, step in ipairs({ "1. File > Advanced > Customize Shortcuts.", "2. Type Mastery in its search box.", "3. Click beside an action and press your keys." }) do
+	UI.hint(howKeys, step).TextColor3 = C.text
+end
+local whatKeys = hud:block(setupTool, "What can have one", 250, "keys")
+for _, line in ipairs({ "Each tool: opens its card, or closes it.", "The dock: shows or hides it.", "Play or pause the animation." }) do
+	UI.hint(whatKeys, line)
+end
 
 for _, entry in ipairs(Credits) do
 	local credit = hud:block(setupTool, entry.name, 220, "credits")
@@ -1597,6 +1722,18 @@ local function doSave(ask: any, model: Model): string
 	return string.format("Saved %s on %s.", sequence.Name, model.Name)
 end
 
+local function doClips(ask: any, model: Model): (string, boolean)
+	local rest = Rig.new(model):restCalibration()
+	for _, clip in ipairs(ask.clips) do
+		clip.get = function()
+			local ok, data = conn:fetch(ask.armature, rest or {}, clip.action)
+			assert(ok, "could not read it: " .. tostring(data))
+			return data
+		end
+	end
+	return saveClips(model, ask.clips)
+end
+
 local function doJoints(ask: any, model: Model): string
 	local rig = Rig.new(model)
 	local ok, rest = conn:boneRest(ask.armature)
@@ -1620,22 +1757,87 @@ local function doJoints(ask: any, model: Model): string
 		else string.format("%s already has %s.", model.Name, if had == 1 then "it" else "them")
 end
 
+-- A script Blender sent something in: a ModuleScript in a folder on the model.
+local function saveModule(model: Instance, folderName: string, name: string, source: string): ModuleScript
+	local module = Instance.new("ModuleScript")
+	local ok, why = record("save " .. name, function()
+		module.Source = source
+		local folder = model:FindFirstChild(folderName)
+		if not folder then
+			folder = Instance.new("Folder")
+			;(folder :: Instance).Name = folderName
+			;(folder :: Instance).Parent = model
+		end
+		module.Name = uniqueName(folder :: Instance, name)
+		module.Parent = folder
+	end)
+	assert(ok, "Studio could not save it: " .. tostring(why))
+	return module
+end
+
+-- Sent again it gets a new name, and nothing is overwritten: say which one the game's scripts still use.
+local function older(module: ModuleScript, name: string): string
+	return if module.Name == name then "" else string.format(" Your scripts still use %s until you change the name in them.", name)
+end
+
+local function doCamera(ask: any, model: Model): string
+	local source = CameraFile.write(script.CameraShot.Source, ask.shot)
+	assert(#source < 199000, "the camera's move is too long for one script. Send it in parts, with a shorter frame range")
+	local shot = saveModule(model, "CameraShots", ask.name, source)
+	lastShot = shot
+	if throughCamera and throughOf == model then -- looking through the one before
+		readCamera()
+	end
+	return string.format("Saved %s in %s's CameraShots.%s", shot.Name, model.Name, older(shot, ask.name))
+end
+
+local function doDriver(ask: any, model: Instance): string
+	local source = DriverFile.write(script.LiveDriver.Source, ask.driver)
+	assert(#source < 199000, "it has too many pieces for one script. Make two drivers of it")
+	local module = saveModule(model, "Drivers", ask.name, source)
+	return string.format("Saved %s in %s's Drivers. Its first lines say how to use it.%s", module.Name, model.Name, older(module, ask.name))
+end
+
+-- Where a driver goes: the rig its pieces are on, or for loose parts the model or folder they are in.
+local function driverHome(rig: Model?): Instance?
+	local picked: Instance? = Selection:Get()[1]
+	local model = state.model
+	if not picked or model and model.Parent and (picked == model or picked:IsDescendantOf(model)) then
+		return rig
+	end
+	local at: Instance? = picked
+	while at and at ~= workspace and at ~= game do
+		if (at:IsA("Model") or at:IsA("Folder")) and at.Name ~= "Drivers" and at.Name ~= "CameraShots" then
+			return at
+		end
+		at = at.Parent
+	end
+	return if picked:IsDescendantOf(workspace) then nil else rig
+end
+
+local ASKED: { [string]: any } = { camera = doCamera, driver = doDriver, save = doSave, joints = doJoints, clips = doClips }
 local polling = 0
 pollBlender = function()
 	polling += 1
 	local mine = polling
 	task.spawn(function()
 		while mine == polling and conn.connected and gui.Enabled do
-			local asks = conn:outbox()
+			local asks = conn:outbox(state.model ~= nil or #Selection:Get() > 0)
 			if not asks then
 				return
 			end
 			for _, ask in ipairs(asks) do
-				local model = rigFor(ask.armature)
-				local ok, text = false, "Select the rig in Studio first, then press it again."
-				if model then
-					ok, text = pcall(if ask.type == "save" then doSave else doJoints, ask, model)
-					text = (tostring(text):gsub("^.-:%d+: ", ""))
+				local model: any = rigFor(ask.armature)
+				local ok, text, bad = false, "Select the rig in Studio first, then press it again.", false
+				if ask.type == "driver" then
+					model = driverHome(model)
+					text = "Select the rig, or the Model or Folder the pieces are in, in Studio first. Then press it again."
+				end
+				if not ASKED[ask.type] then
+					text = "This Studio has an older Mastery. Update its plugin, then press it again."
+				elseif model then
+					ok, text, bad = pcall(ASKED[ask.type] :: any, ask, model)
+					text, ok = (tostring(text):gsub("^.-:%d+: ", "")), ok and not bad
 				end
 				say("From Blender: " .. text, not ok)
 				conn:said(text, not ok)
@@ -1677,15 +1879,58 @@ local function shown()
 		weldPopup:close()
 	end
 end
-toggle.Click:Connect(function()
-	gui.Enabled = not gui.Enabled
+local function setShown(on: boolean)
+	gui.Enabled = on
 	shown()
-	local on = gui.Enabled
 	task.delay(1, function() -- a save stops Studio for a moment: not while the dock comes up
 		if gui.Enabled == on then
 			save("Shown", on)
 		end
 	end)
+end
+toggle.Click:Connect(function()
+	setShown(not gui.Enabled)
+end)
+
+-- Shortcuts (zter, 2026-12-22). A plugin offers actions; the keys are each person's, set in Studio's own Customize
+-- Shortcuts window. The ids stay the same for ever: Studio keeps the keys under them.
+local function action(id: string, name: string, says: string, run: () -> ())
+	local ok, made = pcall(function()
+		return plugin:CreatePluginAction("Mastery_" .. id, "Mastery: " .. name, says, ICON, true)
+	end)
+	if ok then
+		made.Triggered:Connect(function()
+			if RunService:IsEdit() then
+				run()
+			end
+		end)
+	else
+		warn("[Mastery] no shortcut for " .. name .. ": " .. tostring(made))
+	end
+end
+action("dock", "Show or hide", "Show or hide Mastery's dock", function()
+	setShown(not gui.Enabled)
+end)
+for _, entry in ipairs({ { "sync", "Sync" }, { "play", "Play" }, { "save", "Save" }, { "sword", "Sword" }, { "rig", "Rig" },
+	{ "joints", "Joints" }, { "avatar", "Avatar" }, { "setup", "Setup" } }) do
+	action(entry[1], entry[2], "Open Mastery's " .. entry[2] .. " card, or close it", function()
+		if gui.Enabled and hud.openId == entry[1] then
+			hud:summon(entry[1]) -- closes it
+			return
+		end
+		if not gui.Enabled then
+			setShown(true)
+		end
+		if hud.openId ~= entry[1] then
+			hud:summon(entry[1])
+		end
+	end)
+end
+action("playpause", "Play or pause", "Play or pause the animation loaded in Mastery", function()
+	local fresh = preview.track == nil
+	if gui.Enabled and ready() and not fresh then -- loading already started it
+		preview:press(false)
+	end
 end)
 hud.onOpen = function(id)
 	joints.open(id == "joints" and gui.Enabled)
@@ -1698,7 +1943,7 @@ hud.onOpen = function(id)
 	end
 end
 plugin.Unloading:Connect(function()
-	conn:stopLive()
+	conn:disconnect()
 	preview:stop()
 	joints.close()
 	gui:Destroy()
@@ -1707,6 +1952,12 @@ end)
 showConnection()
 refreshSaved()
 refreshHeld()
+-- the dock, as on the Blender side: tools for the same job share a tile (zter, 2026-12-22)
+hud:tile("sync", "Sync", "Sync", Icons.sync, 1, { syncTool })
+hud:tile("anim", "Anim", "Animation", Icons.play, 1, { playTool, saveTool })
+hud:tile("sword", "Sword", "Sword", Icons.sword, 2, { swordTool })
+hud:tile("rig", "Rig", "Rig", Icons.rig, 2, { rigTool, joints.tool, avatarTool })
+hud:tile("setup", "Setup", "Setup", Icons.setup, 3, { setupTool })
 hud:open(hud.lastTool)
 hud:layout()
 for _, inst in ipairs(Selection:Get()) do

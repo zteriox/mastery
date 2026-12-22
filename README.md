@@ -9,7 +9,7 @@
 
 Mastery is two parts that work together:
 
-- **The Blender add-on:** a dock of eleven tools over the 3D view, for posing, animating and sending rigs to Roblox.
+- **The Blender add-on:** a dock of tools over the 3D view, for posing, animating and sending rigs to Roblox.
 - **The Studio plugin:** the same kind of dock inside Roblox Studio. It takes animations from Blender, plays them on your rig and saves them.
 
 Each part also works on its own. You need Blender 5.0 or newer.
@@ -30,7 +30,7 @@ Don't use the green **Code > Download ZIP** button. That zip is the source code,
 
 The dock shows up at the bottom of the 3D view. If you can't see it, press **N**, open the **Mastery** tab and turn on **Show HUD**.
 
-To update, do the same steps with the new zip, then restart Blender.
+To update, do the same steps with the new zip, then restart Blender. Don't remove the old version first.
 
 ### Roblox Studio
 
@@ -59,17 +59,22 @@ No connection? **Copy to clipboard** and **Save .rbxanim** get the animation acr
 
 | Tool | What it does |
 |---|---|
-| **Rig** | Puts animation controls on a Roblox rig and switches limbs between FK and IK without changing the motion. It checks every frame, and undoes the switch if something moved. R6 rigs with leg IK of their own get FK too. |
+| **Rig** | Puts animation controls on a Roblox rig and switches limbs between FK and IK. The limb stays where it was on the frames you keyed; between them it follows its own curve. If a key pose would move, the switch is undone. R6 rigs with leg IK of their own get FK too. |
 | **Bones** | Groups bones into collections you can show, hide and select. |
 | **Pivot** | Gives a bone extra points to turn around: heel, toe, sword tip, a corner. |
 | **Parent** | Changes what a bone or object follows partway through an animation, like a sword going from back to hand. |
 | **Pose** | Resets a pose to rest (Alt+R and Alt+G in one), mirrors a pose or a whole animation, makes in-betweens, and slides arms out of the body. |
-| **Paths** | Draws the path a bone travels. Drag its keys and handles right in the view. |
+| **Driver** | One yellow handle that moves many pieces: bend a tentacle, run a wave through it, lift a field of rocks, or go between two poses you record. It can go to Studio as a script, so your game moves the handle. |
+| **Paths** | Draws the path a bone travels, and can colour it by speed. Drag its keys and handles right in the view. |
 | **Onion** | Shows see-through ghosts of the poses around the current frame, and pins poses to compare. |
-| **Keys** | Drag a bone's keys right on its graph. Smooths curves, splits keys, makes stepped animation, and changes the frame rate without changing the timing. Makes a section longer, shorter or backwards. |
+| **Keys** | Drag a bone's keys right on its graph. Smooths curves, splits keys, makes stepped animation, and changes the frame rate without changing the timing. Makes a section longer, shorter or backwards. Staggers the parts of a chain, and closes a loop. |
+| **Camera** | A camera rig for cutscenes. The camera's move can go to Studio as a script that plays it. |
 | **Library** | Saves clips to paste on other rigs, saves whole rigs to add to any scene, and plays reference videos at real speed. |
 | **Check** | Plays an R6 animation and lists what looks off: arms in the body, sliding feet, jolts. Click one to go there. |
-| **Roblox** | Brings rigs in, sends animations out, and links to Studio. |
+| **Events** | Puts a name on a frame, like "hit". It arrives in Roblox as an animation event your scripts can listen to. |
+| **Roblox** | Brings rigs in, sends one animation or every clip out, and links to Studio. |
+
+Tools for the same job share a tile, with pages at the top of the card. Every tool can have a shortcut, set in the **Mastery** tab of the N sidebar.
 
 Drag the dock by an empty edge to move it. It stands up when it's near the left or right side, and stays where you leave it, also after a restart. Hold a corner of an open card to make it narrower: its parts stack up into one tall column. **Reset HUD** in the N sidebar puts everything back. The colour is in the **Mastery** tab of the N sidebar.
 
@@ -86,7 +91,7 @@ Drag the dock by an empty edge to move it. It stands up when it's near the left 
 | **Avatar** | Loads a Roblox user's avatar, or a plain rig, to animate. |
 | **Setup** | Colour, size, port and credits. |
 
-Studio's dock works like Blender's: drag it anywhere, and hold a corner of an open card to resize it.
+In Studio, **Sync**, **Animation** (play, save, bring in), **Sword**, **Rig** (rig, joints, avatar) and **Setup** are the tiles. Studio's dock works like Blender's: drag it anywhere, and hold a corner of an open card to resize it.
 
 ## How it works
 

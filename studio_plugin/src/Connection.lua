@@ -28,14 +28,14 @@ function Connection.new(port: number)
 	return self
 end
 
-local function request(self: any, method: string, path: string, body: string?, accept: string?): (boolean, any)
+local function request(self: any, method: string, path: string, body: string?, accept: string?, rig: string?): (boolean, any)
 	local ok, response = pcall(function()
 		return HttpService:RequestAsync({
 			Url = string.format("http://localhost:%d%s", self.port, path),
 			Method = method :: any,
 			Body = body,
 			Headers = if body then { ["Content-Type"] = "application/json", ["Accept"] = accept or "application/json" }
-				else { ["Accept"] = accept or "application/json" },
+				else { ["Accept"] = accept or "application/json", ["X-Mastery-Rig"] = rig },
 			Compress = Enum.HttpCompression.None,
 		})
 	end)
@@ -87,10 +87,14 @@ function Connection:disconnect()
 	self.armatures = {}
 end
 
-function Connection:fetch(armature: string, rest: any?): (boolean, any)
+-- clip: one of the rig's other animations, by name; without it, the open one.
+function Connection:fetch(armature: string, rest: any?, clip: string?): (boolean, any)
 	local path = "/export_animation/" .. HttpService:UrlEncode(armature)
 	local ok, body
-	if rest then
+	if clip then
+		path ..= "?clip=" .. HttpService:UrlEncode(clip)
+		ok, body = request(self, "POST", path, HttpService:JSONEncode({ target_bone_rest = rest }), "application/octet-stream")
+	elseif rest then
 		ok, body = request(self, "POST", path, HttpService:JSONEncode({ target_bone_rest = rest }), "application/octet-stream")
 	else
 		ok, body = request(self, "GET", path, nil, "application/octet-stream")
@@ -127,9 +131,9 @@ function Connection:sendRig(name: string, bytes: string): (boolean, any)
 end
 
 -- What Blender's Save to Studio / Send joints buttons asked for since last time. nil: this Blender has no such thing
--- (an older Mastery, or RBXMonkey).
-function Connection:outbox(): { any }?
-	local ok, body = request(self, "GET", "/rigkit_outbox")
+-- (an older Mastery, or RBXMonkey). rig: is anything selected here? With two Studios open, the one with a rig gets it.
+function Connection:outbox(rig: boolean): { any }?
+	local ok, body = request(self, "GET", "/rigkit_outbox", nil, nil, if rig then "1" else "0")
 	if not ok then
 		return if string.find(tostring(body), "^404") then nil else {}
 	end

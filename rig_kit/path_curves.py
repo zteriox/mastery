@@ -2305,6 +2305,29 @@ def _line_colors(frames, cur, start, end, selected, wm, th):
     return out
 
 
+SPEED = ((0.15, 0.45, 1.0), (0.2, 0.85, 0.75), (1.0, 0.85, 0.2), (1.0, 0.2, 0.12))   # slowest to fastest
+
+
+def speed_colors(info):
+    """A colour per frame of the whole path: blue where the part moves slowly, red where it moves fast, on this path's
+    own scale. Even spacing is one colour. Made once per path update."""
+    colors = info.get("speed")
+    if colors is None:
+        frames, positions = info["frames"], info["positions"]
+        steps = [math.dist(a, b) / max(after - before, 1) if a is not None and b is not None else 0.0
+                 for a, b, before, after in zip(positions, positions[1:], frames, frames[1:])]
+        speeds = [(before + after) / 2 for before, after in zip(steps[:1] + steps, steps + steps[-1:])] or [0.0] * len(frames)
+        low, high = min(speeds, default=0.0), max(speeds, default=0.0)
+        spread = max(high - low, high * 0.25, 1e-9)   # nearly even: nearly one colour, not blue to red
+        colors = []
+        for speed in speeds:
+            along = min(max(0.5 + (speed - (low + high) / 2) / spread, 0.0), 1.0) * (len(SPEED) - 1)
+            stop = min(int(along), len(SPEED) - 2)
+            colors.append(_mix(SPEED[stop], SPEED[stop + 1], along - stop) + (1.0,))
+        info["speed"] = colors
+    return colors
+
+
 def _draw_lines():
     try:
         ctx = bpy.context
@@ -2319,7 +2342,7 @@ def _draw_lines():
         th = theme_colors()
         style = (cur, wm.mpp_display_type, wm.mpp_frames_before, wm.mpp_frames_after,
                  wm.mpp_use_custom_color, tuple(wm.mpp_color), tuple(wm.mpp_color_post),
-                 tuple(th.values()))
+                 wm.mpp_speed_colors, tuple(th.values()))
         shader = builtin_shader('POLYLINE_SMOOTH_COLOR')
         gpu.state.blend_set('ALPHA')
         gpu.state.depth_mask_set(False)
@@ -2337,7 +2360,8 @@ def _draw_lines():
                 if i1 - i0 >= 2:
                     fr = frames[i0:i1]
                     pos = [tuple(p) for p in info["positions"][i0:i1]]
-                    cols = _line_colors(fr, cur, start, end, selected, wm, th)
+                    cols = (speed_colors(info)[i0:i1] if wm.mpp_speed_colors
+                            else _line_colors(fr, cur, start, end, selected, wm, th))
                     batch = batch_for_shader(shader, 'LINE_STRIP', {"pos": pos, "color": cols})
                 cached = info["line"] = (sig, batch)
             if cached[1] is not None:
@@ -2452,7 +2476,7 @@ def _draw_dots_3d():
         col_cur = th["current"] + (1.0,)
         around = getattr(wm, "mpp_display_type", 'RANGE') == 'CURRENT_FRAME'
         sig = (show_points, show_keys, col_key, cur if around else None,
-               getattr(wm, "mpp_frames_before", 10), getattr(wm, "mpp_frames_after", 10), around)
+               getattr(wm, "mpp_frames_before", 10), getattr(wm, "mpp_frames_after", 10), around, wm.mpp_speed_colors)
         smalls, keys, current = [], [], []
         for _key, info, _sel in paths:
             cached = info.get("dots")
@@ -2467,8 +2491,9 @@ def _draw_dots_3d():
                     if not idx:
                         return None
                     pos = arr[idx] if np is not None else [arr[i] for i in idx]
-                    return batch_for_shader(shader, 'POINTS', {"pos": pos, "color": [col] * len(idx)})
-                cached = info["dots"] = (sig, batch(ss, (0.0, 0.0, 0.0, 1.0)), batch(ks, col_key),
+                    return batch_for_shader(shader, 'POINTS', {"pos": pos, "color": col if isinstance(col, list) else [col] * len(idx)})
+                small = [speed_colors(info)[i] for i in ss] if wm.mpp_speed_colors else (0.0, 0.0, 0.0, 1.0)
+                cached = info["dots"] = (sig, batch(ss, small), batch(ks, col_key),
                                          {f: i for i, f in enumerate(frames)})
             if cached[1] is not None:
                 smalls.append(cached[1])
@@ -2773,6 +2798,9 @@ _PROPS = {
     "mpp_in_front": lambda: bpy.props.BoolProperty(
         name="In Front", description="Draw the lines on top of everything (off: hidden behind meshes)",
         default=True, update=_on_style_changed),
+    "mpp_speed_colors": lambda: bpy.props.BoolProperty(
+        name="Speed Colors", description="Blue where the part moves slowly, red where it moves fast",
+        default=False, update=_on_style_changed),
     "mpp_use_custom_color": lambda: bpy.props.BoolProperty(
         name="Custom Colors", description="Use your own colors instead of the theme colors",
         default=False, update=_on_style_changed),
@@ -2829,6 +2857,7 @@ def draw_display(layout, context):
     col.use_property_decorate = False
     col.prop(wm, "mpp_line_width")
     col.prop(wm, "mpp_in_front")
+    col.prop(wm, "mpp_speed_colors")
     col.prop(wm, "mpp_use_custom_color")
     if wm.mpp_use_custom_color:
         sub = col.column(align=True)

@@ -13,49 +13,35 @@ Everyone whose work is in here, and where: credits.py.
 bl_info = {
     "name": "Mastery",
     "author": "zter",
-    "version": (0, 19, 2),
+    "version": (0, 20, 0),
     "blender": (5, 0, 0),
     "location": "3D Viewport > HUD (bottom), Sidebar > Mastery",
     "description": "Animation tools for Roblox rigs in one HUD: FK / IK controls, bone collections, pivots, dynamic parents, pose tools, motion paths, onion skin, key tools, animation checks, a cutscene camera rig that aims at a face, a clip library, rig presets, reference video, Roblox import / export and Studio sync",
     "category": "Animation",
 }
 
-if "hud" in locals():
-    import importlib
-    logo = importlib.reload(logo)
-    dock_icons = importlib.reload(dock_icons)
-    hud = importlib.reload(hud)
-    bones = importlib.reload(bones)
-    pivot = importlib.reload(pivot)
-    parent = importlib.reload(parent)
-    shared = importlib.reload(shared)
-    path_curves = importlib.reload(path_curves)
-    path_ghosts = importlib.reload(path_ghosts)
-    path_handles = importlib.reload(path_handles)
-    paths = importlib.reload(paths)
-    onion = importlib.reload(onion)
-    curves = importlib.reload(curves)
-    leg_ik = importlib.reload(leg_ik)
-    fk_handles = importlib.reload(fk_handles)
-    switching = importlib.reload(switching)
-    controls = importlib.reload(controls)
-    body = importlib.reload(body)
-    posing = importlib.reload(posing)
-    check = importlib.reload(check)
-    keys = importlib.reload(keys)
-    rigs = importlib.reload(rigs)
-    library = importlib.reload(library)
-    roblox_fbx = importlib.reload(roblox_fbx)
-    roblox_hud = importlib.reload(roblox_hud)
-    blocky = importlib.reload(blocky)
-    export_place = importlib.reload(export_place)
-    camera = importlib.reload(camera)
-else:
-    from . import logo, dock_icons, shared, hud, bones, pivot, parent, path_curves, path_ghosts, path_handles, paths, onion, curves, leg_ik, fk_handles, switching, controls, body, posing, check, keys, rigs, library, roblox_fbx, roblox_hud, blocky, export_place, camera
+import importlib
+
+# In the order they are read again when an update is installed over a running Mastery. One that is new in that update has
+# not been read yet: it is imported (reloading it by name was an error, and Mastery didn't turn on)
+_FILES = ("keep", "logo", "dock_icons", "hud", "bones", "pivot", "parent", "shared", "path_curves", "path_ghosts",
+          "path_handles", "paths", "onion", "curves", "leg_ik", "fk_handles", "switching", "controls", "body",
+          "posing", "check", "keys", "flow", "clips", "events", "rigs", "library", "roblox_fbx", "roblox_hud", "blocky", "export_place",
+          "camera", "camera_send", "driver", "driver_send", "shortcuts")
+for _file in _FILES:
+    if _file in globals():
+        globals()[_file] = importlib.reload(globals()[_file])
+    else:
+        globals()[_file] = importlib.import_module("." + _file, __name__)
 
 import bpy
 
-MODULES = (logo, hud, controls, blocky, bones, pivot, parent, posing, paths, onion, keys, rigs, library, check, roblox_fbx, roblox_hud, export_place, camera)
+MODULES = (logo, hud, controls, blocky, bones, pivot, parent, posing, paths, onion, keys, flow, clips, rigs, library, check, events, roblox_fbx, roblox_hud, export_place, camera, camera_send, driver, driver_send, shortcuts)
+
+
+def _theme_changed(self, context):
+    hud.apply_theme(self.hud_theme)
+    keep.changed(self, context)
 
 
 class RigKitPreferences(bpy.types.AddonPreferences):
@@ -67,22 +53,26 @@ class RigKitPreferences(bpy.types.AddonPreferences):
         description=("Path to Roblox's 'content' folder (or a version / Versions folder containing it). Used for "
                      "built-in meshes, fonts and clothing guides. Leave empty to find it from the Roblox Studio "
                      "install, or press Auto-Detect"),
-        subtype='DIR_PATH', default="")
+        subtype='DIR_PATH', default="", update=keep.changed)
 
     hud_theme: bpy.props.EnumProperty(name="HUD Colour", items=hud.THEME_ITEMS, default='GRAY',
-                                      update=lambda self, context: hud.apply_theme(self.hud_theme))
-    hud_card_w: bpy.props.FloatProperty(default=0.0, min=0.0, options={'HIDDEN'})   # how wide a corner made the cards (hud.py)
-    hud_x: bpy.props.FloatProperty(default=0.0, options={'HIDDEN'})   # where the dock was left (hud.py), for next time
-    hud_y: bpy.props.FloatProperty(default=0.0, options={'HIDDEN'})
-    hud_side: bpy.props.StringProperty(default="", options={'HIDDEN'})
-    hud_folded: bpy.props.BoolProperty(default=False, options={'HIDDEN'})   # the dock folded to one tool (hud.py)
-    hud_pick: bpy.props.StringProperty(default="", options={'HIDDEN'})      # …which one
+                                      update=_theme_changed)
+    # 0: never set in this version, so the size of the running window is taken over (hud.py)
+    hud_scale: bpy.props.FloatProperty(default=0.0, options={'HIDDEN'}, update=keep.changed)
+    hud_card_w: bpy.props.FloatProperty(default=0.0, min=0.0, options={'HIDDEN'}, update=keep.changed)   # how wide a corner made the cards (hud.py)
+    hud_x: bpy.props.FloatProperty(default=0.0, options={'HIDDEN'}, update=keep.changed)   # where the dock was left (hud.py), for next time
+    hud_y: bpy.props.FloatProperty(default=0.0, options={'HIDDEN'}, update=keep.changed)
+    hud_side: bpy.props.StringProperty(default="", options={'HIDDEN'}, update=keep.changed)
+    hud_folded: bpy.props.BoolProperty(default=False, options={'HIDDEN'}, update=keep.changed)   # the dock folded to one tool (hud.py)
+    hud_pick: bpy.props.StringProperty(default="", options={'HIDDEN'}, update=keep.changed)      # …which one
+    hud_pages: bpy.props.StringProperty(default="", options={'HIDDEN'}, update=keep.changed)     # the last tool used on each tile
+    hud_keys: bpy.props.StringProperty(default="", options={'HIDDEN'}, update=keep.changed)      # each tool's shortcut (shortcuts.py)
 
-    clips_dir: bpy.props.StringProperty(name="Clips Folder", subtype='DIR_PATH', default="",
+    clips_dir: bpy.props.StringProperty(name="Clips Folder", subtype='DIR_PATH', default="", update=keep.changed,
                                         description="Where the Library saves clips. Empty: Documents/Mastery/Clips")
-    rigs_dir: bpy.props.StringProperty(name="Rigs Folder", subtype='DIR_PATH', default="",
+    rigs_dir: bpy.props.StringProperty(name="Rigs Folder", subtype='DIR_PATH', default="", update=keep.changed,
                                        description="Where the Library saves rig presets. Empty: Documents/Mastery/Rigs")
-    references_dir: bpy.props.StringProperty(name="References Folder", subtype='DIR_PATH', default="",
+    references_dir: bpy.props.StringProperty(name="References Folder", subtype='DIR_PATH', default="", update=keep.changed,
                                              description="Videos the Library's Shuffle picks from. Empty: Documents/Mastery/References")
 
     def draw(self, context):
@@ -96,6 +86,9 @@ class RigKitPreferences(bpy.types.AddonPreferences):
         box = self.layout.box()
         box.label(text="HUD", icon='COLOR')
         box.row().prop(self, "hud_theme", expand=True)
+        box = self.layout.box()
+        box.label(text="Shortcuts", icon='KEYINGSET')
+        shortcuts.draw(box)
         box = self.layout.box()
         box.label(text="Library", icon='ASSET_MANAGER')
         box.prop(self, "clips_dir")
@@ -122,12 +115,15 @@ class RigKitPreferences(bpy.types.AddonPreferences):
 
 def register():
     bpy.utils.register_class(RigKitPreferences)
+    keep.read()
     for m in MODULES:
         m.register()
     hud.add_draw_handler()  # last, so the HUD draws over every feature's overlay
+    keep.changed(None, None)   # the first time there is no file yet
 
 
 def unregister():
+    keep.close()
     hud.remove_draw_handler()
     for m in reversed(MODULES):
         m.unregister()

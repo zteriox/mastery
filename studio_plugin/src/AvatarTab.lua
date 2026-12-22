@@ -122,7 +122,7 @@ function AvatarTab.build(hud: any, tool: any, deps: Deps): () -> ()
 	local loaded: Model? = nil
 	local busy = false
 
-	hud:pages(tool, { { id = "load", label = "Load" }, { id = "library", label = "Library" } }, "load")
+	hud:pages(tool, { { id = "load", label = "Avatar" }, { id = "library", label = "Library" } }, "load")
 	local loadSec = hud:block(tool, "Avatar", 210, "load")
 	local wear = hud:block(tool, "Wearing", 160, "load")
 	local look = hud:block(tool, "Preview", 150, "load")

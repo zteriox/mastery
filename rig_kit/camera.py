@@ -438,6 +438,7 @@ def _setter(name):
 
 
 def build(builder, context):
+    from . import camera_send
     wm, rig, character = context.window_manager, the_camera_rig(context), the_character(context)
     builder.block("Camera rig", 180.0)
     if rig is None:
@@ -462,6 +463,7 @@ def build(builder, context):
                       {"style": "primary"} if rig and character else {"disabled": True})])
     builder.text("Keys the camera on frame %d" % context.scene.frame_current if rig else "Add a camera rig first",
                  color="dim")
+    camera_send.build_block(builder, context)
 
 
 CLASSES = (RIGKIT_OT_camera_add, RIGKIT_OT_camera_face, RIGKIT_OT_camera_look, RIGKIT_OT_camera_remove,

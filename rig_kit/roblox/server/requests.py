@@ -4,6 +4,7 @@ Request processing and task management for the animation server.
 
 import json
 import math
+import time
 import traceback
 import zlib
 import bpy
@@ -156,6 +157,15 @@ def process_pending_requests():
                     f"Blender Addon: Dispatching export_animation task (task_id={task_id}, armature={armature_name})"
                 )
                 execute_in_main_thread(task_id, armature_name, target_bone_rest, live_preview, delta_base_hash)
+            elif request_type == "export_clip":  # Mastery: one of the rig's other clips
+                from ... import clips
+                _, task_id, armature_name, target_bone_rest, action_name = request
+                armature, action = get_object_by_name(armature_name), bpy.data.actions.get(action_name)
+                if armature is None or armature.type != "ARMATURE" or action is None:
+                    pending_responses[task_id] = (False, f"'{action_name}' is no clip of '{armature_name}' any more.")
+                else:
+                    with clips.opened(armature, action):
+                        execute_in_main_thread(task_id, armature_name, target_bone_rest)
             elif request_type == "list_armatures":
                 _, task_id = request
                 print(
@@ -853,6 +863,8 @@ def execute_import_animation(task_id, animation_data, target_armature=None):
         from ... import controls  # Mastery: a rig with controls gets the keys on its controls
         with controls.receiving(ao):
             import_animation_preserve_ik(_do_import)
+        from ... import events  # Mastery: its events go on the clip
+        events.receive(ao, animation_data)
 
     except Exception as e:
         print(f"Error in main thread (import_animation): {str(e)}")
@@ -866,7 +878,17 @@ outbox = []
 studio_said = {"text": "", "bad": False}
 
 
-def take_outbox():
+_waiting = [0.0]
+
+
+def take_outbox(rig=True):
+    """rig: the Studio that asks has something selected. One that hasn't gets nothing for the first seconds, so with two
+    Studios open the one with the rig takes it."""
+    if outbox and not rig:
+        _waiting[0] = _waiting[0] or time.monotonic()
+        if time.monotonic() - _waiting[0] < 3.0:
+            return []
+    _waiting[0] = 0.0
     items = list(outbox)
     outbox.clear()
     return items

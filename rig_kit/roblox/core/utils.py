@@ -339,7 +339,8 @@ def get_armature_timeline_hash(armature_name):
     timeline_hash = get_timeline_hash()
 
     # Combine action and timeline hashes
-    combined_data = f"{action_hash}:{timeline_hash}"
+    from ...events import signature  # Mastery: an event added or moved is a change too
+    combined_data = f"{action_hash}:{timeline_hash}:{signature(obj)}"
     return hashlib.md5(combined_data.encode("utf-8")).hexdigest()
 
 

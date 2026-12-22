@@ -429,18 +429,39 @@ def _set_keys(fcurve, values):
             point.handle_left.y += delta
             point.handle_right.y += delta
     fcurve.update()
-    for frame, wanted in values.items():
-        if frame not in points and abs(fcurve.evaluate(frame) - wanted) > 1e-5:   # the curve is right there already
-            fcurve.keyframe_points.insert(frame, wanted)
-            fcurve.update()
+    left = [frame for frame in values if frame not in points]
+    while True:   # a key can put a frame off that was right before it (an empty curve says 0 everywhere): look again
+        off_now = [frame for frame in left if abs(fcurve.evaluate(frame) - values[frame]) > 1e-5]   # else it is right there already
+        if not off_now:
+            break
+        for frame in off_now:
+            if abs(fcurve.evaluate(frame) - values[frame]) > 1e-5:
+                fcurve.keyframe_points.insert(frame, values[frame])
+                fcurve.update()
+            left.remove(frame)
 
 
-def _fill_on_keys(obj, cb, tag, frames, was, keyed, ik=False):
+def _shield(fcurve, run, before, after):
+    """Keep a curve's shape up to the frame before a run that gets keys, and from the frame after it (None: that side
+    has nothing to keep)."""
+    for frame in (before, after):
+        if frame is not None:
+            curves.split(fcurve, frame)
+    points = sorted(fcurve.keyframe_points, key=lambda point: point.co.x)
+    kept = [point for point in points if before is not None and point.co.x < run[0] - 0.01][-1:]
+    kept += [point for point in points if after is not None and point.co.x > run[-1] + 0.01][:1]
+    for point in kept:
+        point.handle_left_type = point.handle_right_type = 'FREE'
+
+
+def _fill_on_keys(obj, cb, tag, frames, was, keyed, ik=False, before=None, after=None):
     """Key one limb's controls in the new mode (FK bones, or IK foot / hip / knee) with as few keys as hold the pose:
     first only on the frames those controls are keyed on already; then, one at a time, the frame the limb is
     furthest off on, of the frames something of that limb was keyed on in either mode. Never any other frame, and a
     curve that already says the right value gets no key (zter, 2026-12-20: no baked keys, either way).
-    Between those keys the limb follows its own curves, not the old mode's path."""
+    Between those keys the limb follows its own curves, not the old mode's path.
+    before / after: the frame next to these, when the controls pose the limb already somewhere on that side: their
+    curves keep their shape from there on."""
     scene, stud_size = bpy.context.scene, None
     from .controls import stud
     stud_size = stud(obj)
@@ -448,6 +469,7 @@ def _fill_on_keys(obj, cb, tag, frames, was, keyed, ik=False):
     names = {pose_bone.name for pose_bone in pose_bones}
     candidates = sorted({frame for frame in frames if frame in keyed}) or sorted({frames[0], frames[-1]})
     own = sorted({round(frame) for frame in _frames_of(cb, names)} & set(candidates))
+    still = {pose_bone.name: [getattr(pose_bone, data_path)[index] for data_path, index in _channels(pose_bone)] for pose_bone in pose_bones}
     chosen = own or [candidates[0]]
 
     def write(chosen):
@@ -468,6 +490,11 @@ def _fill_on_keys(obj, cb, tag, frames, was, keyed, ik=False):
                         continue   # never animated, and doesn't need to be
                     fcurve = cb.fcurves.new(path, index=index)
                     fcurve.group = cb.groups.get(pose_bone.name) or cb.groups.new(pose_bone.name)
+                    for frame in (before, after):   # it stood still there
+                        if frame is not None:
+                            fcurve.keyframe_points.insert(frame, still[pose_bone.name][channel])
+                    fcurve.update()
+                _shield(fcurve, frames, before, after)
                 _set_keys(fcurve, wanted)
     for _ in range(len(candidates)):
         write(chosen)
@@ -525,10 +552,12 @@ def _convert(obj, values, tags, start, end, stud_size):
     aim = {tag: values.get("rk_ik_" + tag, obj["rk_ik_" + tag]) > 0.5 for tag in tags}
     was = {}
     everything = list(limbs_of(obj))
-    for frame in range(min([start] + curves.keyed_frames(curves.bone_fcurves(obj))[:1]), end + 1):
+    first = min([start] + curves.keyed_frames(curves.bone_fcurves(obj))[:1])
+    for frame in range(first, end + 1):
         scene.frame_set(frame)
         was[frame] = look(obj, everything)
 
+    already = {tag: {frame for frame in range(first, end + 1) if state(tag, frame) == state(tag, frame, True)} for tag in tags}
     for prop, value in values.items():   # the mode, from start on
         fcurve = channelbag.fcurves.find(_path(prop))
         for index in reversed(range(len(fcurve.keyframe_points))):
@@ -553,9 +582,17 @@ def _convert(obj, values, tags, start, end, stud_size):
                     bad = _grown(bad, distance, SAME / EXACT_FK)
                 parts = _stale(bad, _frames_of(channelbag, names), run)
             posed = set(_frames_of(channelbag, {name for mode_ik in (True, False) for name in controls_for(obj, tag, mode_ik)}))
+            # where it has no keys of its own (before its first, after its last, or it never had any) it may get one
+            # where the rest of the rig has: an IK foot would stay behind when the torso goes on
+            low, high = min(posed, default=math.inf), max(posed, default=-math.inf)
+            posed |= {frame for frame in curves.keyed_frames(curves.bone_fcurves(obj)) if not low <= frame <= high or not posed}
+            if posed and run[0] == start > first:   # a switch from mid-clip: the limb must not jump on the switch frame
+                posed.add(start)
             for part in parts:   # on the frames the limb was posed on, nothing baked
+                before = part[0] - 1 if any(frame < part[0] for frame in already[tag]) else None
+                after = part[-1] + 1 if any(frame > part[-1] for frame in already[tag]) else None
                 measured[tag] = measured.get(tag, set()) | set(
-                    _fill_on_keys(obj, channelbag, tag, list(part), was, {round(frame) for frame in posed}, aim[tag]))
+                    _fill_on_keys(obj, channelbag, tag, list(part), was, {round(frame) for frame in posed}, aim[tag], before, after))
 
     worst = 0.0
     for frame, pose in was.items():

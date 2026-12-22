@@ -511,6 +511,7 @@ def build(builder, context):
     if around:
         builder.steppers([("path:before", "Before", wm.mpp_frames_before, _stepper("mpp_frames_before")),
                     ("path:after", "After", wm.mpp_frames_after, _stepper("mpp_frames_after"))])
+    builder.switch("path:speed", "Speed colours", wm.mpp_speed_colors, _toggle("mpp_speed_colors"))
     builder.switch("path:keynums", "Key frame numbers", wm.mpp_show_keyframe_numbers, _toggle("mpp_show_keyframe_numbers"))
     if wm.direct_manipulation_active:
         builder.note("Drag a key. Shift-click picks more, Shift-drag moves them together.")

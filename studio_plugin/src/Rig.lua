@@ -164,6 +164,7 @@ function Rig:clear()
 		node.poses = {}
 	end
 	self.faceControls = {}
+	self.events = {} -- { t, name, value }: animation events put on the clip in Blender
 	self.length = 0
 end
 
@@ -237,6 +238,11 @@ function Rig:load(data: any): number
 					self.faceControls[control][time] = value
 				end
 			end
+		end
+	end
+	for _, event in ipairs(if type(data.events) == "table" then data.events else {}) do
+		if type(event) == "table" and type(event.t) == "number" and type(event.name) == "string" and event.name ~= "" then
+			table.insert(self.events, { t = event.t * scale, name = event.name, value = tostring(event.value or "") })
 		end
 	end
 	return matched
@@ -342,6 +348,24 @@ function Rig:toKeyframeSequence(loop: boolean, priority: Enum.AnimationPriority)
 		end
 		keyframe.Parent = sequence
 	end
+	for _, event in ipairs(self.events) do -- on the keyframe at that time, or on one of its own without poses
+		local home: Keyframe? = nil
+		for _, keyframe in ipairs(sequence:GetKeyframes()) do
+			if math.abs((keyframe :: Keyframe).Time - event.t) < 1e-4 then
+				home = keyframe :: Keyframe
+				break
+			end
+		end
+		if not home then
+			local own = Instance.new("Keyframe")
+			own.Time = event.t
+			own.Parent = sequence
+			home = own
+		end
+		local marker = Instance.new("KeyframeMarker")
+		marker.Name, marker.Value = event.name, event.value
+		marker.Parent = home
+	end
 	return sequence
 end
 
@@ -380,7 +404,13 @@ function Rig.serialize(sequence: KeyframeSequence, isDeform: boolean): any?
 	if #entries == 0 then
 		return nil
 	end
-	return { t = (keyframes[#keyframes] :: Keyframe).Time - start, kfs = entries, is_deform_rig = isDeform,
+	local events = {}
+	for _, keyframe in ipairs(keyframes) do
+		for _, marker in ipairs((keyframe :: Keyframe):GetMarkers()) do
+			table.insert(events, { t = (keyframe :: Keyframe).Time - start, name = marker.Name, value = (marker :: KeyframeMarker).Value })
+		end
+	end
+	return { events = events, t = (keyframes[#keyframes] :: Keyframe).Time - start, kfs = entries, is_deform_rig = isDeform,
 		is_deform_bone_rig = isDeform }
 end
 

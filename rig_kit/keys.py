@@ -194,7 +194,7 @@ def change_fps(scene, fps):
                 key.handle_left = (frame + left_offset * ratio, left_value)
                 key.handle_right = (frame + right_offset * ratio, right_value)
             fcurve.update()
-    for marker in scene.timeline_markers:
+    for marker in [*scene.timeline_markers] + [marker for action in bpy.data.actions for marker in action.pose_markers]:
         marker.frame = int(round(scaled(marker.frame)))
     for obj in scene.objects:
         for track in obj.animation_data.nla_tracks if obj.animation_data else []:
@@ -211,6 +211,8 @@ def change_fps(scene, fps):
     scene.render.fps, scene.render.fps_base = int(fps), 1.0
     scene.frame_end = end
     scene.frame_set(now)
+    from . import driver
+    driver.change_fps(scene, fps)   # what sways by itself keeps its speed
 
 
 # ---------------------------------------------------------------- a section
@@ -541,7 +543,7 @@ def _longer(change):
     hud.tag_redraw()
 
 
-KEYS_PAGES = (('SMOOTH', "Smooth"), ('TIMING', "Timing"), ('SECTION', "Section"))
+KEYS_PAGES = (('SMOOTH', "Smooth"), ('TIMING', "Timing"), ('SECTION', "Section"), ('FLOW', "Flow"))
 
 
 _AXES = "XYZW"
@@ -972,6 +974,10 @@ def build(builder, context):
         builder.note(_said["smooth"] or ("Drag a key on the graph: Shift finer, Ctrl only up / down. Double-click adds a "
                                          "key, Alt-click deletes one. Wheel zooms (Ctrl: the values, Shift: slides)."
                                          if line else ""))
+        return
+    if wm.rigkit_keys_page == 'FLOW':
+        from . import flow   # (it needs this module first)
+        flow.build(builder, context)
         return
     if wm.rigkit_keys_page == 'SECTION':
         first_frame, last_frame = section(obj, settings) if has_keys else (0, 0)

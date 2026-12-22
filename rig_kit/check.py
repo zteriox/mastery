@@ -141,9 +141,10 @@ def run(obj, kind):
     if span is None or span[1] - span[0] < 1:
         raise RuntimeError("Nothing to check: the rig has no animation open.")
     step = curves.scene_fps() / 60.0
-    count = int(round((span[1] - span[0]) / step)) + 1
+    count = max(2, int(round((span[1] - span[0]) / step)) + 1)
     if count > MOST:
         raise RuntimeError("That is over 30 seconds. Check it in shorter clips.")
+    step = (span[1] - span[0]) / (count - 1)   # so the last look is the last frame, which a loop has to close on
     times = [span[0] + index * step for index in range(count)]
     parts = body.sample(obj, times)
     to_box, stud_size = body.boxes(obj)
@@ -271,6 +272,8 @@ def build(builder, context):
     elif 0 <= _found["pick"] < len(flags):
         flag = flags[_found["pick"]]
         builder.note(SAYS[flag["code"]][1] % flag["value"] if "%" in SAYS[flag["code"]][1] else SAYS[flag["code"]][1])
+        if flag["code"] == 'SEAM':
+            builder.buttons([("check:close", "Close the loop", ("op", "rig_kit.keys_close_loop", {}), {"style": "primary"})])
 
 
 @persistent

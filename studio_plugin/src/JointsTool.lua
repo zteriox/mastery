@@ -30,7 +30,7 @@ end
 
 function Tool.new(hud: any, deps: Deps)
 	local C = UI.C
-	local tool = hud:tool("joints", "Joints", Icons.joints, 2)
+	local tool = hud:tool("joints", "Joints")
 	local model: Model? = nil
 	local current: Joints.Joint? = nil
 	local picked: { BasePart } = {}
@@ -517,7 +517,7 @@ function Tool.new(hud: any, deps: Deps)
 		view:stop()
 		view.folder:Destroy()
 	end
-	api.view = view
+	api.view, api.tool = view, tool
 	return api
 end
 

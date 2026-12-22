@@ -11,6 +11,7 @@
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
+local Logo = require(script.Parent.Logo)
 local UI = require(script.Parent.UI)
 local C = UI.C
 
@@ -40,7 +41,6 @@ local FOLD_ICON = { { { 9, 5 }, { 16, 12 }, { 9, 19 } } } -- folded: one arrow a
 local UNFOLD_ICON = { { { 15, 5 }, { 8, 12 }, { 15, 19 } } } -- open: the arrow back, folds it up
 -- the logo's tile (Draco / zter, 2026-12-20): the open tool in every theme, and a folded dock's arrow is the logo
 local YELLOW, DARK = Color3.fromHex("#f0c945"), Color3.fromHex("#1a1a1a")
-local LOGO = "rbxassetid://126257493034151" -- logo/mastery-icon-32.png, the toolbar button's
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 
@@ -73,7 +73,8 @@ function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) ->
 	self.until_ = 0 -- when everything is still again
 	self.cardStart = -1 -- when the card began to slide in
 	self.cardAt = nil :: any -- where it belongs, and the direction it comes from
-	self.tools = {} :: { any }
+	self.tools = {} :: { any } -- what a card shows; each belongs to a tile
+	self.tiles = {} :: { any } -- what the dock shows: tools for the same job share one (zter, 2026-12-22; hud.py TILES)
 	self.openId = "" :: string
 	self.down = false
 	self.queued = false
@@ -92,7 +93,13 @@ function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) ->
 	self.folded = dockKept.folded == true
 	self.pick = tostring(dockKept.pick or "")
 	self.lastTool = if self.folded then "" else tostring(dockKept.tool or "") -- for the plugin to open at the start
-	self.kept = { folded = self.folded, pick = self.pick, tool = self.lastTool }
+	self.lastPages = {} :: { [string]: string } -- tile -> its tool used last
+	if type(dockKept.pages) == "table" then
+		for tile, tool in pairs(dockKept.pages) do
+			self.lastPages[tostring(tile)] = tostring(tool)
+		end
+	end
+	self.kept = { folded = self.folded, pick = self.pick, tool = self.lastTool, pages = table.clone(self.lastPages) }
 	self.fold = { target = if self.folded then 1 else 0, off = 0, vel = 0, start = -1e9 } -- how folded, on the dock's spring
 
 	local root = holder(gui, "Root")
@@ -238,12 +245,12 @@ function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) ->
 	local logo = Instance.new("ImageLabel")
 	logo.Name = "Logo"
 	logo.BackgroundTransparency = 1
-	logo.Image = LOGO
 	logo.AnchorPoint = Vector2.new(0.5, 0.5)
 	logo.Position = UDim2.fromScale(0.5, 0.5)
 	logo.Size = UDim2.fromOffset(26, 26)
 	logo.ZIndex = 3
 	logo.Parent = foldButton
+	Logo.draw(logo)
 	self.foldLogo = logo
 	self.foldIcons = {}
 	for name, strokes in pairs({ fold = FOLD_ICON, unfold = UNFOLD_ICON, foldUp = FOLD_ICON, unfoldUp = UNFOLD_ICON }) do
@@ -442,11 +449,16 @@ function Hud:_drag(handle: GuiObject)
 		if handle == self.foldButton and not self.folded then
 			return -- the arrow: a click only; folded, the logo is held to move the dock
 		end
+		for _, tile in ipairs(self.tiles) do
+			if tile.hot and handle == self.dock then
+				return -- a click on a tile
+			end
+		end
 		for _, tool in ipairs(self.tools) do
 			local box = tool.pageBox
-			if (tool.hot and handle == self.dock) or (handle == self.face and box and tool.id == self.openId
+			if (handle == self.face and box and tool.id == self.openId
 				and input.Position.X >= box.AbsolutePosition.X and input.Position.X <= box.AbsolutePosition.X + box.AbsoluteSize.X) then
-				return -- a click on a tool or a page
+				return -- a click on a page
 			end
 		end
 		local drag = self:_grab(self:_mouse(input.Position))
@@ -649,9 +661,9 @@ function Hud:_place(): Place
 		return math.clamp(value, margin, math.max(margin, view - margin - size))
 	end
 	local long, group, folded = 20 + self:_foldSlot(), nil, self:_folded()
-	for _, tool in ipairs(self.tools) do -- folding: the tools going away take less of it
-		long += (SLOT + SLOT_GAP) * self:_weight(tool, folded) + (if group and tool.group ~= group then SPLIT * (1 - folded) else 0)
-		group = tool.group
+	for _, tile in ipairs(self.tiles) do -- folding: the tiles going away take less of it
+		long += (SLOT + SLOT_GAP) * self:_weight(tile, folded) + (if group and tile.group ~= group then SPLIT * (1 - folded) else 0)
+		group = tile.group
 	end
 	local standing, left = self.side ~= "", self.side == "L"
 	local scale = math.clamp(((if standing then viewH else viewW) - 2 * margin) / long, 0.3, 1)
@@ -833,17 +845,21 @@ end
 
 -- The wheel over a folded dock: the next or previous tool (opened, if one is open).
 function Hud:scrollTool(way: number)
-	local count = #self.tools
+	local tools = {} -- as they stand in the dock
+	for _, tile in ipairs(self.tiles) do
+		table.move(tile.tools, 1, #tile.tools, #tools + 1, tools)
+	end
+	local count = #tools
 	if count == 0 then
 		return
 	end
 	local now, at = self:shownTool(), 1
-	for i, tool in ipairs(self.tools) do
+	for i, tool in ipairs(tools) do
 		if tool.id == now then
 			at = i
 		end
 	end
-	self.pick = self.tools[(at - 1 + way) % count + 1].id
+	self.pick = tools[(at - 1 + way) % count + 1].id
 	self:_keep()
 	if self.openId ~= "" then
 		self:open(self.pick)
@@ -862,8 +878,12 @@ function Hud:_keep()
 			return
 		end
 		local folded = self.folded or self.peek == true
-		local now = { folded = folded, pick = self.pick, tool = if folded then "" else self.openId }
-		if now.folded ~= self.kept.folded or now.pick ~= self.kept.pick or now.tool ~= self.kept.tool then
+		local now = { folded = folded, pick = self.pick, tool = if folded then "" else self.openId, pages = table.clone(self.lastPages) }
+		local changed = now.folded ~= self.kept.folded or now.pick ~= self.kept.pick or now.tool ~= self.kept.tool
+		for tile, tool in pairs(now.pages) do
+			changed = changed or self.kept.pages[tile] ~= tool
+		end
+		if changed then
 			self.kept = now
 			self.save("Dock", now)
 		end
@@ -907,9 +927,31 @@ function Hud:setSize(scale: number)
 	self:queue()
 end
 
--- A tool on the dock. group starts a new group when it differs from the one before. Returns it, to add blocks to.
-function Hud:tool(id: string, name: string, icon: any, group: number)
-	local tool = { id = id, name = name, icon = icon, group = group, blocks = {} :: { Block }, page = "", pages = nil :: any }
+-- A tool: a card to add blocks to. tile() puts it on the dock.
+function Hud:tool(id: string, name: string)
+	local content = holder(self.face, id)
+	content.Size = UDim2.fromScale(1, 1)
+	content.Visible = false
+	local title = UI.text(content, name, { size = 22, width = UDim.new(0, 240) })
+	title.Position = UDim2.fromOffset(PAD_X, PAD_T)
+	title:GetPropertyChangedSignal("TextBounds"):Connect(function()
+		self:queue() -- hidden text measures nothing, so a card is laid out again once it shows
+	end)
+	local entry: any = { id = id, name = name, content = content, title = title, blocks = {} :: { Block }, page = "", parts = nil :: any, tile = nil :: any }
+	table.insert(self.tools, entry)
+	return entry
+end
+
+-- The pages a tool has of its own; they become buttons beside its tile's name.
+function Hud:pages(tool: any, items: { { id: string, label: string } }, value: string)
+	tool.parts = items
+	tool.page = value
+end
+
+-- A tile on the dock, for one tool or several that do the same job: each is a page button on every card of the tile, and
+-- the tile opens on the one used last. group starts a new group when it differs from the one before. Call it once its
+-- tools are built.
+function Hud:tile(id: string, short: string, name: string, icon: any, group: number, tools: { any })
 	local button = Instance.new("TextButton")
 	button.Name = id
 	button.Text = ""
@@ -937,66 +979,107 @@ function Hud:tool(id: string, name: string, icon: any, group: number)
 	label.BackgroundTransparency = 1
 	label.FontFace = UI.FONT
 	label.TextSize = 11
-	label.Text = name
+	label.Text = short
 	label.TextColor3 = C.btnText
 	label.AnchorPoint = Vector2.new(0.5, 1)
 	label.Position = UDim2.new(0.5, 0, 1, -7)
 	label.Size = UDim2.new(1, 0, 0, 12)
 	label.ZIndex = 2
 	label.Parent = button
-	local content = holder(self.face, id)
-	content.Size = UDim2.fromScale(1, 1)
-	content.Visible = false
-	local title = UI.text(content, name, { size = 22, width = UDim.new(0, 240) })
-	title.Position = UDim2.fromOffset(PAD_X, PAD_T)
-	title:GetPropertyChangedSignal("TextBounds"):Connect(function()
-		self:queue() -- hidden text measures nothing, so a card is laid out again once it shows
-	end)
-	local entry: any = tool
-	entry.button, entry.plate, entry.pic, entry.big, entry.paint, entry.content, entry.hot, entry.label = button, plate, smallIcon, bigIcon, paint, content, false, label
-	table.insert(self.tools, entry)
+	local tile: any = { id = id, group = group, tools = tools, button = button, plate = plate, pic = smallIcon, big = bigIcon,
+		paint = paint, label = label, hot = false }
+	table.insert(self.tiles, tile)
+
+	local items, goes = {}, {} :: { [string]: { tool: any, page: string } }
+	for _, tool in ipairs(tools) do
+		tool.tile = tile
+		tool.title.Text = name
+		for _, part in ipairs(tool.parts or { { id = "", label = tool.name } }) do
+			local key = tool.id .. ":" .. part.id
+			table.insert(items, { id = key, label = part.label })
+			goes[key] = { tool = tool, page = part.id }
+		end
+	end
+	if #items > 1 then
+		for _, tool in ipairs(tools) do
+			local box = holder(tool.content, "Pages")
+			box.AutomaticSize = Enum.AutomaticSize.None
+			box.Position = UDim2.fromOffset(PAD_X, PAD_T)
+			tool.pageBox = box
+			local show
+			show = UI.segments(box, items, tool.id .. ":" .. tool.page, function(key)
+				local to = goes[key]
+				show(tool.id .. ":" .. tool.page) -- this card's own buttons stay on its own page
+				self:setPage(to.tool, to.page)
+				self:say("")
+				self:open(to.tool.id)
+			end)
+			tool.showPage = show
+		end
+	end
+
 	button.MouseEnter:Connect(function()
-		entry.hot = true
+		tile.hot = true
 		self:_draw(true)
 	end)
 	button.MouseLeave:Connect(function()
-		entry.hot = false
+		tile.hot = false
 		self:_draw(true)
 	end)
 	button.Activated:Connect(function()
 		self:say("")
+		local isOpen = self:_tileOf(self.openId) == tile
 		if self.folded then -- on a folded dock its tile opens the dock out too, until a click on the background
 			self:setFolded(false)
 			self.peek = true
-			if self.openId == id then
+			if isOpen then
 				return
 			end
 		end
-		self:open(if self.openId == id then "" else id)
+		self:open(if isOpen then "" else self:_lastOf(tile))
 	end)
-	return entry
+	return tile
 end
 
--- Pages beside the tool's name. onPick(id) is told, e.g. to remember it.
-function Hud:pages(tool: any, items: { { id: string, label: string } }, value: string, onPick: ((string) -> ())?)
-	local box = holder(tool.content, "Pages")
-	box.AutomaticSize = Enum.AutomaticSize.None
-	box.Position = UDim2.fromOffset(PAD_X, PAD_T)
-	tool.page = value
-	tool.pageBox = box
-	tool.showPage = UI.segments(box, items, value, function(id)
-		tool.page = id
-		self:layout()
-		if onPick then
-			onPick(id)
+function Hud:_tileOf(id: string): any
+	for _, tool in ipairs(self.tools) do
+		if tool.id == id and id ~= "" then
+			return tool.tile
 		end
-	end)
+	end
+	return nil
+end
+
+-- The tool a tile opens on: the one used last.
+function Hud:_lastOf(tile: any): string
+	for _, tool in ipairs(tile.tools) do
+		if tool.id == self.lastPages[tile.id] then
+			return tool.id
+		end
+	end
+	return tile.tools[1].id
+end
+
+-- A tool's shortcut: open it, from a folded dock too, or close it again (and fold the dock it opened out).
+function Hud:summon(id: string)
+	self:say("")
+	if self.openId ~= id then
+		if self.folded then
+			self:setFolded(false)
+			self.peek = true
+		end
+		self:open(id)
+	elseif self.peek then
+		self:setFolded(true)
+	else
+		self:open("")
+	end
 end
 
 function Hud:setPage(tool: any, id: string)
 	tool.page = id
 	if tool.showPage then
-		tool.showPage(id)
+		tool.showPage(tool.id .. ":" .. id)
 	end
 	self:queue()
 end
@@ -1061,14 +1144,22 @@ function Hud:open(id: string)
 		return
 	end
 	UI.closeMenus()
+	local was, tile = self:_tileOf(self.openId), self:_tileOf(id)
 	self.openId = id
 	if id ~= "" then
 		self.pick = id -- a folded dock shows the tool last used
 	end
-	self.leanNow = true -- the new tile rises on its side at once
+	if tile then
+		self.lastPages[tile.id] = id
+	end
 	self.tip.Visible = false
 	self.toast.Visible = false
-	self:layout(true)
+	if tile and tile == was then -- another page of the open card: it stays where it is
+		self:layout()
+	else
+		self.leanNow = true -- the new tile rises on its side at once
+		self:layout(true)
+	end
 	self:_keep()
 	if self.onOpen then
 		self.onOpen(id)
@@ -1129,19 +1220,19 @@ function Hud:_tiles(quick: boolean, turn: number?, lean: number?)
 	local alongDock, group = 10, nil
 	local tipped = false
 	local folded = self:_folded()
-	local shownId = self:shownTool()
-	for _, tool in ipairs(self.tools) do
-		if group and tool.group ~= group then
+	local openTile, shownTile = self:_tileOf(self.openId), self:_tileOf(self:shownTool())
+	for _, tile in ipairs(self.tiles) do
+		if group and tile.group ~= group then
 			alongDock += SPLIT * (1 - folded)
 		end
-		group = tool.group
-		local weight = self:_weight(tool, folded)
+		group = tile.group
+		local weight = self:_weight(tile, folded)
 		-- folding away: it slides in under its neighbour, and is gone before it is under it
-		tool.button.Visible = weight > 0.35
-		tool.button.Active = weight > 0.5
-		local isOpen = tool.id == self.openId
+		tile.button.Visible = weight > 0.35
+		tile.button.Active = weight > 0.5
+		local isOpen = tile == openTile
 		local size, across = if isOpen then OPEN_W else SLOT, if isOpen then OPEN_H else SLOT_H
-		local outward = 8 + (if isOpen then RISE elseif tool.hot and not self.dragging then 3 else 0)
+		local outward = 8 + (if isOpen then RISE elseif tile.hot and not self.dragging then 3 else 0)
 		local farSide = DOCK_H - outward - across
 		local along = alongDock + (SLOT * weight - size) / 2
 		local tileBox: Box
@@ -1153,16 +1244,16 @@ function Hud:_tiles(quick: boolean, turn: number?, lean: number?)
 		else
 			tileBox = { x = along, y = if self.down then outward else farSide, w = size, h = across }
 		end
-		tool.plate.Rotation = (turn or 0) * 90
+		tile.plate.Rotation = (turn or 0) * 90
 		-- its face fades from one look to the next, so a tool that closes settles back softly
-		go(tool.plate, quick and not turn, { BackgroundColor3 = if isOpen then YELLOW else C.btn,
-			BackgroundTransparency = if isOpen or (tool.hot and not self.dragging) then 0 else 1 })
-		tool.button.ZIndex = if isOpen then 4 elseif tool.id == shownId then 3 else 2
-		tool.pic.Visible, tool.big.Visible = not isOpen, isOpen
-		tool.paint(if tool.hot and not self.dragging then C.text else C.btnText)
-		go(tool.label, quick and not turn, { TextColor3 = if isOpen then DARK elseif tool.hot and not self.dragging then C.text else C.btnText })
-		go(tool.button, quick and not turn and not self.folding, { Position = UDim2.fromOffset(tileBox.x, tileBox.y), Size = UDim2.fromOffset(tileBox.w, tileBox.h) })
-		tool.centre = alongDock + SLOT * weight / 2
+		go(tile.plate, quick and not turn, { BackgroundColor3 = if isOpen then YELLOW else C.btn,
+			BackgroundTransparency = if isOpen or (tile.hot and not self.dragging) then 0 else 1 })
+		tile.button.ZIndex = if isOpen then 4 elseif tile == shownTile then 3 else 2
+		tile.pic.Visible, tile.big.Visible = not isOpen, isOpen
+		tile.paint(if tile.hot and not self.dragging then C.text else C.btnText)
+		go(tile.label, quick and not turn, { TextColor3 = if isOpen then DARK elseif tile.hot and not self.dragging then C.text else C.btnText })
+		go(tile.button, quick and not turn and not self.folding, { Position = UDim2.fromOffset(tileBox.x, tileBox.y), Size = UDim2.fromOffset(tileBox.w, tileBox.h) })
+		tile.centre = alongDock + SLOT * weight / 2
 		alongDock += (SLOT + SLOT_GAP) * weight
 	end
 	self.tip.Visible = tipped -- the names are on the tiles now
@@ -1445,7 +1536,7 @@ function Hud:layout(quick: boolean?)
 	self.cardSize = Vector2.new(cardWidth, cardHeight)
 	self.card.Size = UDim2.fromOffset(cardWidth, cardHeight)
 	self.fade.Size = UDim2.fromOffset(cardWidth + 2 * FADE_M, cardHeight + 2 * FADE_M)
-	if self.closingAt or self.shownId ~= open.id then
+	if self.closingAt or self:_tileOf(self.shownId) ~= open.tile then
 		quick = true -- comes in again
 	end
 	self.closingAt, self.shownId = nil, open.id
@@ -1465,11 +1556,11 @@ end
 -- How far along the dock the middle of a tool is, now.
 function Hud:_centre(open: any): number
 	local folded, along, last = self:_folded(), 10, nil
-	for _, tool in ipairs(self.tools) do
-		along += if last and tool.group ~= last then SPLIT * (1 - folded) else 0
-		last = tool.group
-		local weight = self:_weight(tool, folded)
-		if tool == open then
+	for _, tile in ipairs(self.tiles) do
+		along += if last and tile.group ~= last then SPLIT * (1 - folded) else 0
+		last = tile.group
+		local weight = self:_weight(tile, folded)
+		if tile == open.tile then
 			return along + SLOT * weight / 2
 		end
 		along += (SLOT + SLOT_GAP) * weight
