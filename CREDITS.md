@@ -68,6 +68,24 @@ By **riftkuro**
 - **How:** The steps and the two previews of its weapon binder; no code
 - **Link:** <https://www.roblox.com/communities/116752232/Seventh-Eclipse>
 
+## Camera Shakify 0.5.1
+
+By **Ian Hubert and Nathan Vegdahl**
+
+- **Where:** Blender: Shake in the Camera tool
+- **How:** Its recorded camera shakes (shakes.json) and its idea; the code is new (shake.py)
+- **Licence:** its shake data: CC0 1.0 (public domain)
+- **Link:** <https://extensions.blender.org/add-ons/camera-shakify/>
+
+## Bezier Curve Editor
+
+By **IcedDog**
+
+- **Where:** Blender: Ease in the Keys tool
+- **How:** The idea: draw an ease and give it to the selected keys. The code is new (ease.py)
+- **Licence:** GPL-3.0-or-later
+- **Link:** <https://extensions.blender.org/add-ons/bezier-curve-editor/>
+
 ## puff, from zlib
 
 By **Mark Adler**

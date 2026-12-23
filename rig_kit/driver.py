@@ -22,7 +22,7 @@ import random
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-from . import controls, curves, dock_icons, hud
+from . import controls, curves, dock_icons, hud, shared
 from .dock_icons import box, curve
 
 SPEC = "mastery_driver"    # on a handle's pose bone
@@ -896,23 +896,6 @@ class RIGKIT_OT_driver_way(_OnOne, bpy.types.Operator):
 _VIEW = {"offset": 0}
 
 
-def _undo_later():
-    """One undo step for a run of clicks or a drag on a stepper."""
-    def push():
-        try:
-            bpy.ops.ed.undo_push(message="Driver setting")
-        except RuntimeError:
-            pass
-    if not bpy.app.background:
-        if _undo_later.timer is not None and bpy.app.timers.is_registered(_undo_later.timer):
-            bpy.app.timers.unregister(_undo_later.timer)
-        _undo_later.timer = push
-        bpy.app.timers.register(push, first_interval=0.5)
-
-
-_undo_later.timer = None
-
-
 def _nudge(prop, lowest, highest):
     def run(step):
         found = current(bpy.context)
@@ -920,7 +903,7 @@ def _nudge(prop, lowest, highest):
             obj, pose_bone = found
             pose_bone[prop] = max(lowest, min(highest, round(pose_bone[prop] + step * .05, 4)))
             obj.update_tag()
-            _undo_later()
+            shared.undo_later("Driver setting")
             hud.tag_redraw()
     return run
 
@@ -1110,8 +1093,7 @@ def register():
 
 def unregister():
     hud.remove_panel("driver")
-    if _undo_later.timer is not None and bpy.app.timers.is_registered(_undo_later.timer):
-        bpy.app.timers.unregister(_undo_later.timer)
+    shared.drop_undo_later()
     for name in PROPS:
         delattr(bpy.types.WindowManager, name)
     for cls in reversed(CLASSES):

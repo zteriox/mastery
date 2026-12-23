@@ -10,13 +10,17 @@ Face shot: CamTarget goes on the face (or the chest, or the middle of the body) 
 away as the camera's own field of view needs for that framing. Both are keyed on the current frame; nothing follows
 the head afterwards, so the camera stays free to animate by hand. Indoors a wall is often nearer than that distance:
 then the camera comes in to just before it and the lens is keyed wider (CamMM) to keep the same framing.
+
+First person (zter, 2026-12-22): the camera rig itself rides on a character's head, so CamPart and FovPart go to Roblox
+with it. CamPart's last constraint copies an empty that hangs on the Head bone at the eyes; CamPart's own keys, its aim
+and the lens stay as they are under it. Its influence is keyed (stepped) only to start or stop it partway.
 """
 import math
 
 import bpy
 from mathutils import Matrix, Vector
 
-from . import controls, dock_icons, hud, shared
+from . import controls, curves, dock_icons, hud, shared
 
 CAM_PART, CAM_TARGET, FOV_PART, ROOT_PART = "CamPart", "CamTarget", "FovPart", "RootPart"
 DEFAULT_MM = 1.7851849794387817   # lens 71.4 mm on the 100 mm sensor: Roblox's default 70° field of view
@@ -24,6 +28,10 @@ UP_REST = Matrix(((1, 0, 0), (0, 0, -1), (0, 1, 0))).to_4x4()   # the rig's bone
 
 # How much of the character is in the frame, in studs from the face: (frame height, aim below the face's middle)
 SHOTS = (("CLOSE", "Close-up", 1.8, 0.0), ("MEDIUM", "Medium", 3.6, 0.9), ("WIDE", "Wide", 6.6, 2.0))
+PAGES = (("FACE", "Aim at a face"), ("EYES", "First person"), ("SHAKE", "Shake"))
+FIRST_PERSON, SHAKE = "First person", "Shake"   # the constraints on CamPart (shake.py)
+EYES = "rigkit_eyes"              # on the empty at the eyes: how far in front of the head's middle it is, in studs
+EYES_FORWARD, EYES_UP = 0.7, 0.1  # just clear of the face
 SIDES = (("FRONT", "Front", 0.0), ("LEFT", "¾ left", 40.0), ("RIGHT", "¾ right", -40.0))   # left = the character's left
 
 
@@ -155,18 +163,38 @@ MIN_DISTANCE, WALL_GAP, WIDEST = 0.8, 0.4, math.radians(100.0)   # studs; studs;
 HEAD_ROOM = 0.8   # studs from the face's middle that are the character's own (head, hair, a hat), never a wall
 
 
-def _widen(rig, camera, fov_now, fov_new):
-    """Key the lens wider: CamMM when it drives the lens (zter's rig), else the lens itself."""
-    scale = math.tan(fov_now / 2.0) / math.tan(fov_new / 2.0)
-    drivers = camera.data.animation_data.drivers if camera.data.animation_data else ()
-    camera_bone = rig.pose.bones[CAM_PART]
-    if "CamMM" in camera_bone and any(curve.data_path == "lens" and "CamMM" in curve.driver.expression for curve in drivers):
-        camera_bone["CamMM"] = camera_bone["CamMM"] * scale
-        camera_bone.keyframe_insert('["CamMM"]', group=CAM_PART)
-        rig.update_tag()
+def _lens(camera):
+    """(what holds the lens, its data path): the rig's CamMM when that drives it (zter's rig), else the lens itself."""
+    rig, data = camera.parent, camera.data
+    drivers = data.animation_data.drivers if data.animation_data else ()
+    if is_camera_rig(rig) and "CamMM" in rig.pose.bones[CAM_PART] and any(
+            curve.data_path == "lens" and "CamMM" in curve.driver.expression for curve in drivers):
+        return rig, 'pose.bones["%s"]["CamMM"]' % CAM_PART
+    return data, "lens"
+
+
+def zooms(camera):
+    """Is the field of view animated?"""
+    owner, path = _lens(camera)
+    return any(curve.data_path == path and len(curve.keyframe_points) for curve in curves.fcurves(owner))
+
+
+def set_fov(context, camera, degrees, key=False):
+    """The field of view up and down, in degrees; keyed on this frame when asked, or when it has keys already (a value
+    without one would be gone on the next frame)."""
+    owner, path = _lens(camera)
+    scale = math.tan(vertical_fov(camera) / 2.0) / math.tan(math.radians(degrees) / 2.0)
+    if path == "lens":
+        owner.lens *= scale
     else:
-        camera.data.lens = camera.data.lens * scale
-        camera.data.keyframe_insert("lens")
+        owner.pose.bones[CAM_PART]["CamMM"] *= scale
+    if key or zooms(camera):
+        if path == "lens":
+            owner.keyframe_insert(path)
+        else:
+            owner.keyframe_insert(path, group=CAM_PART)
+    owner.update_tag()
+    context.view_layer.update()
 
 
 def frame_face(context, rig, character, shot="CLOSE", side="FRONT"):
@@ -199,7 +227,7 @@ def frame_face(context, rig, character, shot="CLOSE", side="FRONT"):
             label = next(name for key, name, _h, _b in SHOTS if key == shot)
             raise ValueError("No room for a %s here: %s is %.1f studs in front of the face. Try a closer shot or "
                              "another side" % (label, blocker, room / stud))
-        _widen(rig, camera, fov, fov_new)
+        set_fov(context, camera, math.degrees(fov_new), key=True)
         widened, distance = math.degrees(fov_new), near
     eye = target + look_from * distance
 
@@ -215,6 +243,103 @@ def frame_face(context, rig, character, shot="CLOSE", side="FRONT"):
             bone.keyframe_insert(path, group=bone.name)
     context.view_layer.update()
     return distance / stud, widened, blocker
+
+
+# ---------------------------------------------------------------- first person
+
+def rides(rig):
+    """The constraint that puts this camera rig at a character's eyes, or None."""
+    held = rig.pose.bones[CAM_PART].constraints.get(FIRST_PERSON) if rig is not None else None
+    return held if held is not None and held.target is not None and has_head(held.target.parent) else None
+
+
+def _ride_curve(rig):
+    path = 'pose.bones["%s"].constraints["%s"].influence' % (CAM_PART, FIRST_PERSON)
+    return next((curve for curve in curves.fcurves(rig) if curve.data_path == path), None)
+
+
+def get_off(rig):
+    """The camera rig goes back to its own animation: the constraint, its keys and the empty go."""
+    held, curve = rig.pose.bones[CAM_PART].constraints.get(FIRST_PERSON), _ride_curve(rig)
+    if curve is not None:
+        curves.channelbag(rig).fcurves.remove(curve)
+    if held is not None:
+        eyes = held.target
+        rig.pose.bones[CAM_PART].constraints.remove(held)
+        if eyes is not None and EYES in eyes:
+            bpy.data.objects.remove(eyes)
+
+
+def put_last(rig, name):
+    """Move one of CamPart's constraints to the end, where it works on what all the others gave."""
+    constraints = rig.pose.bones[CAM_PART].constraints
+    if name in constraints and constraints[-1].name != name:
+        constraints.move(list(constraints).index(constraints[name]), len(constraints) - 1)
+
+
+def ride(context, rig, character):
+    """Put the camera rig at this character's eyes, looking where the face looks. -> the constraint."""
+    held = rides(rig)
+    if held is not None and held.target.parent == character:
+        return held
+    context.view_layer.update()
+    middle, up, front, stud = face(character)
+    eye = middle + (front * EYES_FORWARD + up * EYES_UP) * stud
+    if held is not None:   # another character's: the keys that start and stop it stay
+        bpy.data.objects.remove(held.target)
+    eyes = bpy.data.objects.new("%s eyes" % character.name, None)
+    (character.users_collection or [context.scene.collection])[0].objects.link(eyes)
+    eyes.empty_display_size, eyes.hide_render, eyes[EYES] = 0.2 * stud, True, EYES_FORWARD
+    eyes.parent, eyes.parent_type, eyes.parent_bone = character, 'BONE', "Head"
+    context.view_layer.update()
+    size = Matrix.Diagonal(rig.matrix_world.to_scale()).to_4x4()   # CamPart keeps its size
+    eyes.matrix_world = look_matrix(eye, eye + front, up) @ size
+    eyes.hide_set(True)
+    constraints = rig.pose.bones[CAM_PART].constraints
+    held = constraints.get(FIRST_PERSON) or constraints.new('COPY_TRANSFORMS')
+    held.name, held.target = FIRST_PERSON, eyes
+    put_last(rig, FIRST_PERSON)   # after Track To, whose aim it replaces
+    put_last(rig, SHAKE)
+    context.view_layer.update()
+    return constraints[FIRST_PERSON]
+
+
+def ride_from(context, rig, on):
+    """From this frame on the camera rig is at the eyes, or back on its own animation. A cut: the keys are stepped."""
+    held, frame = rides(rig), context.scene.frame_current
+    if _ride_curve(rig) is None:   # until now it was the other way
+        held.influence = 0.0 if on else 1.0
+        held.keyframe_insert("influence", frame=frame - 1, group=CAM_PART)
+    held.influence = 1.0 if on else 0.0
+    held.keyframe_insert("influence", frame=frame, group=CAM_PART)
+    for key in _ride_curve(rig).keyframe_points:
+        key.interpolation = 'CONSTANT'
+    context.view_layer.update()
+
+
+def ride_cuts(rig):
+    """The frames where first person starts or stops."""
+    points = [key.co for key in _ride_curve(rig).keyframe_points] if rides(rig) is not None and _ride_curve(rig) else []
+    return {round(b.x) for a, b in zip(points, points[1:]) if a.y != b.y}
+
+
+def for_roblox(result, rig):
+    """A camera rig sent as an animation: a cut to or from first person stays a cut (the pose before it holds), and
+    FovPart says the field of view in degrees whatever the rig's size in Blender."""
+    if not is_camera_rig(rig):
+        return result
+    scene, size = bpy.context.scene, sum(rig.matrix_world.to_scale()) / 3.0
+    fps, poses = curves.scene_fps(scene), result.get("kfs", ())
+    before = {round((frame - 1 - scene.frame_start) / fps, 3) for frame in ride_cuts(rig)}
+    for pose in poses:
+        parts = pose.get("kf") or {}
+        if CAM_PART in parts and any(abs(pose["t"] - t) < 0.4 / fps for t in before):
+            parts[CAM_PART] = [parts[CAM_PART][0], "Constant", "Out"]
+        if FOV_PART in parts and abs(size - 1.0) > 1e-4:
+            place = list(parts[FOV_PART][0])
+            place[:3] = [value / size for value in place[:3]]
+            parts[FOV_PART] = [place] + list(parts[FOV_PART][1:])
+    return result
 
 
 # ---------------------------------------------------------------- a new camera rig
@@ -331,6 +456,10 @@ class RIGKIT_OT_camera_face(bpy.types.Operator):
 
     def execute(self, context):
         wm, rig, character = context.window_manager, the_camera_rig(context), the_character(context)
+        held = rides(rig)
+        if held is not None and held.influence > 0.0:
+            self.report({'WARNING'}, "%s is in first person on this frame. Stop that first" % rig.name)
+            return {'CANCELLED'}
         was_mode, was_active = context.mode, context.view_layer.objects.active
         if was_mode not in ('OBJECT', 'POSE'):
             bpy.ops.object.mode_set(mode='OBJECT')
@@ -350,6 +479,15 @@ class RIGKIT_OT_camera_face(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def look_through(context, camera):
+    """The scene's camera is this one, and the 3D view shows it."""
+    context.scene.camera = camera
+    area = context.area if context.area and context.area.type == 'VIEW_3D' else \
+        next((a for a in context.screen.areas if a.type == 'VIEW_3D'), None) if context.screen else None
+    if area is not None:
+        area.spaces.active.region_3d.view_perspective = 'CAMERA'
+
+
 class RIGKIT_OT_camera_look(bpy.types.Operator):
     """Look through the camera rig's camera"""
     bl_idname = "rig_kit.camera_look"
@@ -361,13 +499,78 @@ class RIGKIT_OT_camera_look(bpy.types.Operator):
         return rig is not None and camera_of(rig) is not None
 
     def execute(self, context):
-        context.scene.camera = camera_of(the_camera_rig(context))
-        area = context.area if context.area and context.area.type == 'VIEW_3D' else \
-            next((a for a in context.screen.areas if a.type == 'VIEW_3D'), None)
-        if area is not None:
-            space = area.spaces.active
-            if space.region_3d.view_perspective != 'CAMERA':
-                space.region_3d.view_perspective = 'CAMERA'
+        look_through(context, camera_of(the_camera_rig(context)))
+        return {'FINISHED'}
+
+
+class RIGKIT_OT_camera_eyes(bpy.types.Operator):
+    """Put the camera rig at this character's eyes: it goes wherever the head goes, and to Roblox with the rig"""
+    bl_idname = "rig_kit.camera_eyes"
+    bl_label = "First Person"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    when: bpy.props.EnumProperty(items=[('ALL', "Whole clip", ""), ('START', "From this frame", ""), ('STOP', "Until this frame", "")],
+                                 default='ALL', options={'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context):
+        return the_character(context) is not None
+
+    def execute(self, context):
+        character, rig = the_character(context), the_camera_rig(context)
+        if self.when == 'STOP' and rides(rig) is None:
+            return {'CANCELLED'}
+        if rig is None:
+            rig = add_camera_rig(context)
+            context.window_manager.rigkit_cam_face = character.name
+        if self.when != 'STOP':
+            ride(context, rig, character)
+        if self.when != 'ALL':
+            ride_from(context, rig, self.when == 'START')
+        if camera_of(rig) is not None:
+            look_through(context, camera_of(rig))
+        hud.tag_redraw()
+        frame = context.scene.frame_current
+        self.report({'INFO'}, "%s is back on its own animation from frame %d" % (rig.name, frame) if self.when == 'STOP' else
+                    "%s sees what %s sees%s" % (rig.name, character.name, " from frame %d" % frame if self.when == 'START' else ""))
+        return {'FINISHED'}
+
+
+class RIGKIT_OT_camera_eyes_remove(bpy.types.Operator):
+    """Take the camera rig off the head: it plays its own animation again"""
+    bl_idname = "rig_kit.camera_eyes_remove"
+    bl_label = "Stop First Person"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return rides(the_camera_rig(context)) is not None
+
+    def execute(self, context):
+        rig = the_camera_rig(context)
+        get_off(rig)
+        context.view_layer.update()
+        hud.tag_redraw()
+        self.report({'INFO'}, "%s is back on its own animation" % rig.name)
+        return {'FINISHED'}
+
+
+class RIGKIT_OT_camera_fov_key(bpy.types.Operator):
+    """Key the camera's field of view on this frame; on two frames with different values it zooms, in Studio too"""
+    bl_idname = "rig_kit.camera_fov_key"
+    bl_label = "Key Field of View"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _shown(context) is not None
+
+    def execute(self, context):
+        camera = _shown(context)
+        degrees = math.degrees(vertical_fov(camera))
+        set_fov(context, camera, degrees, key=True)
+        hud.tag_redraw()
+        self.report({'INFO'}, "Field of view %.0f° keyed on frame %d" % (degrees, context.scene.frame_current))
         return {'FINISHED'}
 
 
@@ -390,6 +593,9 @@ class RIGKIT_OT_camera_remove(bpy.types.Operator):
     def execute(self, context):
         rig = the_camera_rig(context)
         name = rig.name
+        from . import shake
+        get_off(rig)   # (the empty on the character's head)
+        shake.take_off(rig)
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
         objects, actions, _kept = shared.delete_whole(rig, take_actions=True)
@@ -409,7 +615,7 @@ def _character_enum(_self, context):
 
 
 class RIGKIT_OT_camera_pick_face(bpy.types.Operator):
-    """Pick whose face the camera aims at"""
+    """Pick whose face the camera aims at, or whose eyes it looks through"""
     bl_idname = "rig_kit.camera_pick_face"
     bl_label = "Character"
     bl_property = "rig"
@@ -437,9 +643,92 @@ def _setter(name):
     return pick
 
 
+def _shown(context):
+    """The camera rig's camera."""
+    rig = the_camera_rig(context)
+    return camera_of(rig) if rig is not None else None
+
+
+def _nudge(name, change):
+    """A stepper: change(context, camera, step) on the camera rig's camera."""
+    def nudge(step):
+        context = bpy.context
+        camera = _shown(context)
+        if camera is None:
+            return
+        change(context, camera, step)
+        hud.tag_redraw()
+        shared.undo_later(name)
+    return nudge
+
+
+def _forward(_context, camera, step):
+    """Along the way it looks, from where it is: an empty turned or moved by hand keeps that."""
+    held = rides(camera.parent)
+    if held is None:
+        return
+    eyes = held.target
+    now = min(3.0, max(0.0, round(eyes[EYES] + step * 0.1, 2)))
+    stud = face(eyes.parent)[3]
+    ahead = -(eyes.matrix_world.to_3x3().normalized().col[2])
+    eyes.matrix_world = Matrix.Translation(ahead * (now - eyes[EYES]) * stud) @ eyes.matrix_world
+    eyes[EYES] = now
+
+
+def _wider(context, camera, step):
+    set_fov(context, camera, min(120.0, max(5.0, round(math.degrees(vertical_fov(camera))) + step)))
+
+
+def _view_rows(builder, context, camera):
+    """The field of view, and a key for it."""
+    builder.steppers([("cam:fov", "Field of view", "%d°" % round(math.degrees(vertical_fov(camera))), _nudge("Field of view", _wider))])
+    builder.buttons([("cam:fov_key", "Key it on frame %d" % context.scene.frame_current, ("op", "rig_kit.camera_fov_key", {}), {})])
+
+
+def _build_eyes(builder, context, rig, character):
+    held, frame = rides(rig), context.scene.frame_current
+    on = held is not None and held.target.parent == character
+    builder.block("Whose eyes", 260.0)
+    builder.buttons([("cam:who", "%s  ▾" % character.name if character else "Pick a character  ▾",
+                      ("op", "rig_kit.camera_pick_face", {}), {})])
+    if on:
+        builder.buttons([("cam:eyes_remove", "Stop first person", ("op", "rig_kit.camera_eyes_remove", {}), {})])
+    else:
+        builder.buttons([("cam:eyes", "Look from its eyes", ("op", "rig_kit.camera_eyes", {}),
+                          {"style": "primary"} if character else {"disabled": True})])
+    builder.buttons([("cam:eyes_from", "Start on %d" % frame, ("op", "rig_kit.camera_eyes", {"when": 'START'}),
+                      {} if character else {"disabled": True}),
+                     ("cam:eyes_to", "Stop on %d" % frame, ("op", "rig_kit.camera_eyes", {"when": 'STOP'}),
+                      {} if on else {"disabled": True})], cols=2)
+    if rig is None:
+        builder.text("Adds a camera rig: there is none yet", color="dim")
+    elif not on:
+        builder.text("Moves %s, its own keys stay" % rig.name, color="dim")
+    else:
+        builder.text("%s, %s" % (rig.name, "the whole clip" if _ride_curve(rig) is None else
+                                 "on in this frame" if held.influence > 0.0 else "off in this frame"), color="dim")
+    camera = camera_of(rig) if rig is not None else None
+    if camera is not None:
+        builder.block("The view", 200.0)
+        _view_rows(builder, context, camera)
+        if on:
+            builder.steppers([("cam:forward", "Forward", "%.1f studs" % held.target[EYES], _nudge("Camera forward", _forward))])
+            builder.text("Zoomed in: 70° is Roblox's own view" if vertical_fov(camera) < math.radians(40.0) else
+                         "Hair in the way? Go forward", color="dim")
+
+
 def build(builder, context):
-    from . import camera_send
+    from . import camera_send, shake
     wm, rig, character = context.window_manager, the_camera_rig(context), the_character(context)
+    builder.pages("cam:page", PAGES, wm.rigkit_cam_page, _setter("rigkit_cam_page"))
+    if wm.rigkit_cam_page == 'EYES':
+        _build_eyes(builder, context, rig, character)
+        camera_send.build_block(builder, context)
+        return
+    if wm.rigkit_cam_page == 'SHAKE':
+        shake.build_page(builder, context, rig)
+        camera_send.build_block(builder, context)
+        return
     builder.block("Camera rig", 180.0)
     if rig is None:
         builder.buttons([("cam:add", "Add camera rig", ("op", "rig_kit.camera_add", {}), {"style": "primary"})])
@@ -458,17 +747,23 @@ def build(builder, context):
                       _setter("rigkit_cam_shot"))
     builder.segmented("cam:side", tuple((key, label) for key, label, _t in SIDES), wm.rigkit_cam_side,
                       _setter("rigkit_cam_side"))
-    builder.block("", 150.0)
     builder.buttons([("cam:face", "Aim at face", ("op", "rig_kit.camera_face", {}),
                       {"style": "primary"} if rig and character else {"disabled": True})])
-    builder.text("Keys the camera on frame %d" % context.scene.frame_current if rig else "Add a camera rig first",
-                 color="dim")
+    builder.block("The view", 200.0)
+    camera = camera_of(rig) if rig is not None else None
+    if camera is None:
+        builder.text("Add a camera rig first", color="dim")
+    else:
+        _view_rows(builder, context, camera)
+        builder.text("Key it on two frames to zoom" if not zooms(camera) else "It zooms: a change is keyed on its frame", color="dim")
     camera_send.build_block(builder, context)
 
 
 CLASSES = (RIGKIT_OT_camera_add, RIGKIT_OT_camera_face, RIGKIT_OT_camera_look, RIGKIT_OT_camera_remove,
+           RIGKIT_OT_camera_eyes, RIGKIT_OT_camera_eyes_remove, RIGKIT_OT_camera_fov_key,
            RIGKIT_OT_camera_pick_face)
 _WM_PROPS = {
+    "rigkit_cam_page": lambda: bpy.props.EnumProperty(items=[(key, label, "") for key, label in PAGES], default="FACE"),
     "rigkit_cam_face": lambda: bpy.props.StringProperty(default=""),
     "rigkit_cam_shot": lambda: bpy.props.EnumProperty(items=[(key, label, "") for key, label, _h, _b in SHOTS], default="CLOSE"),
     "rigkit_cam_side": lambda: bpy.props.EnumProperty(items=[(key, label, "") for key, label, _t in SIDES], default="FRONT"),
@@ -484,6 +779,7 @@ def register():
 
 
 def unregister():
+    shared.drop_undo_later()
     hud.remove_panel("camera")
     for name in _WM_PROPS:
         if hasattr(bpy.types.WindowManager, name):

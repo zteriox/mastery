@@ -496,13 +496,14 @@ class Builder:
         height = TALL * self.scale
         self.layout.add("picture", None, 0.0, self._take(height), self.width, height, path=path, text=empty)
 
-    def curve(self, curve, keys, now, rows=2, empty="", edit=None, key=None):
+    def curve(self, curve, keys, now, rows=2, empty="", edit=None, key=None, lines=(), levels=(0.0, 0.5, 1.0)):
         """A drawn F-curve: curve points are (x, y) in 0..1, keys (x, y, is the current frame), now the playhead's x.
-        edit: an object that takes the mouse on the graph (see keys.KeyGraph), key: its zone's name."""
+        edit: an object that takes the mouse on the graph (see keys.KeyGraph), key: its zone's name.
+        lines: more lines under the curve, (points, a colour's name, width); levels: where the level lines are."""
         height = (rows * ROW + (rows - 1) * GAP) * self.scale
         live = edit is not None and bool(curve)
         self.layout.add("curve", key if live else None, 0.0, self._take(height), self.width, height, curve=curve,
-                        keys=keys, now=now, text=empty, edit=edit if live else None)
+                        keys=keys, now=now, text=empty, edit=edit if live else None, lines=lines, levels=levels)
 
     def listing(self, title, key, rows, w, offset, scroll_action, empty="", cols=2):
         """A block of its own: up to cols columns of three rows. rows: dicts text, note (at the right), on, muted, dot (a
@@ -1721,7 +1722,7 @@ def _d_curve(painter, layout, item, hot, down):
         painter.text_mid(item, fit(item.d["text"], FS * scale, item.w - 20.0 * scale), FS * scale, C["dim"])
         return
     left, bottom, width, height = curve_rect(item, scale)
-    for level in (0.0, 0.5, 1.0):
+    for level in item.d["levels"]:
         painter.box(left, bottom + level * height, width, 1.0, 0.0, C["line"])
     scissor = gpu.state.scissor_get() if hasattr(gpu.state, "scissor_get") else None
     if scissor is not None:   # a zoomed graph, or a key pushed out of it, stays inside its box
@@ -1730,6 +1731,8 @@ def _d_curve(painter, layout, item, hot, down):
         gpu.state.scissor_test_set(True)
     if item.d["now"] is not None:
         painter.box(left + item.d["now"] * width - 0.5, item.y + 5.0 * scale, 1.0, item.h - 10.0 * scale, 0.0, C["text"])
+    for points, color, line_width in item.d["lines"]:
+        painter.poly([(left + across * width, bottom + up * height) for across, up in points], C[color], line_width * scale)
     painter.poly([(left + across * width, bottom + up * height) for across, up in item.d["curve"]], C["accent"], 2.0 * scale)
     lit = None
     if edit is not None:

@@ -1531,6 +1531,13 @@ def _cf_multiply(a, b):
     return [px, py, pz] + rot
 
 
+def _cf_inverse(cf):
+    """The inverse of a rigid CFrame (12 numbers: position, then the rotation row by row)."""
+    x, y, z, *r = cf
+    turned = [r[0], r[3], r[6], r[1], r[4], r[7], r[2], r[5], r[8]]
+    return [-(turned[i] * x + turned[i + 1] * y + turned[i + 2] * z) for i in (0, 3, 6)] + turned
+
+
 def _vec3(value):
     if isinstance(value, (list, tuple)) and len(value) == 3:
         return [float(c) for c in value]
@@ -2639,6 +2646,22 @@ def _build_rig_tree(instances: Dict[int, _Instance], roots: Dict[int, _Instance]
         for other in links.get(ref, []):
             if other not in seen:
                 seen.add(other)
+                part = instances[other]
+                held = _cf(_first_prop(part, "CFrame"))
+                if held and node.get("transform") and any(
+                    child is not None and child.class_name == "Bone" for child in (part.children or [])
+                ):
+                    # a skinned part held by a weld (a cape, or the whole body
+                    # on a HumanoidRootPart): its own bone, with its Bones on it
+                    child_node = node_for(other)
+                    child_node["pname"] = node.get("jname")
+                    child_node["jointType"] = "Weld"
+                    child_node["jointtransform0"] = _cf_multiply(_cf_inverse(node["transform"]), held)
+                    child_node["jointtransform1"] = list(_IDENTITY_CF)
+                    attach_bones(child_node)
+                    node["children"].append(child_node)
+                    todo.append((other, child_node))
+                    continue
                 node.setdefault("welded", []).append(other)
                 todo.append((other, node))
 

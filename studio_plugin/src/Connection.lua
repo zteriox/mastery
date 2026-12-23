@@ -115,7 +115,8 @@ function Connection:send(armature: string, animation: any): (boolean, string?)
 	if not ok then
 		return false, body
 	end
-	return true, nil
+	local read, answer = pcall(HttpService.JSONDecode, HttpService, body)
+	return true, if read and type(answer) == "table" and type(answer.note) == "string" then answer.note else nil
 end
 
 -- Send a rig: bytes is its .rbxm. -> { armature, bones } as Blender named it.

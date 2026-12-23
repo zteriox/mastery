@@ -1100,6 +1100,8 @@ def receiving(obj):
     from .switching import switch as turn
     own = [pose_bone for pose_bone in obj.pose.bones if not pose_bone.bone.get(FLAG)]
     free = obj.get("rk_unparent", 0.0)
+    if obj.animation_data is not None:
+        switching.stamp(obj)   # its old animations were made in the mode it is in now
     cons = [constraint for pose_bone in own for constraint in pose_bone.constraints if constraint.name.startswith("RK-")]
     for constraint in cons:
         constraint.mute = True

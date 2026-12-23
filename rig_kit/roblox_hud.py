@@ -136,7 +136,8 @@ def _build_rig(builder, context, disabled):
                ("rbx:new_r15", "New R15", ("op", "rig_kit.new_rig", {"kind": 'R15'}), {})])
     builder.block("Parts", 170.0)
     builder.buttons([("rbx:attach", "Attach by name", ("op", "object.rbxanims_autoconstraint", {}),
-                {} if _can("object.rbxanims_autoconstraint") else disabled)])
+                {} if _can("object.rbxanims_autoconstraint") else disabled),
+               ("rbx:split", "Split left / right", ("op", "rig_kit.split_sides", {}), {} if _can("rig_kit.split_sides") else disabled)])
     settings = _settings(context)
     if settings is not None and _can("object.rbxanims_toggle_weld_bones"):
         builder.switch("rbx:welds", "Show weld bones", not settings.rbx_hide_weld_bones, ("op", "object.rbxanims_toggle_weld_bones", {}))

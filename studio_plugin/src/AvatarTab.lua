@@ -304,8 +304,8 @@ function AvatarTab.build(hud: any, tool: any, deps: Deps): () -> ()
 				intoViewport(rigModel)
 			end
 		end), -28)
-		task.spawn(function()
-			local rigModel = get()
+		task.delay(0.3 + i % 100 * 0.05, function() -- one after the other, once the card has slid in
+			local rigModel = cardFrame.Parent and get()
 			if rigModel and cardFrame.Parent then
 				picture.show(rigModel)
 			end

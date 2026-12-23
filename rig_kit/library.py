@@ -3,7 +3,7 @@
 
 A clip is a .json of a rig's curves (the format of Draco's Roblox Blender Link add-on, 2026-12-15).
 Curves go by bone name: one saved from a rig with controls also lands on a plain rig, and the other way round,
-because a control rests where its bone does.
+because a control rests where its bone does. On a rig with other bones they are matched first (matching.py).
 Blender shows one video frame per scene frame, so a 30 fps clip in a 60 fps scene plays twice too fast. A driver on
 the video's frame offset shows the frame that belongs to the time instead, at any scene frame rate.
 """
@@ -18,7 +18,7 @@ import urllib.parse
 import bpy
 from bpy_extras.io_utils import ImportHelper
 
-from . import controls, curves, dock_icons, hud, rigs, switching
+from . import controls, curves, dock_icons, hud, matching, rigs, switching
 from .controls import CTRL, rig_of
 from .rig_names import bone_of_ring, old_ring_name, ring_name
 
@@ -90,6 +90,23 @@ def save_clip(obj, name, tags="", only_selected=False):
     return switching.as_fk(obj, read)
 
 
+def stored(fcurve, first_frame):
+    return [[round(key.co.x - first_frame, 4), key.co.y, INTERP.index(key.interpolation) if key.interpolation in INTERP else 2,
+             round(key.handle_left.x - first_frame, 4), key.handle_left.y, round(key.handle_right.x - first_frame, 4), key.handle_right.y,
+             key.handle_left_type, key.handle_right_type, key.easing] for key in fcurve.keyframe_points]
+
+
+def fill(fcurve, keys, frame, time_scale):
+    """Put a clip's keys on a curve, from this frame on."""
+    for key in keys:
+        point = fcurve.keyframe_points.insert(frame + key[0] * time_scale, key[1], options={'FAST'})
+        point.interpolation = INTERP[key[2]]
+        point.handle_left_type, point.handle_right_type = key[7], key[8]
+        point.handle_left, point.handle_right = (frame + key[3] * time_scale, key[4]), (frame + key[5] * time_scale, key[6])
+        point.easing = key[9]
+    fcurve.update()
+
+
 def _write_clip(obj, name, tags, fcurve_list, free=False):
     span = curves.key_range(fcurve_list)
     if span is None:
@@ -98,12 +115,14 @@ def _write_clip(obj, name, tags, fcurve_list, free=False):
     data = {"name": name, "tags": tags, "fps": curves.scene_fps(), "length": span[1] - first_frame,
             "legs": "free" if free or controls.own_controls(obj) else "torso",   # what they hang on
             "created": time.strftime("%Y-%m-%d %H:%M"), "curves": []}
+    names = {curves.bone_of(fcurve) for fcurve in fcurve_list}
+    data["rest"] = matching.rest_of(obj, names, data["legs"] == "free")   # for a rig with other bones
+    data["modes"] = {bone_of_ring(name, obj.data.bones) or name: obj.pose.bones[name].rotation_mode for name in names
+                     if name in obj.pose.bones and obj.pose.bones[name].rotation_mode not in {'QUATERNION', 'AXIS_ANGLE', 'XYZ'}}
     for fcurve in fcurve_list:
         data["curves"].append({
             "path": fcurve.data_path, "index": fcurve.array_index, "group": fcurve.group.name if fcurve.group else "",
-            "keys": [[round(key.co.x - first_frame, 4), key.co.y, INTERP.index(key.interpolation) if key.interpolation in INTERP else 2,
-                      round(key.handle_left.x - first_frame, 4), key.handle_left.y, round(key.handle_right.x - first_frame, 4), key.handle_right.y,
-                      key.handle_left_type, key.handle_right_type, key.easing] for key in fcurve.keyframe_points]})
+            "keys": stored(fcurve, first_frame)})
     safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name).strip(" .") or "Clip"
     path, number = os.path.join(folder("clips"), safe + ".json"), 2
     while os.path.exists(path):
@@ -132,6 +151,7 @@ def paste_clip(obj, path, frame, mode, only_selected=False, match_fps=True):
     -> (curves pasted, bones this rig doesn't have, length in frames)"""
     with open(path, encoding="utf-8") as file:
         data = json.load(file)
+    data, left_out = matching.fitted(obj, data)
     time_scale = curves.scene_fps() / float(data["fps"]) if match_fps else 1.0
     length = float(data["length"]) * time_scale
     wanted = curves.selected_names(obj) if only_selected else None
@@ -145,9 +165,11 @@ def paste_clip(obj, path, frame, mode, only_selected=False, match_fps=True):
         came = {_bone_here(obj, curve_data["path"].split('"')[1]) for curve_data in data["curves"] if curve_data["path"].startswith('pose.bones["')}
         tags = [tag for tag, parts in switching.limbs_of(obj).items()
                 if any(switching.fk_name(obj, part) in came and (not wanted or switching.fk_name(obj, part) in wanted) for part in parts)]
-        return switching.place(obj, lambda skip: _put_clip(obj, data, frame, mode, wanted, time_scale, length, skip), tags,
-                               data.get("legs") == "free", int(math.floor(frame)), int(math.ceil(frame + length)))
-    return _put_clip(obj, data, frame, mode, wanted, time_scale, length)
+        pasted, missing, length = switching.place(obj, lambda skip: _put_clip(obj, data, frame, mode, wanted, time_scale, length, skip), tags,
+                                                  data.get("legs") == "free", int(math.floor(frame)), int(math.ceil(frame + length)))
+    else:
+        pasted, missing, length = _put_clip(obj, data, frame, mode, wanted, time_scale, length)
+    return pasted, left_out or missing, length
 
 
 def _put_clip(obj, data, frame, mode, wanted, time_scale, length, skip=()):
@@ -180,13 +202,7 @@ def _put_clip(obj, data, frame, mode, wanted, time_scale, length, skip=()):
                 if frame - 0.5 <= points[index].co.x <= frame + length + 0.5:
                     points.remove(points[index], fast=True)
             fcurve.update()
-        for key in curve_data["keys"]:
-            point = points.insert(frame + key[0] * time_scale, key[1], options={'FAST'})
-            point.interpolation = INTERP[key[2]]
-            point.handle_left_type, point.handle_right_type = key[7], key[8]
-            point.handle_left, point.handle_right = (frame + key[3] * time_scale, key[4]), (frame + key[5] * time_scale, key[6])
-            point.easing = key[9]
-        fcurve.update()
+        fill(fcurve, curve_data["keys"], frame, time_scale)
         pasted += 1
     return pasted, sorted(missing), length
 
@@ -454,6 +470,8 @@ def _build_clips(builder, context):
              "on": i["path"] == _clips["pick"], "pick": _pick(i["path"])} for i in items]
     builder.listing("Clips · %d" % len(items), "lib", rows, 210.0, _clips["offset"], _scroll,
               empty="Saved clips show up here, ready to paste on any rig.")
+    if clip is not None and rig_of(context) is not None:
+        matching.build(builder, rig_of(context), clip["path"])
     builder.block("Paste", 276.0)
     builder.segmented("lib:paste", PASTE, wm.rigkit_paste, lambda value: setattr(wm, "rigkit_paste", value))
     builder.switch("lib:fps", "Keep its real speed", wm.rigkit_paste_fps,

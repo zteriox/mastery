@@ -1248,8 +1248,9 @@ def serialize(
 
     with at_origin(ao):
         result = _serialize(ao, target_bone_rest)
+    from ...camera import for_roblox
     from ...events import add_to
-    return add_to(result, ao)
+    return add_to(for_roblox(result, ao), ao)
 
 
 def _serialize(

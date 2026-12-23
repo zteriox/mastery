@@ -187,7 +187,7 @@ end
 function Weld.rigs(weapon: Instance): { Model }
 	local found = {}
 	local from = Weld.mainPart(weapon)
-	for _, descendant in ipairs(workspace:GetDescendants()) do
+	for _, descendant in ipairs(Rig.every(workspace, "Model")) do
 		-- (a rig the weapon already sits in counts: re-welding an animatable weapon)
 		if descendant:IsA("Model") and descendant ~= weapon and not descendant:IsDescendantOf(weapon) and Rig.isRig(descendant) then
 			table.insert(found, descendant)

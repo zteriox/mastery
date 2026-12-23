@@ -11,7 +11,7 @@ local Rig = require(script.Parent.Rig)
 
 local Dress = {}
 
-export type Piece = { part: BasePart, c: Vector3, h: Vector3, limb: string?, sure: boolean }
+export type Piece = { part: BasePart, c: Vector3, h: Vector3, limb: string?, sure: boolean, spans: string? }
 export type Fit = { frame: CFrame, scale: number, notes: { string } }
 
 Dress.LIMBS = { "Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg" }
@@ -54,7 +54,7 @@ local function has(name: string, words: { [string]: boolean }): boolean
 end
 
 function Dress.isR6(model: Instance?): boolean
-	if not model or not model:IsA("Model") or not Rig.isRig(model) then
+	if not model or not model:IsA("Model") or not model:FindFirstChildOfClass("Humanoid") then -- not isRig: a redo can lose its PrimaryPart
 		return false
 	end
 	for _, limb in ipairs(Dress.LIMBS) do
@@ -328,13 +328,66 @@ function Dress.classify(piece: Piece): (string?, boolean)
 	return limb, most >= 0.55 * (N * N - beside)
 end
 
+-- A piece that is one mesh over both arms or both legs: it can only go on the body, so it can't follow either.
+function Dress.spans(piece: Piece): string?
+	if piece.limb ~= "Torso" or has(piece.part.Name, HUNG) then
+		return nil
+	end
+	local leftX, rightX, low, high = piece.c.X - piece.h.X, piece.c.X + piece.h.X, piece.c.Y - piece.h.Y, piece.c.Y + piece.h.Y
+	if leftX <= -1.6 and rightX >= 1.6 and piece.h.Z >= 0.3 and math.min(high, 4) - math.max(low, 2) >= 0.5 then
+		return "arms"
+	elseif leftX <= -0.7 and rightX >= 0.7 and piece.h.Z >= 0.3 and low <= 1 and not has(piece.part.Name, set("coat cape cloak dress robe skirt")) then
+		return "legs"
+	end
+	return nil
+end
+
+-- The meshes on a rig that cover both arms or both legs, and which. only: look at these parts alone.
+function Dress.spanning(rig: Model, only: { [Instance]: boolean }?): { { part: MeshPart, kind: string } }
+	local parts: { BasePart } = {}
+	for _, descendant in ipairs(rig:GetDescendants()) do
+		if descendant:IsA("MeshPart") and descendant.Parent ~= rig and (not only or only[descendant]) then
+			table.insert(parts, descendant)
+		end
+	end
+	local frame, scale = Dress.rigFrame(rig)
+	local found = {}
+	for _, piece in ipairs(measure(parts, frame, scale)) do
+		piece.limb = Dress.classify(piece)
+		local kind = Dress.spans(piece)
+		if kind then
+			table.insert(found, { part = piece.part :: MeshPart, kind = kind })
+		end
+	end
+	return found
+end
+
+local GREY = Color3.fromRGB(163, 162, 165) -- a part nobody gave a colour
+
+-- The skin of a model: its Body Colors, else the colour of its head. nil: it doesn't say.
+local function skinOf(sources: { Instance }, pieces: { Piece }): (string) -> Color3?
+	local colors: BodyColors? = nil
+	for _, source in ipairs(sources) do
+		colors = colors or source:FindFirstChildWhichIsA("BodyColors", true)
+	end
+	local head: Color3? = nil
+	for _, piece in ipairs(pieces) do
+		if piece.limb == "Head" and has(piece.part.Name, set("head face")) and piece.part.Color ~= GREY then
+			head = piece.part.Color
+		end
+	end
+	return function(limb)
+		return if colors then (colors :: any)[(string.gsub(limb, " ", "")) .. "Color3"] else head
+	end
+end
+
 local function newPart(model: Model, name: string, size: Vector3, cframe: CFrame): Part
 	local part = Instance.new("Part")
 	part.Name = name
 	part.Size = size
 	part.CFrame = cframe
 	part.TopSurface, part.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
-	part.Color = Color3.fromRGB(163, 162, 165)
+	part.Color = GREY
 	part.Parent = model
 	return part
 end
@@ -400,7 +453,8 @@ local function covered(limb: string, pieces: { Piece }): boolean
 				local spot = box.c + box.s * (Vector3.new(i + 0.5, j + 0.5, k + 0.5) / N - Vector3.new(0.5, 0.5, 0.5))
 				for _, piece in ipairs(pieces) do
 					local offset = spot - piece.c
-					if piece.limb == limb and math.abs(offset.X) <= piece.h.X + 0.05 and math.abs(offset.Y) <= piece.h.Y + 0.05
+					local on = piece.limb == limb or string.find(limb, if piece.spans == "arms" then "Arm" elseif piece.spans == "legs" then "Leg" else "^$") ~= nil
+					if on and math.abs(offset.X) <= piece.h.X + 0.05 and math.abs(offset.Y) <= piece.h.Y + 0.05
 						and math.abs(offset.Z) <= piece.h.Z + 0.05 then
 						inside += 1
 						break
@@ -419,8 +473,8 @@ function Dress.rigAround(parts: { BasePart }): Model?
 		middle += part.Position / #parts
 	end
 	local best: Model?, bestDistance = nil, 2
-	for _, descendant in ipairs(workspace:GetDescendants()) do
-		if descendant:IsA("Model") and Dress.isR6(descendant) then
+	for _, descendant in ipairs(Rig.every(workspace, "Model")) do
+		if Dress.isR6(descendant) then
 			local torso = descendant:FindFirstChild("Torso") :: BasePart
 			local gap = (torso.Position - middle).Magnitude
 			if gap < bestDistance * torso.Size.Y / 2 then
@@ -466,6 +520,7 @@ function Dress.run(sources: { Instance }, rig: Model?, hide: boolean): Result
 		item.limb, item.sure = Dress.classify(item)
 		if item.limb then
 			table.insert(worn, item)
+			item.spans = Dress.spans(item)
 			if not item.sure then
 				table.insert(unsure, item.part)
 			end
@@ -484,6 +539,7 @@ function Dress.run(sources: { Instance }, rig: Model?, hide: boolean): Result
 		rig = builtRig
 	end
 	local model = rig :: Model
+	local skin = skinOf(sources, worn)
 	local goal, size = Dress.rigFrame(model)
 	if built then
 		size = 1
@@ -491,9 +547,17 @@ function Dress.run(sources: { Instance }, rig: Model?, hide: boolean): Result
 
 	for _, item in ipairs(parts) do -- old welds would tie one limb's pieces to another's
 		for _, joint in ipairs(item:GetJoints()) do
-			if joint:IsA("JointInstance") or joint:IsA("WeldConstraint") then
+			if joint:IsA("JointInstance") or joint:IsA("WeldConstraint") or joint:IsA("RigidConstraint") or joint:IsA("AnimationConstraint") then
 				joint.Parent = nil
 			end
+		end
+	end
+	local root = model:FindFirstChild("HumanoidRootPart")
+	for _, limbName in ipairs(Dress.LIMBS) do -- an anchored limb can't move: only the root holds the rig in place
+		local limb = model:FindFirstChild(limbName) :: BasePart
+		if limb.Anchored and root and root:IsA("BasePart") then
+			limb.Anchored = false
+			root.Anchored = true
 		end
 	end
 	local factor = size / scale
@@ -533,6 +597,12 @@ function Dress.run(sources: { Instance }, rig: Model?, hide: boolean): Result
 	end
 
 	local hidden = {}
+	for _, limbName in ipairs(Dress.LIMBS) do -- what shows of a plain grey body between the pieces is skin
+		local limb, color = model:FindFirstChild(limbName) :: BasePart, skin(limbName)
+		if color and limb.Color == GREY then
+			limb.Color = color
+		end
+	end
 	if hide then
 		for _, limbName in ipairs(Dress.LIMBS) do
 			if covered(limbName, worn) then

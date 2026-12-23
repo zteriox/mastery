@@ -13,7 +13,7 @@ Everyone whose work is in here, and where: credits.py.
 bl_info = {
     "name": "Mastery",
     "author": "zter",
-    "version": (0, 20, 0),
+    "version": (0, 21, 0),
     "blender": (5, 0, 0),
     "location": "3D Viewport > HUD (bottom), Sidebar > Mastery",
     "description": "Animation tools for Roblox rigs in one HUD: FK / IK controls, bone collections, pivots, dynamic parents, pose tools, motion paths, onion skin, key tools, animation checks, a cutscene camera rig that aims at a face, a clip library, rig presets, reference video, Roblox import / export and Studio sync",
@@ -26,8 +26,8 @@ import importlib
 # not been read yet: it is imported (reloading it by name was an error, and Mastery didn't turn on)
 _FILES = ("keep", "logo", "dock_icons", "hud", "bones", "pivot", "parent", "shared", "path_curves", "path_ghosts",
           "path_handles", "paths", "onion", "curves", "leg_ik", "fk_handles", "switching", "controls", "body",
-          "posing", "check", "keys", "flow", "clips", "events", "rigs", "library", "roblox_fbx", "roblox_hud", "blocky", "export_place",
-          "camera", "camera_send", "driver", "driver_send", "shortcuts")
+          "posing", "incoming", "check", "keys", "ease", "flow", "clips", "events", "rigs", "matching", "library", "roblox_fbx", "split_sides", "roblox_hud", "blocky", "export_place",
+          "camera", "camera_send", "shake", "driver", "driver_send", "shortcuts")
 for _file in _FILES:
     if _file in globals():
         globals()[_file] = importlib.reload(globals()[_file])
@@ -36,7 +36,7 @@ for _file in _FILES:
 
 import bpy
 
-MODULES = (logo, hud, controls, blocky, bones, pivot, parent, posing, paths, onion, keys, flow, clips, rigs, library, check, events, roblox_fbx, roblox_hud, export_place, camera, camera_send, driver, driver_send, shortcuts)
+MODULES = (logo, hud, controls, blocky, bones, pivot, parent, posing, paths, onion, keys, ease, flow, clips, rigs, matching, library, check, events, roblox_fbx, split_sides, roblox_hud, export_place, camera, camera_send, shake, driver, driver_send, shortcuts)
 
 
 def _theme_changed(self, context):
@@ -67,6 +67,8 @@ class RigKitPreferences(bpy.types.AddonPreferences):
     hud_pick: bpy.props.StringProperty(default="", options={'HIDDEN'}, update=keep.changed)      # …which one
     hud_pages: bpy.props.StringProperty(default="", options={'HIDDEN'}, update=keep.changed)     # the last tool used on each tile
     hud_keys: bpy.props.StringProperty(default="", options={'HIDDEN'}, update=keep.changed)      # each tool's shortcut (shortcuts.py)
+
+    eases: bpy.props.StringProperty(default="", options={'HIDDEN'}, update=keep.changed)         # your own eases (ease.py)
 
     clips_dir: bpy.props.StringProperty(name="Clips Folder", subtype='DIR_PATH', default="", update=keep.changed,
                                         description="Where the Library saves clips. Empty: Documents/Mastery/Clips")

@@ -543,7 +543,7 @@ def _longer(change):
     hud.tag_redraw()
 
 
-KEYS_PAGES = (('SMOOTH', "Smooth"), ('TIMING', "Timing"), ('SECTION', "Section"), ('FLOW', "Flow"))
+KEYS_PAGES = (('SMOOTH', "Smooth"), ('TIMING', "Timing"), ('EASE', "Ease"), ('SECTION', "Section"), ('FLOW', "Flow"))
 
 
 _AXES = "XYZW"
@@ -974,6 +974,10 @@ def build(builder, context):
         builder.note(_said["smooth"] or ("Drag a key on the graph: Shift finer, Ctrl only up / down. Double-click adds a "
                                          "key, Alt-click deletes one. Wheel zooms (Ctrl: the values, Shift: slides)."
                                          if line else ""))
+        return
+    if wm.rigkit_keys_page == 'EASE':
+        from . import ease
+        ease.build(builder, context, scope)
         return
     if wm.rigkit_keys_page == 'FLOW':
         from . import flow   # (it needs this module first)

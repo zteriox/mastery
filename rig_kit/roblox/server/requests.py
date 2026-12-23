@@ -442,12 +442,18 @@ def execute_import_animation(task_id, animation_data, target_armature=None):
                 f"Selected object '{armature_name}' is not a valid armature."
             )
 
+        from ... import incoming  # Mastery: the keys go on the armature that poses this one
+        picked = ao
+        ao, plain = incoming.route(ao)
+        armature_name = ao.name
+
         bpy.context.view_layer.objects.active = ao
         if ao.mode != "POSE":
             bpy.ops.object.mode_set(mode="POSE")
 
-        def _do_import():
+        def _do_import(ao=ao):
             # Clear existing animation data
+            incoming.keep_old(ao)
             if ao.animation_data and len(ao.animation_data.drivers):
                 # Mastery: animation_data_clear() would take the drivers of the IK / FK switches with it
                 for track in list(ao.animation_data.nla_tracks):
@@ -494,7 +500,7 @@ def execute_import_animation(task_id, animation_data, target_armature=None):
 
             scene = bpy.context.scene
             scene.frame_start = 0
-            scene.frame_end = int(animation_data["t"] * fps)
+            scene.frame_end = round(animation_data["t"] * fps)  # Mastery: int() lost a frame to 16.9999
 
             is_deform_rig = animation_data.get("is_deform_bone_rig", False)
 
@@ -527,7 +533,7 @@ def execute_import_animation(task_id, animation_data, target_armature=None):
                         }
 
             for kf_data in animation_data["kfs"]:
-                frame = int(kf_data["t"] * fps)
+                frame = round(kf_data["t"] * fps)
                 state = kf_data["kf"]
 
                 bones_to_process = []
@@ -857,14 +863,23 @@ def execute_import_animation(task_id, animation_data, target_armature=None):
                 for fcurve in loc_fcurves + rot_fcurves + scale_fcurves:
                     fcurve.update()
 
-            pending_responses[task_id] = (True, "Animation imported successfully")
-
         # Run import wrapped with IK preservation (FK import then bake back to IK)
         from ... import controls  # Mastery: a rig with controls gets the keys on its controls
-        with controls.receiving(ao):
-            import_animation_preserve_ik(_do_import)
+        said = ""
+        if plain is not None:
+            said = incoming.receive(ao, plain, _do_import)
+        else:
+            with controls.receiving(ao):
+                import_animation_preserve_ik(_do_import)
+        had, has = incoming.thin(ao)
+        bpy.context.scene.frame_set(bpy.context.scene.frame_current)
+        if has < had:
+            said = f"{has} of its {had} keys were enough. {said}".strip()
         from ... import events  # Mastery: its events go on the clip
         events.receive(ao, animation_data)
+        if ao != picked:
+            said = f"The keys are on {ao.name}, which {picked.name} follows. {said}".strip()
+        pending_responses[task_id] = (True, said)
 
     except Exception as e:
         print(f"Error in main thread (import_animation): {str(e)}")
@@ -896,7 +911,8 @@ def take_outbox(rig=True):
 
 def import_rig_bytes(name, data):
     """Mastery: import a rig Studio sent (its .rbxm bytes) with the .rbxm importer, and make its armature the one
-    Studio talks to. Runs on the main thread (the server is served from a timer). -> {"armature", "bones"}"""
+    Studio talks to. Runs on the main thread (the server is served from a timer). -> {"armature", "bones", "boxes"}
+    boxes: meshes Roblox would not hand over"""
     import os
     import re
     import shutil
@@ -919,18 +935,20 @@ def import_rig_bytes(name, data):
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     new = [ob for ob in bpy.data.objects if ob.name not in before and ob.type == "ARMATURE"]
+    boxes = sum(1 for ob in bpy.data.objects if ob.name not in before and ob.get("rk_stand_in"))
     if "FINISHED" not in result:
         raise RuntimeError("Blender could not import " + name)
     utils.invalidate_armature_cache()
     if not new:
-        return {"armature": None, "bones": 0}
+        return {"armature": None, "bones": 0, "boxes": boxes}
     settings = getattr(bpy.context.scene, "rbx_anim_settings", None)
     if settings is not None:
         try:
             settings.rbx_anim_armature = new[0].name
         except (TypeError, ValueError):
             pass
-    return {"armature": new[0].name, "bones": len(new[0].data.bones)}
+    return {"armature": new[0].name, "bones": len(new[0].data.bones), "boxes": boxes,
+            "online": bool(getattr(bpy.app, "online_access", True))}
 
 
 def execute_get_bone_rest(task_id, armature_name):

@@ -95,17 +95,15 @@ local function meshTris(part: BasePart): { Tri }?
 		positionOf[vertex] = position
 		low, high = low:Min(position), high:Max(position)
 	end
-	local middle = Vector3.zero
-	if not scale then -- a MeshPart stretches its mesh to fill its Size
+	if not scale then -- a MeshPart stretches its mesh to fill its Size, about the mesh's own zero
 		local span = high - low
-		middle = (low + high) / 2
 		scale = Vector3.new(part.Size.X / math.max(span.X, 1e-6), part.Size.Y / math.max(span.Y, 1e-6), part.Size.Z / math.max(span.Z, 1e-6))
 	end
 	local tris = {}
 	for _, face in ipairs(editable:GetFaces()) do
 		local tri = {}
 		for index, vertex in ipairs(editable:GetFaceVertices(face)) do
-			tri[index] = (positionOf[vertex] - middle) * (scale :: Vector3) + offset
+			tri[index] = positionOf[vertex] * (scale :: Vector3) + offset
 		end
 		if #tri == 3 then
 			table.insert(tris, tri)

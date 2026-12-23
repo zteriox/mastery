@@ -6075,6 +6075,27 @@ def _sample_sequence(seq, t, default):
     return default
 
 
+def _stand_in_box(entry):
+    """Mastery: (mesh data, entry) of a box as big as a part whose mesh could not be fetched, or None."""
+    from ..rig.creation import _build_primitive_mesh_data
+
+    if not entry.get("part_size"):
+        return None
+    gone = ("mesh_id", "mesh_class", "mesh_size", "texture_id", "has_skinning", "wrap_layer", "wrap_target", "surface_appearances")
+    box = {key: value for key, value in entry.items() if key not in gone}
+    box["shape"] = "block"
+    data = _build_primitive_mesh_data(box)
+    return (data, box) if data is not None else None
+
+
+def _stand_in_note(count):
+    if not count:
+        return ""
+    why = "Roblox only gives a mesh to its owner" if getattr(bpy.app, "online_access", True) \
+        else "Blender's Allow Online Access is off"
+    return " %d mesh%s came as %s: %s." % (count, "" if count == 1 else "es", "a box" if count == 1 else "boxes", why)
+
+
 def _create_rbx_decals(collection, part_entries):
     """Create projected planes for supported Roblox Decal instances."""
     from ..rig.textures import fetch_texture_image, _color_image_view
@@ -6811,6 +6832,7 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
         paths = [p for p in paths if not (p in seen or seen.add(p))]
 
         imported = 0
+        self.stand_ins = 0
         failures = []
         for path in paths:
             result = self._import_one(context, path)
@@ -6831,7 +6853,7 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
             )
         else:
             release_transient_import_memory()
-            self.report({"INFO"}, f"Imported {imported} model(s).")
+            self.report({"WARNING" if self.stand_ins else "INFO"}, f"Imported {imported} model(s)." + _stand_in_note(self.stand_ins))
         return {"FINISHED"}
 
     def _import_one(self, context, filepath):
@@ -7271,6 +7293,7 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
         built = 0
         built_objs = []
         skipped = []
+        stand_ins = []
 
         def create_sync_mesh(collection, part_name, mesh_data, entry):
             # These local/union place objects used to fetch their material
@@ -7348,8 +7371,20 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
             try:
                 mesh_data = fetch_and_parse_filemesh(mesh_id, allow_local_paths=False)
             except Exception as exc:
-                skipped.append(f"{part_name} ({exc})")
                 print(f"[RbxmImport] Failed to fetch FileMesh for '{part_name}': {exc}")
+                # Mastery: Roblox only hands a mesh to its owner. The part comes
+                # in as a box of its size, so a custom rig still arrives whole.
+                box = None if is_place else _stand_in_box(entry)
+                mesh_obj = create_sync_mesh(
+                    part_collection_for_entry(entry), part_name, *box
+                ) if box else None
+                if mesh_obj is None:
+                    skipped.append(f"{part_name} ({exc})")
+                    continue
+                mesh_obj["rk_stand_in"] = 1
+                stand_ins.append(mesh_obj)
+                built += 1
+                built_objs.append(mesh_obj)
                 continue
             mesh_obj = create_sync_mesh(
                 part_collection_for_entry(entry), part_name, mesh_data, entry
@@ -7578,8 +7613,18 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
             )
             return "FINISHED"
 
+        if stand_ins and len(stand_ins) < len(built_objs):
+            for box in stand_ins:   # extras on a body that did come: see through them
+                box.display_type = "WIRE"
+        self.stand_ins += len(stand_ins)
+
         if import_decals:
-            _create_rbx_decals(parts_collection, part_aux)
+            by_collection = {}   # (a file with several rigs has no Parts collection of its own)
+            for entry in part_aux:
+                collection = part_collection_for_entry(entry) or master_collection
+                by_collection.setdefault(collection.name, (collection, []))[1].append(entry)
+            for collection, entries in by_collection.values():
+                _create_rbx_decals(collection, entries)
 
         # --- Generate armatures + bind, reusing the standard pipeline.
         # Every rig owns a scaffold built during collection setup; each gets

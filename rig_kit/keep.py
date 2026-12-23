@@ -9,7 +9,7 @@ import os
 import bpy
 
 NAMES = ("hud_theme", "hud_scale", "hud_keys", "hud_card_w", "hud_x", "hud_y", "hud_side", "hud_folded", "hud_pick", "hud_pages",
-         "roblox_content_path", "clips_dir", "rigs_dir", "references_dir")
+         "roblox_content_path", "clips_dir", "rigs_dir", "references_dir", "eases")
 _STATE = {"reading": False, "had": {}}   # had: what this Blender last read or wrote
 
 

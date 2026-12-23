@@ -1,4 +1,5 @@
 """State the Mastery tools share."""
+import bpy
 
 _bake = [0]
 
@@ -34,7 +35,6 @@ def belongings(rig):
     """The whole character (or camera) this armature is part of: the armatures it copies or that copy it (zter's _Rig
     follows _Rig.001 and wears its parts), every object parented to them, held by a constraint on them (zter's body
     parts are Child Of the rig) or deformed by them, with its children, and the bone shapes no other armature uses."""
-    import bpy
     from .camera import linked
     rigs = set()
     for scene in rig.users_scene or [bpy.context.scene]:
@@ -61,7 +61,6 @@ def delete_whole(rig, take_actions):
     """Take an armature out of the file with everything that belongs to it (belongings) and the data only they used.
     With take_actions the actions only they played go too; without, those actions get a fake user so saving keeps them.
     -> (objects removed, actions removed, actions kept)."""
-    import bpy
     doomed = belongings(rig)
     datas = [obj.data for obj in doomed if obj.data is not None]
     actions = _actions_of(doomed + datas)
@@ -85,3 +84,24 @@ def delete_whole(rig, take_actions):
             action.use_fake_user = True
             kept += 1
     return count, removed, kept
+
+
+def undo_later(message):
+    """One undo step for a run of clicks or a drag on a stepper."""
+    def push():
+        try:
+            bpy.ops.ed.undo_push(message=message)
+        except RuntimeError:
+            pass
+    if not bpy.app.background:
+        drop_undo_later()
+        undo_later.timer = push
+        bpy.app.timers.register(push, first_interval=0.5)
+
+
+undo_later.timer = None
+
+
+def drop_undo_later():
+    if undo_later.timer is not None and bpy.app.timers.is_registered(undo_later.timer):
+        bpy.app.timers.unregister(undo_later.timer)

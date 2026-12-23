@@ -386,6 +386,28 @@ function Hud:_grip(right: boolean, top: boolean)
 	table.insert(self.grips, item)
 end
 
+-- Call fn with the mouse's last place once a frame: a quick mouse moves many times in one, and each laid all out again.
+-- Returns what to call with each place, and what to call at the end (the last place counts).
+local function framed(fn: (Vector3) -> ()): ((Vector3) -> (), () -> ())
+	local at: Vector3? = nil
+	local beat: RBXScriptConnection? = nil
+	local function run()
+		if beat then
+			beat:Disconnect()
+			beat = nil
+		end
+		local last = at
+		at = nil
+		if last then
+			fn(last)
+		end
+	end
+	return function(position: Vector3)
+		at = position
+		beat = beat or RunService.Heartbeat:Connect(run)
+	end, run
+end
+
 -- Hold a corner: the card's width keeps to the mouse. A card in the middle over its dock grows on both sides, so its
 -- corner goes half as far as its width.
 function Hud:_size(grip: any, input: InputObject)
@@ -405,16 +427,20 @@ function Hud:_size(grip: any, input: InputObject)
 	sheet.Size = UDim2.fromScale(1, 1)
 	sheet.ZIndex = 20
 	sheet.Parent = self.root
+	local follow, last = framed(function(position)
+		local width = resize.w + (self:_mouse(position) - resize.mx) * resize.way
+		self.cardW = if width >= resize.most then 0 else math.max(MIN_W, width) -- out all the way: its own width, for every tool
+		self.glide = true
+		self:layout()
+	end)
 	sheet.InputChanged:Connect(function(moved)
 		if moved.UserInputType == Enum.UserInputType.MouseMovement then
-			local width = resize.w + (self:_mouse(moved.Position) - resize.mx) * resize.way
-			self.cardW = if width >= resize.most then 0 else math.max(MIN_W, width) -- out all the way: its own width, for every tool
-			self.glide = true
-			self:layout()
+			follow(moved.Position)
 		end
 	end)
 	local function stop()
 		if sheet.Parent then
+			last()
 			sheet:Destroy()
 			self.sizing = nil
 			for _, otherGrip in ipairs(self.grips) do
@@ -471,6 +497,9 @@ function Hud:_drag(handle: GuiObject)
 		sheet.ZIndex = 20
 		sheet.Parent = self.root
 		local pressedAt, moved = input.Position, false
+		local follow, last = framed(function(position)
+			self:_dragTo(drag, self:_mouse(position))
+		end)
 		sheet.InputChanged:Connect(function(change)
 			if change.UserInputType == Enum.UserInputType.MouseMovement then
 				moved = moved or (change.Position - pressedAt).Magnitude > 4
@@ -478,12 +507,13 @@ function Hud:_drag(handle: GuiObject)
 					self.logoMoved = true -- its button's click on the release is not one, whichever comes first
 				end
 				if moved or handle ~= self.foldButton then
-					self:_dragTo(drag, self:_mouse(change.Position))
+					follow(change.Position)
 				end
 			end
 		end)
 		local function stop()
 			if sheet.Parent then
+				last()
 				sheet:Destroy()
 				self.dragging = false
 				self:_settle()

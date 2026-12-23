@@ -67,12 +67,12 @@ No connection? **Copy to clipboard** and **Save .rbxanim** get the animation acr
 | **Driver** | One yellow handle that moves many pieces: bend a tentacle, run a wave through it, lift a field of rocks, or go between two poses you record. It can go to Studio as a script, so your game moves the handle. |
 | **Paths** | Draws the path a bone travels, and can colour it by speed. Drag its keys and handles right in the view. |
 | **Onion** | Shows see-through ghosts of the poses around the current frame, and pins poses to compare. |
-| **Keys** | Drag a bone's keys right on its graph. Smooths curves, splits keys, makes stepped animation, and changes the frame rate without changing the timing. Makes a section longer, shorter or backwards. Staggers the parts of a chain, and closes a loop. |
-| **Camera** | A camera rig for cutscenes. The camera's move can go to Studio as a script that plays it. |
-| **Library** | Saves clips to paste on other rigs, saves whole rigs to add to any scene, and plays reference videos at real speed. |
+| **Keys** | Drag a bone's keys right on its graph. Draws how a move speeds up and slows down (or takes a preset: snap, overshoot, bounce) and gives it to many keys. Smooths curves, splits keys, makes stepped animation, and changes the frame rate without changing the timing. Makes a section longer, shorter or backwards. Staggers the parts of a chain, and closes a loop. |
+| **Camera** | A camera rig for cutscenes, or the same rig at a character's eyes (first person), for the whole clip or part of it. Add real handheld shake, and set and key its field of view; it goes to Studio with the camera. The camera's move can go to Studio as a script that plays it. |
+| **Library** | Saves clips to paste on other rigs. On a rig with other bones (a custom character, a creature, R15 from R6) it matches them up, and you can change any match. Saves whole rigs to add to any scene, and plays reference videos at real speed. |
 | **Check** | Plays an R6 animation and lists what looks off: arms in the body, sliding feet, jolts. Click one to go there. |
 | **Events** | Puts a name on a frame, like "hit". It arrives in Roblox as an animation event your scripts can listen to. |
-| **Roblox** | Brings rigs in, sends one animation or every clip out, and links to Studio. |
+| **Roblox** | Brings rigs in, custom ones too (a mesh Roblox won't hand over comes as a box, so you can still animate), sends one animation or every clip out, and links to Studio. **Split left / right** cuts sleeves or trousers made in one mesh, so each arm and leg can move its own. |
 
 Tools for the same job share a tile, with pages at the top of the card. Every tool can have a shortcut, set in the **Mastery** tab of the N sidebar.
 
@@ -86,7 +86,7 @@ Drag the dock by an empty edge to move it. It stands up when it's near the left 
 | **Play** | Plays an animation on the rig: scrub, reverse, loop, change the speed. Click the empty background to stop and put the rig back at rest. |
 | **Save** | Saves the animation on the rig, with only the bones you want. |
 | **Sword** | Puts a weapon in the hand with the right grip, or welds it to any part. |
-| **Rig** | Sends a rig to Blender, and welds a character made of loose pieces onto an R6 rig. |
+| **Rig** | Sends a rig to Blender, and welds a character made of loose pieces onto an R6 rig. **Split left / right** cuts sleeves or trousers made in one mesh and welds each piece to its limb; it uploads the pieces to your account. |
 | **Joints** | Shows a rig's joints on the model. Move or turn them, on both sides at once, join parts, bend one to try it, and find what is wrong with a rig. |
 | **Avatar** | Loads a Roblox user's avatar, or a plain rig, to animate. |
 | **Setup** | Colour, size, port and credits. |
@@ -126,6 +126,8 @@ Mastery is made by **zter**, and it's built on other people's work. Thank you!
 - **Pose, Check and Keys > Section** by Josh
 - **[Roblox FBX Exporter 2.0.0](https://discord.gg/U64fzRyHF8)** by JOLLYShiginiii, with help from Boof
 - **[Eclipse Animator](https://www.roblox.com/communities/116752232/Seventh-Eclipse)** by riftkuro
+- **[Camera Shakify 0.5.1](https://extensions.blender.org/add-ons/camera-shakify/)** by Ian Hubert and Nathan Vegdahl
+- **[Bezier Curve Editor](https://extensions.blender.org/add-ons/bezier-curve-editor/)** by IcedDog
 - **[puff, from zlib](https://github.com/madler/zlib/tree/master/contrib/puff)** by Mark Adler
 
 More detail is in [CREDITS.md](CREDITS.md). Please keep that file with Mastery when you pass it on.

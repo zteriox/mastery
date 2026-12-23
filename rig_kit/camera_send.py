@@ -105,6 +105,8 @@ def read(context):
                 half = _apart(looks[i - 1], look(first_frame + i - 1, 0.5))   # still where it was half a frame later: a cut
                 if half[0] < step[0] * 0.02 + 1e-4 and half[1] < step[1] * 0.02 + 1e-3 and half[2] < step[2] * 0.02 + 1e-3:
                     cuts.add(i)
+        if camera.is_camera_rig(chosen.parent) and not cuts_by_marker:   # to and from first person, however fast the head moves
+            cuts |= {frame - first_frame for frame in camera.ride_cuts(chosen.parent) if first_frame < frame <= last_frame}
     finally:
         scene.frame_set(was, subframe=was_part)
         scene.camera = was_camera

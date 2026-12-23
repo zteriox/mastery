@@ -1,6 +1,6 @@
 --!strict
 -- The rig as Blender sees it: a tree of channels (Motor6D parts, AnimationConstraints and Bones) from the
--- model's PrimaryPart, and the conversions between Blender's animation JSON and a KeyframeSequence.
+-- model's PrimaryPart (or the part that holds the rest), and the conversions between Blender's animation JSON and a KeyframeSequence.
 -- Same rules as RBXMonkey's Studio plugin, so animations made with either open in the other:
 --   * a channel is named after its part (Motor6D / AnimationConstraint) or its Bone;
 --   * a pose's CFrame is the joint transform Blender sent, unchanged;
@@ -35,10 +35,80 @@ local function jointParts(joint: Instance): (Instance?, Instance?)
 	return nil, nil
 end
 
+-- Its own joint or bone: one that isn't in a model inside it. (A folder of rigs is no rig, nor is a sword a rig holds.)
+local function ownJoint(model: Instance): boolean
+	for _, descendant in ipairs((model :: any):QueryDescendants("Motor6D, AnimationConstraint, Bone")) do
+		if descendant:FindFirstAncestorWhichIsA("Model") == model then
+			return true
+		end
+	end
+	return false
+end
+
+-- A custom rig often has no PrimaryPart: then its joints say that it is one.
 function Rig.isRig(model: Instance?): boolean
-	return model ~= nil and model:IsA("Model") and (model :: Model).PrimaryPart ~= nil
-		and (model:FindFirstChildOfClass("Humanoid") ~= nil or model:FindFirstChildOfClass("AnimationController") ~= nil
-			or model:FindFirstChildWhichIsA("Motor6D", true) ~= nil)
+	if model == nil or not model:IsA("Model") or model:IsA("WorldRoot") then
+		return false
+	end
+	local brain = model:FindFirstChildOfClass("Humanoid") or model:FindFirstChildOfClass("AnimationController")
+	if (model :: Model).PrimaryPart then
+		return brain ~= nil or model:FindFirstChildWhichIsA("Motor6D", true) ~= nil or ownJoint(model)
+	end
+	if not ownJoint(model) then
+		return false
+	end
+	local above = model.Parent
+	while not brain and above and above ~= workspace and above ~= game do -- a part of a bigger rig
+		if above:IsA("Model") and (above:FindFirstChildOfClass("Humanoid") or above:FindFirstChildOfClass("AnimationController")) then
+			return false
+		end
+		above = above.Parent
+	end
+	return true
+end
+
+-- The part a rig is built from: its PrimaryPart, or the one that holds the most of it.
+function Rig.rootOf(model: Model): BasePart?
+	local named = model.PrimaryPart or model:FindFirstChild("HumanoidRootPart")
+	if named and named:IsA("BasePart") then
+		return named
+	end
+	local kids: { [Instance]: { Instance } } = {}
+	local held: { [Instance]: boolean } = {}
+	local order: { Instance } = {}
+	for _, descendant in ipairs(model:GetDescendants()) do
+		local parent, child = jointParts(descendant)
+		if descendant:IsA("Bone") then
+			parent, child = descendant.Parent, descendant
+		end
+		if parent and child then
+			if not kids[parent] then
+				kids[parent] = {}
+				table.insert(order, parent)
+			end
+			table.insert(kids[parent], child)
+			held[child] = true
+		end
+	end
+	local best, most = nil, 0
+	for _, top in ipairs(order) do
+		if top:IsA("BasePart") and not held[top] then
+			local seen, todo, count = { [top] = true }, { top }, 0
+			while #todo > 0 do
+				count += 1
+				for _, child in ipairs(kids[table.remove(todo) :: Instance] or {}) do
+					if not seen[child] then
+						seen[child] = true
+						table.insert(todo, child)
+					end
+				end
+			end
+			if count > most then
+				best, most = top, count
+			end
+		end
+	end
+	return (best or model:FindFirstChildWhichIsA("BasePart", true)) :: BasePart?
 end
 
 -- The rig model an instance belongs to (itself, or the nearest ancestor that is a rig).
@@ -98,7 +168,7 @@ function Rig.new(model: Model)
 	end
 
 	-- the top of the joint tree: an R6 avatar's PrimaryPart is its Head, with every joint above it
-	local root: Instance = model.PrimaryPart :: BasePart
+	local root: Instance = Rig.rootOf(model) :: BasePart
 	local climbed = { [root] = true }
 	local above: Instance? = root
 	while above do
@@ -131,6 +201,16 @@ function Rig.new(model: Model)
 				add(child)
 				table.insert(queue, child)
 			end
+		end
+	end
+
+	-- a skinned part held by a weld (a cape, or the whole body on a HumanoidRootPart) has bones but no joint of its own
+	for _, bone in ipairs(bones) do
+		local part = bone.Parent
+		if part and part:IsA("BasePart") and not self.byInst[part] then
+			local child = newNode(part, self.root, nil)
+			table.insert(self.root.children, child)
+			add(child)
 		end
 	end
 
@@ -602,12 +682,18 @@ function Rig.untouched(model: Model): boolean
 	return changed
 end
 
+-- Everything of these classes in a place. Studio searches itself: a list of every object, gone through here, takes
+-- several times as long, which a big place feels at each click.
+function Rig.every(root: Instance, classes: string): { Instance }
+	return (root :: any):QueryDescendants(classes)
+end
+
 -- Every rig in a place: what has a Humanoid or an AnimationController.
 function Rig.allIn(root: Instance): { Model }
 	local found = {}
-	for _, descendant in ipairs(root:GetDescendants()) do
-		if (descendant:IsA("Humanoid") or descendant:IsA("AnimationController")) and descendant.Parent and descendant.Parent:IsA("Model") then
-			table.insert(found, descendant.Parent :: Model)
+	for _, brain in ipairs(Rig.every(root, "Humanoid, AnimationController")) do
+		if brain.Parent and brain.Parent:IsA("Model") then
+			table.insert(found, brain.Parent :: Model)
 		end
 	end
 	return found

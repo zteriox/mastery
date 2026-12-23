@@ -30,6 +30,7 @@ local DriverFile = require(script.DriverFile)
 local Weld = require(script.Weld)
 local WeldPopup = require(script.WeldPopup)
 local Dress = require(script.Dress)
+local Split = require(script.Split)
 local Sword = require(script.Sword)
 local AvatarTab = require(script.AvatarTab)
 local JointsTool = require(script.JointsTool)
@@ -44,7 +45,15 @@ local PRIORITY = {
 	Core = Enum.AnimationPriority.Core,
 }
 
+-- What is still to be saved. All plugins that are files on this computer share one settings file, and Studio stops
+-- while it writes the whole of it: with Eclipse Animator's backups in it (11 MB on zter's, 2026-12-22) that was a
+-- freeze after every tool opened and every move of the dock. So nothing is saved while someone works.
+local unsaved: { [string]: any } = {}
+local lastInput = os.clock()
 local function setting(key: string, default: any): any
+	if unsaved[key] ~= nil then
+		return unsaved[key]
+	end
 	local ok, value = pcall(function()
 		return plugin:GetSetting("RigKit_" .. key)
 	end)
@@ -54,10 +63,33 @@ local function setting(key: string, default: any): any
 	return default
 end
 local function save(key: string, value: any)
-	pcall(function()
-		plugin:SetSetting("RigKit_" .. key, value)
+	unsaved[key] = value
+end
+local function saveNow()
+	local list = unsaved
+	unsaved = {}
+	for key, value in pairs(list) do
+		pcall(function()
+			local kept = plugin:GetSetting("RigKit_" .. key)
+			if type(value) == "table" or kept ~= value then
+				plugin:SetSetting("RigKit_" .. key, value)
+			end
+		end)
+	end
+end
+UserInputService.WindowFocusReleased:Connect(saveNow)
+for _, signal in ipairs({ UserInputService.InputBegan, UserInputService.InputChanged }) do
+	signal:Connect(function()
+		lastInput = os.clock()
 	end)
 end
+task.spawn(function() -- or once the mouse and keys have rested for a while
+	while task.wait(5) do
+		if next(unsaved) and os.clock() - lastInput > 10 then
+			saveNow()
+		end
+	end
+end)
 
 local state = {
 	port = tonumber(setting("Port", 31337)) or 31337,
@@ -143,9 +175,9 @@ local rigPick = hud:block(rigTool, "Rig", 220)
 local showRig = UI.dropdown(rigPick, "Select a rig", function()
 	rigsHere = {}
 	local names = {}
-	for _, descendant in ipairs(workspace:GetDescendants()) do
-		if descendant:IsA("Model") and not descendant:IsA("WorldRoot") and Rig.isRig(descendant) then
-			table.insert(rigsHere, descendant)
+	for _, descendant in ipairs(Rig.every(workspace, "Model")) do
+		if not descendant:IsA("WorldRoot") and Rig.isRig(descendant) then
+			table.insert(rigsHere, descendant :: Model)
 			table.insert(names, string.format("%d. %s", #rigsHere, descendant.Name))
 			if #rigsHere >= 20 then
 				break
@@ -431,8 +463,8 @@ local function toBlender()
 		data = preview:bake(state.rig, names, conn.fps)
 		data.events = events
 	end
-	local ok, err = conn:send(state.armature :: string, data)
-	say(if ok then string.format("Sent to %s (%d keyframes).", state.armature :: string, #data.kfs) else tostring(err), not ok)
+	local ok, note = conn:send(state.armature :: string, data) -- note: what went wrong, or what Blender has to say
+	say(if ok then string.format("Sent to %s (%d keyframes). %s", state.armature :: string, #data.kfs, note or "") else tostring(note), not ok)
 end
 UI.button(moveBlock, "To Blender", toBlender)
 UI.switch(sync, "Send a key on every frame", state.bake, function(on)
@@ -630,7 +662,7 @@ local function takesClick(object: GuiObject, view: Vector2): boolean
 	end
 	return inst ~= nil and (inst :: LayerCollector).Enabled
 end
-local function isBackground(screenAt: Vector3): boolean
+local function isBackground(screenAt: Vector3, rigs: { Model }): boolean
 	local view = workspace.CurrentCamera.ViewportSize
 	for _, object in ipairs(CoreGui:GetGuiObjectsAtPosition(screenAt.X, screenAt.Y)) do
 		if takesClick(object, view) then
@@ -646,7 +678,7 @@ local function isBackground(screenAt: Vector3): boolean
 	if not (part:IsA("Terrain") or part.Name == "Baseplate" or part.Locked) then
 		return false
 	end
-	for _, rig in ipairs(Rig.allIn(workspace)) do
+	for _, rig in ipairs(rigs) do
 		if part:IsDescendantOf(rig) then
 			return false
 		end
@@ -664,20 +696,29 @@ UserInputService.InputEnded:Connect(function(input)
 		return
 	end
 	pressed = nil
-	if (input.Position - from.at).Magnitude > 5 or not isBackground(from.at) or Rig.eclipseEditing(CoreGui) then
+	if (input.Position - from.at).Magnitude > 5 then
+		return
+	end
+	local rigs = Rig.allIn(workspace)
+	if not isBackground(from.at, rigs) or Rig.eclipseEditing(CoreGui) then
 		return
 	end
 	preview:stop()
-	record("reset pose", function() -- a C0 Eclipse left comes back with Ctrl+Z
-		for _, rig in ipairs(Rig.allIn(workspace)) do
+	local function rest()
+		for _, rig in ipairs(rigs) do
 			Rig.untouched(rig)
 		end
-	end)
-	task.defer(function() -- once more after this frame: another plugin may still have drawn its pose
-		for _, rig in ipairs(Rig.allIn(workspace)) do
-			Rig.untouched(rig)
-		end
-	end)
+	end
+	local posed = false
+	for _, rig in ipairs(rigs) do
+		posed = posed or next(Rig.leftPosed(rig)) ~= nil
+	end
+	if posed then
+		record("reset pose", rest) -- a C0 Eclipse left comes back with Ctrl+Z
+	else
+		rest() -- nothing an undo step would bring back
+	end
+	task.defer(rest) -- once more after this frame: another plugin may still have drawn its pose
 end)
 
 ------------------------------------------------------------------------------------------------ Save
@@ -1065,7 +1106,10 @@ local function sendRig(model: Model)
 	state.armature = result.armature
 	save("Armature", result.armature)
 	setArmatureText(result.armature)
-	say(string.format("%s is in Blender as %s (%d bones), picked in Sync.", model.Name, result.armature, result.bones))
+	local boxes = tonumber(result.boxes) or 0
+	local why = if result.online == false then "Allow Online Access is off in Blender" else "Roblox only gives a mesh to its owner"
+	say(string.format("%s is in Blender as %s (%d bones), picked in Sync.%s", model.Name, result.armature, result.bones,
+		if boxes > 0 then string.format(" %d of its meshes came as boxes: %s. The animation is not affected.", boxes, why) else ""))
 end
 
 UI.button(blenderSec, "Send rig to Blender", function()
@@ -1186,21 +1230,102 @@ UI.button(dressSec, "Auto-weld to R6", function()
 	if #result.unsure > 0 then
 		table.insert(lines, "Check: " .. names(result.unsure) .. ".")
 	end
+	local spans = {}
+	for _, piece in ipairs(result.pieces) do
+		if piece.spans then
+			table.insert(spans, string.format("%s is one mesh over both %s", piece.part.Name, piece.spans))
+		end
+	end
+	if #spans > 0 then
+		table.insert(lines, table.concat(spans, "; ") .. (if #spans == 1 then ", so it" else ", so they") .. " can't move with them. Press Split left / right.")
+	end
 	for _, note in ipairs(result.notes) do
 		table.insert(lines, "Note: " .. note .. ".")
 	end
 	Selection:Set({ result.rig })
 	useModel(result.rig)
-	if result.loose[1] then
+	if result.loose[1] and #spans == 0 then
 		Selection:Set({ result.loose[1] }) -- so Weld to… is the next click
 	end
-	say(table.concat(lines, " "), #result.unsure > 0 or #result.notes > 0)
+	say(table.concat(lines, " "), #result.unsure > 0 or #result.notes > 0 or #spans > 0)
 end)
 UI.switch(dressSec, "Hide the rig's body under it", hideBody, function(on)
 	hideBody = on
 	save("HideBody", on)
 end)
 UI.text(dressSec, "Select the model first.", { color = C.dim })
+
+local splitting = false
+UI.button(dressSec, "Split left / right", function()
+	if splitting then
+		say("Still splitting…")
+		return
+	end
+	local rig, only = nil :: Model?, {}
+	for _, picked in ipairs(Selection:Get()) do
+		local at: Instance? = picked
+		while at and not Dress.isR6(at) do
+			at = at.Parent
+		end
+		rig = rig or at :: Model?
+		if picked ~= at then
+			only[picked] = true
+			for _, inside in ipairs(picked:GetDescendants()) do
+				only[inside] = true
+			end
+		end
+	end
+	if not rig then
+		say("Auto-weld the character first, then select its rig, or the sleeves or trousers on it.", true)
+		return
+	end
+	local model = rig :: Model
+	preview:stop()
+	local found = Dress.spanning(model, if next(only) then only else nil)
+	if #found == 0 then
+		say("No mesh here covers both arms or both legs.", true)
+		return
+	end
+	splitting = true
+	say("Splitting " .. tostring(#found) .. (if #found == 1 then " mesh…" else " meshes…"))
+	local jobs, whole = {}, {}
+	local ok, problem = pcall(function()
+		for _, item in ipairs(found) do
+			local job = Split.make(item.part, model, item.kind)
+			if job then
+				table.insert(jobs, job)
+			else
+				table.insert(whole, item.part.Name)
+			end
+		end
+	end)
+	splitting = false
+	local names, pieces = {}, {}
+	if #jobs > 0 then -- one that failed does not undo the ones before it: those are uploaded
+		local id = History:TryBeginRecording("Mastery: split left / right")
+		for _, job in ipairs(jobs) do
+			Split.place(job, model)
+			table.insert(names, job.part.Name)
+			table.move(job.pieces, 1, #job.pieces, #pieces + 1, pieces)
+		end
+		if id then
+			History:FinishRecording(id, Enum.FinishRecordingOperation.Commit)
+		end
+		Selection:Set(pieces)
+	end
+	local lines = {}
+	if #names > 0 then
+		table.insert(lines, "Split " .. table.concat(names, ", ") .. " into " .. #pieces .. " pieces, each on its own limb.")
+	end
+	if #whole > 0 then
+		table.insert(lines, table.concat(whole, ", ") .. " has nothing to split.")
+	end
+	if not ok then
+		table.insert(lines, (tostring(problem):gsub("^.-:%d+: ", "")))
+	end
+	say(table.concat(lines, " "), not ok)
+end)
+UI.hint(dressSec, "For sleeves or trousers in one mesh. Uploads the pieces to your account, as importing does.")
 
 local weaponLine: TextLabel -- set below
 
@@ -1698,9 +1823,9 @@ local function rigFor(armature: string): Model?
 		return state.model
 	end
 	local name = string.match(armature, "^__(.-)_Armature") or armature
-	for _, descendant in ipairs(workspace:GetDescendants()) do
-		if descendant.Name == name and descendant:IsA("Model") and Rig.isRig(descendant) then
-			return descendant
+	for _, descendant in ipairs(Rig.every(workspace, "Model")) do
+		if descendant.Name == name and Rig.isRig(descendant) then
+			return descendant :: Model
 		end
 	end
 	return nil
@@ -1943,6 +2068,7 @@ hud.onOpen = function(id)
 	end
 end
 plugin.Unloading:Connect(function()
+	saveNow()
 	conn:disconnect()
 	preview:stop()
 	joints.close()
