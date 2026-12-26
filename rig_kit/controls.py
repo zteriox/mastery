@@ -26,7 +26,7 @@ import bpy
 from bpy.app.handlers import persistent
 from mathutils import Matrix, Vector
 
-from . import curves, dock_icons, fk_handles, hud, leg_ik, shared, switching
+from . import curves, dock_icons, fk_handles, hud, leg_ik, noise, shared, switching
 from .switching import SwitchError, mode_props
 
 from .rig_names import CTRL, bone_of_ring, old_ring_name, ring_name
@@ -34,6 +34,7 @@ from .rig_names import CTRL, bone_of_ring, old_ring_name, ring_name
 MCH = "MCH-"
 IK_CTRL = (CTRL + "IK-", CTRL + "Pole-", CTRL + "Hip-")
 FLAG = "rigkit_control"   # on every bone this module adds: the exporter and Studio skip them
+HAND = "rigkit_hand"      # on the finger hands' bones too (hands.py): putting controls on and off leaves those alone
 
 R6_LIMBS = {("L", "leg"): ("Left Leg",), ("R", "leg"): ("Right Leg",),
             ("L", "arm"): ("Left Arm",), ("R", "arm"): ("Right Arm",)}
@@ -192,6 +193,11 @@ def joints(obj):
             and bone.get("is_transformable", True)]
 
 
+def _added(bone):
+    """Whether a bone came with the controls."""
+    return bool(bone.get(FLAG)) and not bone.get(HAND)
+
+
 def depth(bone):
     return len(bone.parent_recursive)
 
@@ -261,6 +267,9 @@ def widget(kind):
     elif kind == "cube":   # solid, like the ones on ikrig.blend
         verts = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)]
         faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    elif kind == "square":
+        verts = [(-0.5, 0, -0.5), (0.5, 0, -0.5), (0.5, 0, 0.5), (-0.5, 0, 0.5)]
+        edges = [(0, 1), (1, 2), (2, 3), (3, 0)]
     elif kind == "box":
         verts = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.15, 0.8) for z in (-0.5, 0.5)]
         edges = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
@@ -364,6 +373,7 @@ def _copy(obj, owner, target, name):
     return constraint
 
 
+@noise.quiet
 def build(obj):
     """Add the controls. An animation already on the rig moves onto them (a copy: the old action is kept)."""
     if own_controls(obj):
@@ -450,6 +460,8 @@ def build(obj):
     hidden = _collection(arm, "Roblox parts", False)
     obj["rk_colls"] = json.dumps({name: [collection.name for collection in arm.bones[name].collections] for name in parent_of})   # for remove()
     for bone in arm.bones:
+        if bone.get(HAND):
+            continue
         if bone.name.startswith(IK_CTRL):
             ik_collection.assign(bone)
         elif bone.name.startswith(CTRL):
@@ -665,7 +677,7 @@ def add_own_ik(obj):
         _prop(obj, "rk_ik_" + tag, 0.0, "IK on this leg")
     shown, mechanism = _collection(arm, "IK Controls", True), _collection(arm, "Mechanism", False)
     for bone in arm.bones:
-        if bone.get(FLAG):
+        if _added(bone):
             for collection in list(bone.collections):
                 collection.unassign(bone)
             (shown if bone.name.startswith(IK_CTRL) else mechanism).assign(bone)
@@ -684,7 +696,7 @@ def _sort_added(obj):
     arm = obj.data
     shown, mechanism = _collection(arm, "IK Controls", True), _collection(arm, "Mechanism", False)
     for bone in arm.bones:
-        if bone.get(FLAG):
+        if _added(bone):
             for collection in list(bone.collections):
                 collection.unassign(bone)
             (shown if bone.name.startswith(IK_CTRL) else mechanism if bone.name.startswith(MCH)
@@ -1003,7 +1015,7 @@ def _give_back(obj, keep=True):
         if bone in pose_bones:
             pose_bones[bone].hide = False
     set_mode(obj, 'EDIT')
-    for bone in [bone for bone in arm.edit_bones if bone.get(FLAG)]:
+    for bone in [bone for bone in arm.edit_bones if _added(bone)]:
         arm.edit_bones.remove(bone)
     set_mode(obj, 'POSE')
     for collection in [collection for collection in arm.collections_all
@@ -1145,6 +1157,7 @@ def _actions_of(obj):
     mine = (anim.action, anim.action_slot_handle) if curves.channelbag(obj) is not None else None
     used = {other.animation_data.action for other in bpy.data.objects if other != obj and other.animation_data}
     twins = any(other != obj and other.type == 'ARMATURE' and has_controls(other) for other in bpy.data.objects)
+    own = {bone.name for bone in obj.data.bones if bone.name.startswith(CTRL) and _added(bone)}   # (a finger's keys don't make it one)
     found = [mine] if mine is not None else []
     for action in bpy.data.actions:
         if action.library is not None or action in used:
@@ -1153,7 +1166,7 @@ def _actions_of(obj):
         for channelbag in switching._bags(action):
             if (action, channelbag.slot_handle) == mine or twins and names.get(channelbag.slot_handle) != obj.name:
                 continue
-            if any(fcurve.data_path.startswith('["rk_') or (curves.bone_of(fcurve) or "").startswith(CTRL) for fcurve in channelbag.fcurves):
+            if any(fcurve.data_path.startswith('["rk_') or curves.bone_of(fcurve) in own for fcurve in channelbag.fcurves):
                 found.append((action, channelbag.slot_handle))
     return found
 
@@ -1169,7 +1182,7 @@ def _poses(obj, names, frames):
 def _from_controls(obj, names):
     """The rings' curves back on the rig's own bones; those of everything else this module added go."""
     channelbag = curves.channelbag(obj)
-    flagged = {bone.name for bone in obj.data.bones if bone.get(FLAG)}
+    flagged = {bone.name for bone in obj.data.bones if _added(bone)}
     for fcurve in list(channelbag.fcurves):
         control = curves.bone_of(fcurve)
         if control is None and not fcurve.data_path.startswith('["rk_') or control is not None and control not in flagged:
@@ -1253,6 +1266,7 @@ def _hold(obj, names, was, keyed, sparse=()):
     return worst
 
 
+@noise.quiet
 def remove(obj):
     """Take off everything Mastery added. The rig's own bones get the animation, of every action made on the controls.
     -> the furthest any part is from where it was, in studs"""
@@ -1309,7 +1323,7 @@ def remove(obj):
             for collection_name in colls.get(name, []):
                 (arm.collections_all.get(collection_name) or arm.collections.new(collection_name)).assign(pose_bone.bone)
     set_mode(obj, 'EDIT')
-    for bone in [bone for bone in arm.edit_bones if bone.get(FLAG)]:
+    for bone in [bone for bone in arm.edit_bones if _added(bone)]:
         arm.edit_bones.remove(bone)
     set_mode(obj, 'POSE')
     for collection in [collection for collection in arm.collections_all

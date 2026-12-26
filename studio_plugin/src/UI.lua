@@ -255,6 +255,13 @@ function UI.button(parent: Instance, text: string, onClick: () -> (), kind: stri
 	return button
 end
 
+-- A button that can't be pressed now stays where it is, faint.
+function UI.enable(button: TextButton, on: boolean)
+	button.Interactable = on
+	button.TextTransparency = if on then 0 else 0.6
+	button.BackgroundTransparency = if on then 0 else 0.5
+end
+
 -- Several equal-width children in one row.
 function UI.row(parent: Instance, count: number): Frame
 	local frame = UI.frame(parent, UI.ROW)
@@ -490,17 +497,17 @@ function UI.dropdown(parent: Instance, text: string, options: () -> { string }, 
 	end
 end
 
--- A slider with its value on the right. Returns a setter.
+-- A slider with its value on the right. onDone runs once the drag is over; labelWidth is for longer names. Returns a setter.
 function UI.slider(parent: Instance, label: string, low: number, high: number, step: number, value: number,
-	format: string, onChange: (number) -> ()): (number) -> ()
-	local f = UI.frame(parent, UI.ROW)
-	UI.text(f, label, { color = C.dim, width = UDim.new(0, 50) })
+	format: string, onChange: (number) -> (), onDone: (() -> ())?, labelWidth: number?): (number) -> ()
+	local f, named = UI.frame(parent, UI.ROW), labelWidth or 50
+	UI.text(f, label, { color = C.dim, width = UDim.new(0, named) })
 	local bar = Instance.new("TextButton")
 	bar.Text = ""
 	bar.AutoButtonColor = false
 	bar.BackgroundTransparency = 1
-	bar.Position = UDim2.fromOffset(56, 0)
-	bar.Size = UDim2.new(1, -56 - 50, 1, 0)
+	bar.Position = UDim2.fromOffset(named + 6, 0)
+	bar.Size = UDim2.new(1, -(named + 6) - 50, 1, 0)
 	bar.Parent = f
 	local line = Instance.new("Frame")
 	line.BorderSizePixel = 0
@@ -529,27 +536,53 @@ function UI.slider(parent: Instance, label: string, low: number, high: number, s
 		shown.Text = string.format(format, current)
 	end
 	show(value)
-	local dragging = false
-	local function at(mouseX: number)
-		local progress = math.clamp((mouseX - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
-		local current = math.clamp(math.round((low + progress * (high - low)) / step) * step, low, high)
-		show(current)
-		onChange(current)
-	end
-	bar.MouseButton1Down:Connect(function(mouseX)
-		dragging = true
-		at(mouseX)
-	end)
-	bar.MouseMoved:Connect(function(mouseX)
-		if dragging then
-			at(mouseX)
+	-- A sheet over the whole view follows the mouse until the button is up: off the bar the drag goes on.
+	bar.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+			return
 		end
-	end)
-	bar.MouseButton1Up:Connect(function()
-		dragging = false
-	end)
-	bar.MouseLeave:Connect(function()
-		dragging = false
+		local last: number? = nil
+		local function at(mouseX: number)
+			local progress = math.clamp((mouseX - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+			local current = math.clamp(math.round((low + progress * (high - low)) / step) * step, low, high)
+			if current ~= last then
+				last = current
+				show(current)
+				onChange(current)
+			end
+		end
+		local sheet = Instance.new("TextButton")
+		sheet.Text = ""
+		sheet.AutoButtonColor = false
+		sheet.BackgroundTransparency = 1
+		sheet.Size = UDim2.fromScale(1, 1)
+		sheet.ZIndex = 100
+		sheet.Parent = bar:FindFirstAncestorWhichIsA("LayerCollector")
+		local function done(up: InputObject)
+			if sheet.Parent then
+				sheet:Destroy()
+				at(up.Position.X) -- (a quick flick is let go past the last move)
+				if onDone then
+					onDone()
+				end
+			end
+		end
+		sheet.InputChanged:Connect(function(moved)
+			if moved.UserInputType == Enum.UserInputType.MouseMovement then
+				at(moved.Position.X)
+			end
+		end)
+		sheet.InputEnded:Connect(function(up)
+			if up.UserInputType == Enum.UserInputType.MouseButton1 then
+				done(up)
+			end
+		end)
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				done(input)
+			end
+		end)
+		at(input.Position.X)
 	end)
 	return show
 end

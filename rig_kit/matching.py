@@ -16,7 +16,7 @@ import bpy
 from mathutils import Euler, Matrix, Quaternion, Vector
 
 from . import curves, switching
-from .controls import CTRL, rig_of
+from .controls import CTRL, HAND, rig_of
 from .rig_names import bone_of_ring
 
 KEPT = "rk_match"
@@ -25,7 +25,7 @@ UPPER, LOWER = ("upperarm", "upperleg"), ("lowerarm", "lowerleg")
 DOWN = Vector((0, 0, -1))
 
 # what a bone is, by the first of these its name has in it
-WORDS = (("", r"twist|roll|pole|target|socket|attach|weapon|grip|thumb|index|middle|ring|pinky|finger|toe|^ik|ik$|^end|end$|eye|jaw|hair|ear"),
+WORDS = (("", r"twist|roll|pole|target|socket|attach|weapon|grip|thumb|index|middle|ring|pinky|finger|toe|^ik|ik$|^end|end$|eye|jaw|hair|ear(?!m)"),
          ("lowerarm", r"forearm|lowerarm|elbow|armlower"), ("upperarm", r"upperarm|uparm|bicep|armupper"),
          ("shoulder", r"shoulder|clavicle|collar|scapula"), ("hand", r"hand|wrist|palm"),
          ("upperleg", r"thigh|upleg|upperleg|legupper|femur"), ("lowerleg", r"calf|shin|lowerleg|lowleg|leglower|knee|tibia"),
@@ -57,7 +57,7 @@ def rest_of(obj, names, free=False):
     """What a clip keeps of the rig it came from: {bone: [the bone it hangs on, its matrix at rest]}, for these bones
     (rings go by their bone's name) and the ones above them."""
     bones, turn, rest = obj.data.bones, _upright(obj), {}
-    todo = [name for name in names if name in bones]
+    todo = [name for name in names if name in bones and not bones[name].get(HAND)]   # (fingers only go by name)
     while todo:
         ring = todo.pop()
         name = _known(ring, bones)

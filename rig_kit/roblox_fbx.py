@@ -25,6 +25,9 @@ import bpy
 from bpy_extras import anim_utils
 from mathutils import Matrix
 
+from . import noise
+from .controls import HAND
+
 COMMON = dict(
     use_selection=True, use_visible=False, use_active_collection=False,
     object_types={'EMPTY', 'CAMERA', 'LIGHT', 'ARMATURE', 'MESH', 'OTHER'},
@@ -81,7 +84,7 @@ def rig_meshes(armature, scene):
     """Meshes that move with arm: skinned to it, parented to it (or a bone), or pinned by a constraint."""
     meshes = []
     for obj in scene.objects:
-        if obj.type != 'MESH' or obj.get("rigkit_blocky"):   # (the Blocky look's blocks are only for posing)
+        if obj.type != 'MESH' or obj.get("rigkit_blocky") or obj.get(HAND):   # (the Blocky look's blocks are only for posing, and Studio has its own fingers)
             continue
         skinned = any(modifier.type == 'ARMATURE' and modifier.object == armature for modifier in obj.modifiers)
         if skinned or obj.parent == armature or _holder(obj, armature) is not None:
@@ -169,6 +172,7 @@ def _scale_bone_locations(action, slot, factor):
                 key.co.y *= factor
                 key.handle_left.y *= factor
                 key.handle_right.y *= factor
+            noise.grow(fcurve, factor)
             fcurve.update()
 
 
@@ -264,6 +268,11 @@ class ExportCopy:
         scale = sum(matrix.to_scale()) / 3.0
         rig.matrix_world = Matrix.Identity(4)
         rig.data.transform(matrix)
+        from .hands import strip
+        rig.hide_viewport = False
+        strip(rig)
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
         if rig.animation_data is not None and rig.animation_data.action is not None:
             _scale_bone_locations(rig.animation_data.action, rig.animation_data.action_slot, scale)
 

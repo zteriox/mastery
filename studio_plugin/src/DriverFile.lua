@@ -1,5 +1,5 @@
 --!strict
--- A Driver from Blender (driver_send.py) -> the ModuleScript that runs it: LiveDriver's source with its formulas in it.
+-- A Driver, from Blender (driver_send.py) or made here (DriverMake.lua) -> the ModuleScript that runs it: LiveDriver's source with its formulas in it.
 
 local DriverFile = {}
 
@@ -52,6 +52,16 @@ function DriverFile.write(player: string, driver: any): string
 	local from, to = string.find(player, MARK, 1, true)
 	assert(from and to, "the script has no place for the driver")
 	return string.sub(player, 1, from - 1) .. table.concat(lines, "\n") .. string.sub(player, to + 1)
+end
+
+-- The driver as its script has it, with its formulas to call: to show it here without starting the script.
+function DriverFile.read(player: string, driver: any): any
+	local module = Instance.new("ModuleScript")
+	local source = DriverFile.write(player, driver)
+	local from = string.find(source, "local sin, cos", 1, true) :: number
+	local to = string.find(source, "local LiveDriver = {}", from, true) :: number
+	module.Source = string.sub(source, from, to - 1) .. "\nreturn DATA"
+	return (require :: any)(module)
 end
 
 return DriverFile

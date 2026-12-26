@@ -3,11 +3,13 @@
     python build.py                 -> writes build/Mastery.rbxmx
     python build.py --install       -> also copies it to %LOCALAPPDATA%/Roblox/Plugins
 
-The plugin is one Script (src/Main.server.lua) with the other src/*.lua files as ModuleScripts inside it.
+The plugin is one Script (src/Main.server.lua) with the other src/*.lua files as ModuleScripts inside it, and the pieces
+of the finger hands (hands/Pieces.rbxmx: hands_spec.py and hands/make.luau make them).
 """
 import os
 import shutil
 import sys
+import xml.etree.ElementTree as ElementTree
 from xml.sax.saxutils import escape
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,12 +37,20 @@ def read(name):
         return f.read()
 
 
+def pieces():
+    """(the folder with the pieces of the hands, the data they are made of)"""
+    model = ElementTree.parse(os.path.join(HERE, "hands", "Pieces.rbxmx")).getroot()
+    return [ElementTree.tostring(model.find(tag), encoding="unicode") for tag in ("Item", "SharedStrings")]
+
+
 def build():
     modules = sorted(n for n in os.listdir(SRC) if n.endswith(".lua") and n != "Main.server.lua")
     kids = "".join(item("ModuleScript", n[:-4], read(n)) for n in modules)
+    hands, data = pieces()
     xml = (
         '<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" version="4">'
-        + item("Script", "Mastery", read("Main.server.lua"), kids)
+        + item("Script", "Mastery", read("Main.server.lua"), kids + hands)
+        + data
         + "</roblox>"
     )
     os.makedirs(os.path.dirname(OUT), exist_ok=True)

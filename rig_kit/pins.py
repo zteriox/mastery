@@ -20,7 +20,7 @@ from bpy_extras.view3d_utils import location_3d_to_region_2d
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
 
-from . import body, controls, curves, dock_icons, hud, shared, switching
+from . import body, controls, curves, dock_icons, hud, noise, shared, switching
 from .controls import rig_of
 from .drag import _carriers
 
@@ -193,6 +193,7 @@ def _key_frames(obj, names):
     return sorted({round(key.co.x) for name in names for fcurve in _curves_of(obj, name).values() for key in fcurve.keyframe_points})
 
 
+@noise.quiet
 def put_key(obj, name, frame, before, others=(), rotation=True):
     """Key a control as it is posed now. A channel that had no keys was the same on every frame, so it first gets
     that value (before, its basis then) on the control's other keys, or on others if it has none."""

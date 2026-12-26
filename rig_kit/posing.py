@@ -12,8 +12,8 @@ import numpy as np
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-from . import body, controls, curves, dock_icons, hud, shared, switching
-from .controls import CTRL, MCH, rig_of
+from . import body, controls, curves, dock_icons, hud, noise, shared, switching
+from .controls import CTRL, HAND, MCH, rig_of
 
 FLIP = Matrix.Diagonal((-1.0, 1.0, 1.0, 1.0))
 PAIRS = (("Left", "Right"), ("-L_", "-R_"), (".L", ".R"), ("_L", "_R"))
@@ -37,7 +37,8 @@ def posable(obj):
     for pose_bone in obj.pose.bones:
         collections = pose_bone.bone.collections
         if (pose_bone.hide or pose_bone.bone.hide or pose_bone.name.startswith(MCH) or controls.is_weapon_bone(pose_bone) or pose_bone.name in ("HumanoidRootPart", "Settings")
-                or len(collections) and not any(item.is_visible_effectively for item in collections)
+                or pose_bone.bone.get(HAND) and not pose_bone.name.startswith(CTRL)   # a finger's joint: its band moves it
+                or len(collections) and not any(item.is_visible_effectively for item in collections) and not pose_bone.bone.get(HAND)   # (bands out of sight still count)
                 or any(item.type in {'COPY_TRANSFORMS', 'IK'} and not item.mute and item.influence > 0.5 for item in pose_bone.constraints)):
             continue
         names.append(pose_bone.name)
@@ -95,6 +96,7 @@ def _scope(obj, only_selected):
     return chosen
 
 
+@noise.quiet
 def reset_pose(obj, only_selected=False):
     """Turns and moves back to rest, as Alt+R and Alt+G do: the whole body, or the selected controls."""
     names = _scope(obj, only_selected)
@@ -140,6 +142,7 @@ def _set_key(fcurve, frame, value):
     fcurve.update()
 
 
+@noise.quiet
 def put(obj, targets, frame, order=None):
     """Pose controls at these places (armature space), parents first, and key them. -> how many got a key"""
     n_keyed = 0
@@ -162,6 +165,7 @@ def _span(obj):
 
 # ---------------------------------------------------------------- mirror
 
+@noise.quiet
 def mirror_pose(obj, only_selected=False):
     names = _scope(obj, only_selected)
     targets = mirrored(obj, names)
@@ -169,6 +173,7 @@ def mirror_pose(obj, only_selected=False):
     return len(targets)
 
 
+@noise.quiet
 def mirror_clip(obj):
     """The whole animation, flipped. -> the furthest anything is from a perfect mirror, in studs"""
     scene, now = bpy.context.scene, bpy.context.scene.frame_current
@@ -203,6 +208,7 @@ def mirror_clip(obj):
         scene.frame_set(now)
         raise
     bpy.data.actions.remove(backup)
+    noise.mirror(obj)
     scene.frame_set(now)
     return worst
 
@@ -216,6 +222,7 @@ def _part_way(start, end, amount):
     return start @ Quaternion(axis, angle * amount)
 
 
+@noise.quiet
 def between(obj, amount, only_selected):
     """Each control part of the way from its key before this frame to the one after. Under 0 or over 1 it goes past them.
     -> how many"""
@@ -284,6 +291,7 @@ def _deep(obj, arm, frames):
     return body.depth(parts[arm], parts["Torso"], body.TORSO)
 
 
+@noise.quiet
 def clear_arms(obj, allowed, whole_clip):
     """Slide arms sideways out of the torso, turned as they are, until they are no deeper in it than allowed (studs).
     A clip: on the arm's keys, and on the frames between where that isn't enough. -> (slid, the deepest left)"""

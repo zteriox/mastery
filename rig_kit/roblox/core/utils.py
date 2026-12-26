@@ -299,6 +299,9 @@ def get_action_hash(action):
     for fcurve in fcurves:
         # Include data path and index to distinguish curves
         hash_parts.append(f"{fcurve.data_path}:{fcurve.array_index}")
+        if len(fcurve.modifiers):  # Mastery: a shake put on or changed is a change too
+            from ...noise import mark
+            hash_parts.append(repr(mark(fcurve)))
         for kp in fcurve.keyframe_points:
             # Include all relevant keyframe point properties
             kp_data = (

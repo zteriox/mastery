@@ -40,7 +40,7 @@ def route(obj):
         return driven, None   # Mastery's own controls, and the importer's IK rigs, have a way of their own
     if plain is None:
         plain = next((other for other in bpy.context.scene.objects if other.type == 'ARMATURE' and other != driven and leader_of(other) == driven), None)
-    if plain is None and any(bone.rotation_mode != 'QUATERNION' for bone in driven.pose.bones):   # the importer only keys quaternions
+    if plain is None and any(bone.rotation_mode != 'QUATERNION' and not bone.bone.get(controls.HAND) for bone in driven.pose.bones):   # the importer only keys quaternions
         plain = driven
     return driven, plain
 

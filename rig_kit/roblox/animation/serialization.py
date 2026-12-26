@@ -344,6 +344,10 @@ def get_all_driven_bones(armature_obj: "bpy.types.Object") -> Set[str]:
             continue
         match = bone_name_pattern.search(data_path)
         if match:
+            # Mastery: the fingers of its hands aren't sent, so they don't ask for more frames either
+            bone = armature_obj.data.bones.get(match.group(1))
+            if bone is not None and bone.get("rigkit_hand"):
+                continue
             driven_bones.add(match.group(1))
 
     return driven_bones
@@ -827,6 +831,10 @@ def _bake_hybrid(analysis: ExportAnalysis) -> Tuple[float, List[KeyframePayload]
     for act in all_actions:
         fcurves = get_action_fcurves(act, slot=analysis.action_slots.get(act))
         all_fcurves.extend(fcurves)
+    # Mastery: nor do the keys on them
+    fingers = ['pose.bones["%s"]' % bone.name for bone in ao.data.bones if bone.get("rigkit_hand")]
+    if fingers:
+        all_fcurves = [fcurve for fcurve in all_fcurves if not fcurve.data_path.startswith(tuple(fingers))]
 
     settings = getattr(ctx.scene, "rbx_anim_settings", None)
     plan = build_bake_plan(
@@ -1250,7 +1258,8 @@ def serialize(
         result = _serialize(ao, target_bone_rest)
     from ...camera import for_roblox
     from ...events import add_to
-    return add_to(for_roblox(result, ao), ao)
+    from ...hands_send import add_to as add_fingers
+    return add_to(add_fingers(for_roblox(result, ao), ao), ao)
 
 
 def _serialize(

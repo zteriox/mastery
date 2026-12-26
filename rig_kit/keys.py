@@ -14,7 +14,7 @@ from typing import NamedTuple, Optional
 
 import bpy
 
-from . import curves, dock_icons, hud
+from . import curves, dock_icons, hud, noise
 from .controls import rig_of
 
 STEP = 0.5   # frames between the samples Smooth compares against
@@ -131,6 +131,7 @@ def is_stepped(obj):
     return obj.get(BACKUP, "") in bpy.data.actions
 
 
+@noise.quiet
 def step(obj, every, keep):
     """Hold a pose every `every` frames, sampled from the smooth animation (kept aside the first time)."""
     anim = obj.animation_data
@@ -153,6 +154,7 @@ def step(obj, every, keep):
         curves.write_keys(fcurve, frames, [smooth.evaluate(frame) for frame in frames], 'CONSTANT')
 
 
+@noise.quiet
 def unstep(obj, keep):
     """keep: the steps stay and the smooth one goes. Otherwise the smooth one comes back."""
     backup = bpy.data.actions[obj[BACKUP]]
@@ -196,6 +198,7 @@ def change_fps(scene, fps):
                 key.handle_right = (frame + right_offset * ratio, right_value)
             fcurve.update()
         layers.change_fps(action, scaled, ratio)
+        noise.move_frames(action, scaled)
     layers.shown_again(untouched)
     for marker in [*scene.timeline_markers] + [marker for action in bpy.data.actions for marker in action.pose_markers]:
         marker.frame = int(round(scaled(marker.frame)))
@@ -213,6 +216,7 @@ def change_fps(scene, fps):
     end, now = int(round(scaled(scene.frame_end))), int(round(scaled(scene.frame_current)))
     scene.render.fps, scene.render.fps_base = int(fps), 1.0
     scene.frame_end = end
+    noise.follow_all()   # as often a second as before
     scene.frame_set(now)
     from . import driver
     driver.change_fps(scene, fps)   # what sways by itself keeps its speed
@@ -278,6 +282,7 @@ def retime(fcurve_list, action, first_frame, last_frame, length):
         _rewrite(fcurve, list(by_frame.values()))   # (two keys squeezed onto one frame: the later one wins)
     for marker in action.pose_markers:
         marker.frame = round(moved(marker.frame))
+    noise.move_frames(action, moved)
 
 
 def reverse(fcurve_list, first_frame, last_frame):
@@ -348,6 +353,7 @@ class RIGKIT_OT_keys_smooth(_KeysOp, bpy.types.Operator):
     bl_idname = "rig_kit.keys_smooth"
     bl_label = "Smooth Animation"
 
+    @noise.quiet_press
     def execute(self, context):
         settings = context.window_manager.rigkit_keys
         fcurve_list = self.curves(context)
@@ -367,6 +373,7 @@ class RIGKIT_OT_keys_split(_KeysOp, bpy.types.Operator):
 
     here: bpy.props.BoolProperty()
 
+    @noise.quiet_press
     def execute(self, context):
         fcurve_list = self.curves(context)
         added = split_here(fcurve_list, context.scene.frame_current) if self.here else split_between(fcurve_list)
@@ -408,6 +415,7 @@ class RIGKIT_OT_keys_retime(_SectionOp, bpy.types.Operator):
     bl_idname = "rig_kit.keys_retime"
     bl_label = "Retime"
 
+    @noise.quiet_press
     def execute(self, context):
         try:
             obj, first_frame, last_frame = self.section(context)
@@ -427,6 +435,7 @@ class RIGKIT_OT_keys_reverse(_SectionOp, bpy.types.Operator):
     bl_idname = "rig_kit.keys_reverse"
     bl_label = "Reverse"
 
+    @noise.quiet_press
     def execute(self, context):
         try:
             obj, first_frame, last_frame = self.section(context)
@@ -434,6 +443,7 @@ class RIGKIT_OT_keys_reverse(_SectionOp, bpy.types.Operator):
             self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
         reverse(curves.bone_fcurves(obj), first_frame, last_frame)
+        noise.turn_round(obj, first_frame, last_frame)
         self.report({'INFO'}, "Frames %d to %d play backwards" % (first_frame, last_frame))
         return {'FINISHED'}
 

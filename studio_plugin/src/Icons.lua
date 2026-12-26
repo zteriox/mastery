@@ -89,6 +89,12 @@ local Icons: { [string]: { any } } = {
 		arc(12, 12, 8.6, 20, 70),
 		arc(12, 12, 8.6, 200, 250),
 	},
+	-- a handle on the end of what it bends
+	driver = {
+		{ circle = { 17.5, 6.5, 3.2 } },
+		{ { 4.5, 21.5 }, { 4.5, 15.5 }, { 4.8, 11.5 }, { 6, 8.6 }, { 8.2, 7.1 }, { 11, 6.6 }, { 14.3, 6.5 } },
+		{ { 1.8, 21.5 }, { 7.2, 21.5 } },
+	},
 	-- a Roblox head: the stud on top, two eyes and the smile
 	avatar = {
 		box(3.5, 5.5, 20.5, 21.5, 4.5),

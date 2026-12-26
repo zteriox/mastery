@@ -15,7 +15,7 @@ import traceback
 import bpy
 from bpy.app.handlers import persistent
 
-from . import dock_icons, hud
+from . import dock_icons, hud, noise
 from . import path_curves as curve
 from . import path_handles as handles
 
@@ -157,7 +157,7 @@ def insert_keys_on_path(obj, bone, frame):
             keys.foreach_set("select_right_handle", zeros)
         key = next((candidate for candidate in keys if abs(candidate.co[0] - frame) < 0.5), None)
         if key is None:
-            key = keys.insert(frame, fcurve.evaluate(frame), options={'FAST'})
+            key = keys.insert(frame, noise.plain(fcurve, frame), options={'FAST'})
             added += 1
         key.select_control_point = key.select_left_handle = key.select_right_handle = True
         fcurve.update()

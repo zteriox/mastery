@@ -8,6 +8,7 @@
 -- a name of your own -> WeldConstraint -> weapon. Animations move that part by its name, as a Handle bone in Blender.
 
 local Rig = require(script.Parent.Rig)
+local Hands = require(script.Parent.Hands)
 local Sword = require(script.Parent.Sword)
 
 local Weld = {}
@@ -324,7 +325,7 @@ function Weld.detach(weapon: Instance): number
 end
 
 -- What a rig holds: { item, target, animatable }. Welds made here, and Motor6Ds to parts a character doesn't have;
--- not accessories, nor the clothes of an auto-welded outfit.
+-- not accessories, nor the clothes of an auto-welded outfit, nor finger hands.
 function Weld.held(rig: Model): { any }
 	local found, seen = {}, {}
 	local standard = rig:FindFirstChild("Torso") ~= nil or rig:FindFirstChild("UpperTorso") ~= nil
@@ -338,7 +339,7 @@ function Weld.held(rig: Model): { any }
 				elseif joint:IsA("RigidConstraint") then
 					other = partOf(joint.Attachment1)
 				end
-				local item = if other and not isOurs(other) then Weld.weaponOf(other) else nil
+				local item = if other and not isOurs(other) and not Hands.has(other) then Weld.weaponOf(other) else nil
 				if item and not seen[item] and (item:GetAttribute("RigKitHeld") ~= nil
 					or (standard and joint:IsA("Motor6D") and joint.Part1 == other and not Weld.BODY[(other :: BasePart).Name])) then
 					local target, animatable = Weld.heldBy(item)

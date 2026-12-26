@@ -16,7 +16,7 @@ import os
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-from . import body, controls, curves, matching, shared, switching
+from . import body, controls, curves, matching, noise, shared, switching
 from .controls import rig_of
 from .rig_names import ring_name
 
@@ -60,9 +60,9 @@ def _room_of_r15(obj):
 
 # ---------------------------------------------------------------- reading the R6
 
-def actions_of(obj):
-    """[(action, slot handle)] of the animations made for this rig: the open one first. All R6 rigs have the same bones,
-    so one that another character plays, has in its NLA, or that carries its name isn't counted."""
+def actions_of(obj, parts=None):
+    """[(action, slot handle)] of the animations made for this rig (that move these bones): the open one first. All R6 rigs
+    have the same bones, so one that another character plays, has in its NLA, or that carries its name isn't counted."""
     from .rigs import lead_of
     anim = obj.animation_data
     mine = (anim.action, anim.action_slot_handle) if anim is not None and curves.channelbag(obj) is not None else None
@@ -70,7 +70,7 @@ def actions_of(obj):
     used = {other.animation_data.action for other in others}
     used |= {strip.action for other in others for track in other.animation_data.nla_tracks for strip in track.strips}
     names = {other.name for other in bpy.data.objects if other != obj and other.type == 'ARMATURE' and lead_of(other) != obj}
-    parts = {name for part in GOES for name in (part, ring_name(part))} & set(obj.data.bones.keys())
+    parts = parts or {name for part in GOES for name in (part, ring_name(part))} & set(obj.data.bones.keys())
     found = [mine] if mine is not None else []
     for action in bpy.data.actions:
         if action.library is None and action not in used:
@@ -283,6 +283,7 @@ def _copy_curve(fcurve, bag, scale=1.0, group=None):
 
 # ---------------------------------------------------------------- the whole of it
 
+@noise.quiet
 def convert(obj, target=None, everything=False, closed=False):
     """Put the R6 rig's animation (everything: each one made for it) on an R15: target, or a new one in the same place.
     closed: arms and legs stay on their joints, and only turn as the R6's do. The R6 and its animation stay as they are.
@@ -425,6 +426,7 @@ def _make(obj, target, read, standing, closed):
                 _copy_curve(fcurve, bag, scale if fcurve.data_path.endswith(".location") else 1.0, bone)
             elif fresh and same and _is_place(fcurve):
                 _copy_curve(fcurve, bag)
+        noise.bring(target, noise.of_action(action, slot))
         if fresh and rides:
             _ride(target, moves, across, place_keys)
         new.use_fake_user = True

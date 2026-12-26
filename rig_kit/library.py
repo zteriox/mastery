@@ -18,7 +18,7 @@ import urllib.parse
 import bpy
 from bpy_extras.io_utils import ImportHelper
 
-from . import controls, curves, dock_icons, hud, matching, rigs, switching
+from . import controls, curves, dock_icons, hud, matching, noise, rigs, switching
 from .controls import CTRL, rig_of
 from .rig_names import bone_of_ring, old_ring_name, ring_name
 
@@ -123,6 +123,9 @@ def _write_clip(obj, name, tags, fcurve_list, free=False, kind="clips"):
         data["curves"].append({
             "path": fcurve.data_path, "index": fcurve.array_index, "group": fcurve.group.name if fcurve.group else "",
             "keys": stored(fcurve, first_frame)})
+    shakes = noise.carried(obj, first_frame, set(names) if len(names) < len({curves.bone_of(fcurve) for fcurve in curves.bone_fcurves(obj)}) else None)
+    if shakes and kind == "clips":
+        data["shakes"] = shakes
     safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name).strip(" .") or "Clip"
     path, number = os.path.join(folder(kind), safe + ".json"), 2
     while os.path.exists(path):
@@ -151,6 +154,7 @@ def paste_clip(obj, path, frame, mode, only_selected=False, match_fps=True):
     -> (curves pasted, bones this rig doesn't have, length in frames)"""
     with open(path, encoding="utf-8") as file:
         data = json.load(file)
+    shakes = data.get("shakes", ())
     data, left_out = matching.fitted(obj, data)
     time_scale = curves.scene_fps() / float(data["fps"]) if match_fps else 1.0
     length = float(data["length"]) * time_scale
@@ -169,6 +173,7 @@ def paste_clip(obj, path, frame, mode, only_selected=False, match_fps=True):
                                                   data.get("legs") == "free", int(math.floor(frame)), int(math.ceil(frame + length)))
     else:
         pasted, missing, length = _put_clip(obj, data, frame, mode, wanted, time_scale, length)
+    noise.bring(obj, shakes, frame, time_scale, wanted)
     return pasted, left_out or missing, length
 
 

@@ -17,7 +17,7 @@ import gpu
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Quaternion, Vector
 
-from . import controls, curves, dock_icons, hud, library, posing, shared, switching
+from . import controls, curves, dock_icons, hud, library, noise, posing, shared, switching
 from .controls import rig_of
 
 SIZE = 192          # the picture, in pixels
@@ -118,6 +118,7 @@ def posing_free(pose_bone):
     return not any(item.type in {'COPY_TRANSFORMS', 'COPY_ROTATION', 'IK'} and not item.mute and item.influence > 0.5 for item in pose_bone.constraints)
 
 
+@noise.quiet
 def save(obj, name, only_selected=False):
     """-> the path of the new pose"""
     names = _part_of_a_pose(obj)
@@ -170,6 +171,7 @@ def _blend(obj, start, goal, amount):
     return moved
 
 
+@noise.quiet
 def put_on(obj, path, amount, only_selected):
     """The pose on this frame, amount of the way (1 is all of it). -> how many controls moved"""
     from . import pins
@@ -193,6 +195,7 @@ def _key(obj, names, start, frame):
         bpy.context.view_layer.update()
 
 
+@noise.quiet
 def more(obj, amount, only_selected):
     """The slider: the pose that was put on last, less or more of it, as long as nothing else has moved since. -> done"""
     from . import pins

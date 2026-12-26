@@ -442,9 +442,10 @@ def execute_import_animation(task_id, animation_data, target_armature=None):
                 f"Selected object '{armature_name}' is not a valid armature."
             )
 
-        from ... import incoming  # Mastery: the keys go on the armature that poses this one
+        from ... import hands_send, incoming  # Mastery: the keys go on the armature that poses this one
         picked = ao
         ao, plain = incoming.route(ao)
+        fingers = hands_send.leave_out(animation_data)
         armature_name = ao.name
 
         bpy.context.view_layer.objects.active = ao
@@ -879,6 +880,8 @@ def execute_import_animation(task_id, animation_data, target_armature=None):
         events.receive(ao, animation_data)
         if ao != picked:
             said = f"The keys are on {ao.name}, which {picked.name} follows. {said}".strip()
+        if fingers:
+            said = f"{said} The fingers stay in Studio: only their bands here move them.".strip()
         pending_responses[task_id] = (True, said)
 
     except Exception as e:

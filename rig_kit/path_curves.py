@@ -28,7 +28,7 @@ try:
 except ImportError:  
     action_get_channelbag_for_slot = None
 
-from . import shared
+from . import noise, shared
 
 
 
@@ -358,7 +358,7 @@ def _fcurve_state(fc):
     """(setup, co, handle_left, handle_right, interpolation) of an F-Curve, as flat arrays."""
     kps = fc.keyframe_points
     n = len(kps)
-    meta = (n, fc.mute, len(fc.modifiers), fc.extrapolation)
+    meta = (n, fc.mute, noise.mark(fc), fc.extrapolation)
     if not n:
         return (meta, None, None, None, None)
     co = array('f', bytes(8 * n))

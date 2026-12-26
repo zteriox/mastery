@@ -10,7 +10,7 @@ import math
 import bpy
 from mathutils import Euler, Quaternion, Vector
 
-from . import controls, curves, hud, keys, switching
+from . import controls, curves, hud, keys, noise, switching
 from .controls import rig_of
 
 FULL_TURN = 2 * math.pi
@@ -166,6 +166,7 @@ class RIGKIT_OT_keys_stagger(bpy.types.Operator):
     bl_label = "Stagger Keys"
     bl_options = {'REGISTER', 'UNDO'}
 
+    @noise.quiet_press
     def execute(self, context):
         settings = context.window_manager.rigkit_flow
         groups, _count, every, problem = picked(context)
@@ -276,6 +277,7 @@ class RIGKIT_OT_keys_close_loop(bpy.types.Operator):
         obj = rig_of(context)
         return obj is not None and bool(curves.bone_fcurves(obj))
 
+    @noise.quiet_press
     def execute(self, context):
         obj, settings = rig_of(context), context.window_manager.rigkit_flow
         if keys.is_stepped(obj):
@@ -407,6 +409,7 @@ class RIGKIT_OT_keys_drift(bpy.types.Operator):
         obj = rig_of(context)
         return obj is not None and obj.mode == 'POSE' and context.active_object is obj and bool(curves.bone_fcurves(obj))
 
+    @noise.quiet_press
     def execute(self, context):
         obj, settings = rig_of(context), context.window_manager.rigkit_flow
         names = [bone.name for bone in obj.pose.bones if bone.select and bone.rotation_mode != 'AXIS_ANGLE']

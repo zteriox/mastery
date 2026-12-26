@@ -81,6 +81,8 @@ function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) ->
 	self.dragging = false
 	self.noteText, self.noteBad = "", false
 	self.onOpen = nil :: ((string) -> ())?
+	self.viewHolds = nil :: (() -> boolean)? -- whether the mouse is on something drawn there that isn't the open tool's
+	self.isBackground = nil :: ((Vector3) -> boolean)? -- whether nothing is at a spot of the view
 	self.onPage = nil :: ((string, string) -> ())?
 	self.cardW = tonumber(setting("CardW", 0)) or 0 -- how wide a corner made the cards (inside); 0: their own width
 	self.sizing = nil :: any -- a corner being held
@@ -294,7 +296,7 @@ function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) ->
 	end)
 	UserInputService.InputBegan:Connect(function(input) -- a click off a folded dock and its card closes the tool
 		if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.MouseButton2)
-			and ((self.folded and self.openId ~= "") or self.peek) and not self:_over(input.Position) then
+			and ((self.folded and self.openId ~= "") or self.peek) and not self:_over(input.Position) and not self:holds(input) then
 			if self.openId ~= "" then
 				self:open("")
 			end
@@ -935,6 +937,21 @@ function Hud:_over(position: Vector3): boolean
 			if shown then
 				return true
 			end
+		end
+	end
+	return false
+end
+
+-- Whether a click off the dock belongs to the open tool. One that works in the view (tool.inView) stays open for a turn of the
+-- camera and a click on anything but the empty background; tool.holds tells it of what it draws there itself.
+function Hud:holds(input: InputObject): boolean
+	if self.viewHolds and self.viewHolds() then
+		return true
+	end
+	for _, tool in ipairs(self.tools) do
+		if tool.id == self.openId and tool.inView then
+			return input.UserInputType == Enum.UserInputType.MouseButton2 or tool.holds ~= nil and tool.holds(input.Position)
+				or self.isBackground ~= nil and not self.isBackground(input.Position)
 		end
 	end
 	return false

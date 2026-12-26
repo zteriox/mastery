@@ -17,7 +17,7 @@ import bpy
 from bpy.app.handlers import persistent
 from mathutils import Matrix, Vector
 
-from . import curves, leg_ik, shared
+from . import curves, leg_ik, noise, shared
 from .rig_names import ring_name
 
 TOL_LOC, TOL_ROT = 0.002, 0.001   # studs, and quaternion / radian units: about a tenth of a degree
@@ -728,6 +728,7 @@ def _reparent(obj, value, tags, start, end, stud_size):
     return worst
 
 
+@noise.quiet
 def switch(obj, values, whole_clip, limit=LIMIT):
     """Change mode props ({prop: 0 or 1}) and keep the motion: of the whole clip, or from this frame on.
     -> the furthest any part moved, in studs. Raises SwitchError, with everything as it was, if that is too far."""
@@ -853,6 +854,7 @@ def unkeyed(obj):
     return False
 
 
+@noise.quiet
 def seams(obj):
     """The switch frames a limb jumps on: its new mode there is not where the old one would have carried it, as when
     the torso or a control was changed after the switch. Plays frames, so only call it with nothing unkeyed.
@@ -879,6 +881,7 @@ def seams(obj):
     return found
 
 
+@noise.quiet
 def match(obj, tag, frame, limit=LIMIT):
     """Make a limb carry on from the mode before a switch frame: the new mode's keys, from there to the next switch,
     made again from the pose the old mode gives. -> how far the limb is from that pose afterwards, in studs.
@@ -954,6 +957,7 @@ def as_fk(obj, read):
         return read()
 
 
+@noise.quiet
 def place(obj, put, tags, free, start, end):
     """Bring FK keys of these limbs (free: legs that don't follow the torso) onto a rig that may be in another mode there.
     put(skip) keys them on the action the rig is on, all but the bones in skip."""

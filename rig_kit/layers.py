@@ -16,7 +16,7 @@ import numpy as np
 
 import bpy
 
-from . import controls, curves, dock_icons, drag, hud, keys, pins, shared, switching
+from . import controls, curves, dock_icons, drag, hud, keys, noise, pins, shared, switching
 from .controls import rig_of
 
 SAVED = "rigkit_layers"
@@ -75,6 +75,7 @@ def _only_changes(now, before):
                    for name, found in now[kind].items()} for kind in ("curves", "still")}
 
 
+@noise.quiet
 def _write(obj, snap):
     """The rig's keys as in the picture, no more and no less."""
     bag, wanted = curves.channelbag(obj, create=True), snap["curves"]
@@ -445,6 +446,17 @@ def shown_again(rigs):
         data = _load(obj)
         data["shown"] = _digest(_snap(obj))
         _store(obj, data)
+
+
+def forget_bones(action, names):
+    """These bones are gone: out of the pictures too."""
+    gone = tuple('pose.bones["%s"]' % name for name in names)
+    for name in [name for name in action.keys() if name.startswith(SAVED + "_") and not name.startswith(HEAD)]:
+        data = json.loads(action[name])
+        for snap in [data["base"]] + [layer[side] for layer in data["layers"] for side in ("under", "over")]:
+            for kind in ("curves", "still"):
+                snap[kind] = {path: found for path, found in snap[kind].items() if not path.startswith(gone)}
+        action[name] = json.dumps(data)
 
 
 def change_fps(action, scaled, ratio):

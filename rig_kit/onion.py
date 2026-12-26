@@ -27,7 +27,7 @@ import numpy as np
 from bpy.app.handlers import persistent
 from gpu_extras.batch import batch_for_shader
 
-from . import dock_icons, hud, shared
+from . import dock_icons, hud, noise, shared
 from . import path_curves as curve
 
 MAX_CACHE = 48      # ghost frames kept
@@ -273,7 +273,7 @@ def _fingerprint(group):
         for fcurve in curve.get_anim_fcurves(obj) or []:
             keys = fcurve.keyframe_points
             key_count = len(keys)
-            hasher.update(("%s%d%d%d" % (fcurve.data_path, fcurve.array_index, fcurve.mute, key_count)).encode())
+            hasher.update(("%s%d%d%d%s" % (fcurve.data_path, fcurve.array_index, fcurve.mute, key_count, noise.mark(fcurve) or "")).encode())
             if key_count:
                 buffer = np.empty(key_count * 2, np.float32)
                 for prop in ("co", "handle_left", "handle_right"):

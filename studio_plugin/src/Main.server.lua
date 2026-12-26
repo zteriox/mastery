@@ -28,10 +28,13 @@ local Preview = require(script.Preview)
 local CameraShot = require(script.CameraShot)
 local CameraFile = require(script.CameraFile)
 local DriverFile = require(script.DriverFile)
+local DriverTool = require(script.DriverTool)
 local Weld = require(script.Weld)
 local WeldPopup = require(script.WeldPopup)
 local Dress = require(script.Dress)
 local Split = require(script.Split)
+local Hands = require(script.Hands)
+local HandsTool = require(script.HandsTool)
 local Sword = require(script.Sword)
 local AvatarTab = require(script.AvatarTab)
 local JointsTool = require(script.JointsTool)
@@ -154,6 +157,7 @@ local playTool = hud:tool("play", "Play")
 local saveTool = hud:tool("save", "Save")
 local swordTool = hud:tool("sword", "Sword")
 local rigTool = hud:tool("rig", "Rig")
+local handTool = hud:tool("hands", "Hands")
 local avatarTool = hud:tool("avatar", "Avatar")
 local setupTool = hud:tool("setup", "Setup")
 
@@ -235,6 +239,20 @@ local function followArmature()
 	end
 end
 
+-- The bones as the list shows them: the 28 joints of a pair of hands go by their arms.
+local function boneRows(): { any }
+	if not state.rig or not Hands.of(state.model) then
+		return if state.rig then state.rig:channels() else {}
+	end
+	local rows = {}
+	for _, row in ipairs(state.rig:channels()) do
+		if not Hands.isFinger(row.name) then
+			table.insert(rows, row)
+		end
+	end
+	return rows
+end
+
 local function useModel(model: Model?)
 	if model == state.model then
 		return
@@ -254,11 +272,11 @@ local function useModel(model: Model?)
 	end
 	state.picked = nil
 	showRig(rigName())
-	rigParts.Text = if state.rig then tostring(state.rig:channelCount()) else "none"
+	rigParts.Text = if state.rig then tostring(#boneRows()) else "none"
 	showStatus()
 	followArmature()
 	refreshHeld()
-	fillBones(if state.rig then state.rig:channels() else {}, state.off)
+	fillBones(boneRows(), state.off)
 	refreshSaved()
 	followed()
 end
@@ -269,8 +287,29 @@ local function reloadRig()
 	useModel(nil)
 	useModel(model)
 	state.source, state.off, state.picked = source, off, picked
-	fillBones(if state.rig then state.rig:channels() else {}, off)
+	fillBones(boneRows(), off)
 	refreshSaved()
+end
+
+-- An animation with fingers, for an R6 that has none: its hands go on first, unless they were taken off it.
+-- Returns what to say about it.
+local function giveHands(model: Model, data: any): string
+	if Hands.of(model) or not Hands.wanted(data) then
+		return ""
+	elseif not Hands.fits(model) then
+		return " Its fingers are left out: hands go on an R6 rig."
+	elseif Hands.takenOff(model) then
+		return " Its fingers are left out: the hands were taken off (Rig › Hands)."
+	end
+	if not record("hands on " .. model.Name, function()
+		Hands.add(model)
+	end) then
+		return ""
+	end
+	if model == state.model then
+		reloadRig()
+	end
+	return " It got hands for the fingers."
 end
 
 Selection.SelectionChanged:Connect(function()
@@ -309,7 +348,7 @@ local function playSource(keepTime: boolean?)
 	if not state.model or not state.source then
 		return
 	end
-	local sequence = if next(state.off) then Rig.withBones(state.source, state.off) else state.source
+	local sequence = if next(state.off) then Rig.withBones(state.source, Hands.off(state.model, state.off)) else state.source
 	sequence.Loop = state.loop
 	sequence.Priority = PRIORITY[state.priority] or Enum.AnimationPriority.Action
 	state.current = sequence
@@ -321,8 +360,11 @@ local function playSource(keepTime: boolean?)
 		return
 	end
 	local times = {}
+	local hands = Hands.of(state.model)
 	for _, keyframe in ipairs(sequence:GetKeyframes()) do
-		table.insert(times, (keyframe :: Keyframe).Time)
+		if not (hands and Hands.only(keyframe)) then
+			table.insert(times, (keyframe :: Keyframe).Time)
+		end
 	end
 	preview.loop = state.loop -- (Blend has its own)
 	setKeys(times, preview.length)
@@ -343,25 +385,26 @@ local function play(sequence: KeyframeSequence, keepTime: boolean?)
 	playSource(keepTime)
 end
 
-local function loadData(data: any, keepTime: boolean?): boolean
+local function loadData(data: any, keepTime: boolean?): (boolean, string)
 	if not needRig() then
-		return false
+		return false, ""
 	end
+	local more = giveHands(state.model, data)
 	local ok, matched = pcall(function()
 		return state.rig:load(data)
 	end)
 	if not ok then
 		say("Could not read the animation: " .. tostring(matched), true)
-		return false
+		return false, ""
 	end
 	if matched == 0 then
 		say("None of the animation's bones are on " .. state.model.Name .. ".", true)
-		return false
+		return false, ""
 	end
 	local info = type(data) == "table" and data.export_info
 	state.fps = type(info) == "table" and tonumber(info.fps) or 60
 	play(state.rig:toKeyframeSequence(state.loop, PRIORITY[state.priority]), keepTime)
-	return true
+	return true, more
 end
 
 ------------------------------------------------------------------------------------------------ Sync
@@ -443,8 +486,9 @@ UI.button(moveBlock, "From Blender", function()
 		say(tostring(data), true)
 		return
 	end
-	if loadData(data) then
-		say(string.format("Loaded %s (%.1fs).", state.armature :: string, state.rig.length))
+	local loaded, more = loadData(data)
+	if loaded then
+		say(string.format("Loaded %s (%.1fs).%s", state.armature :: string, state.rig.length, more))
 	end
 end, "main")
 -- Send the loaded animation to the armature picked in Sync.
@@ -728,7 +772,7 @@ UI.button(playRow, "Stop, reset pose", resetPose)
 -- if nothing had touched it, at once. Studio's own Select tool marks such a click as taken, so that doesn't count;
 -- what is under the mouse does. While an animation is open in Eclipse that click is how you let go of a bone there,
 -- so its pose stays.
-local pressed = nil :: { at: Vector3, selected: Instance? }?
+local pressed = nil :: { at: Vector3, selected: Instance?, held: boolean }?
 -- Whether a GUI under the mouse takes the click: a button or a panel that shows (in a ScreenGui that is on, every
 -- ancestor visible), not a layer over the whole view (some plugins keep an opaque one in a ScreenGui that is off).
 local function takesClick(object: GuiObject, view: Vector2): boolean
@@ -770,9 +814,13 @@ local function isBackground(screenAt: Vector3, rigs: { Model }): boolean
 	end
 	return true
 end
+hud.isBackground = function(at)
+	return isBackground(at, Rig.allIn(workspace))
+end
+handTool.inView = true -- (the rig is picked in the view, and the playhead is moved in Moon or Eclipse)
 UserInputService.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
-		pressed = { at = input.Position, selected = Selection:Get()[1] }
+		pressed = { at = input.Position, selected = Selection:Get()[1], held = hud:holds(input) }
 	end
 end)
 UserInputService.InputEnded:Connect(function(input)
@@ -781,7 +829,7 @@ UserInputService.InputEnded:Connect(function(input)
 		return
 	end
 	pressed = nil
-	if (input.Position - from.at).Magnitude > 5 then
+	if from.held or (input.Position - from.at).Magnitude > 5 then
 		return
 	end
 	local rigs = Rig.allIn(workspace)
@@ -929,7 +977,7 @@ refreshSaved = function()
 			end
 			-- bones it was saved without show as off, and can be turned back on
 			state.off = Rig.bonesOff(sequence)
-			fillBones(if state.rig then state.rig:channels() else {}, state.off)
+			fillBones(boneRows(), state.off)
 			state.fps = 60
 			play(Rig.withBones(sequence, {}))
 			say("Playing " .. sequence.Name .. ".")
@@ -1101,11 +1149,13 @@ end
 -- Save several clips at once, as one undo step. clips: { name, loop, priority, get = () -> its animation }.
 -- Returns what to say, and whether something is wrong with it. One that fails doesn't stop the rest.
 local function saveClips(model: Model, clips: { any }): (string, boolean)
-	local made, failed, why = {}, {}, ""
+	local made, failed, why, more = {}, {}, "", ""
 	for _, clip in ipairs(clips) do
 		local ok, err = pcall(function()
+			local data = clip.get()
+			more = if more == "" then giveHands(model, data) else more
 			local rig = Rig.new(model)
-			assert(rig:load(clip.get()) > 0, "none of its bones are on " .. model.Name)
+			assert(rig:load(data) > 0, "none of its bones are on " .. model.Name)
 			local sequence = rig:toKeyframeSequence(clip.loop == true, PRIORITY[clip.priority] or Enum.AnimationPriority.Action)
 			sequence.Name = tostring(clip.name)
 			table.insert(made, sequence)
@@ -1130,7 +1180,7 @@ local function saveClips(model: Model, clips: { any }): (string, boolean)
 	if model == state.model then
 		refreshSaved()
 	end
-	local text = string.format("Saved %d clips on %s.", #made, model.Name)
+	local text = string.format("Saved %d clips on %s.%s", #made, model.Name, more)
 	if #failed > 0 then
 		text ..= string.format(" Not %s: %s", table.concat(failed, ", "), why)
 	end
@@ -1239,6 +1289,7 @@ UI.text(fbxRow, "Its meshes are uploaded.", { color = C.dim })
 local blenderSec = hud:block(rigTool, "To Blender", 190)
 local jointSec = hud:block(rigTool, "Bones made in Blender", 220)
 local dressSec = hud:block(rigTool, "Loose pieces", 220)
+local handSec = hud:block(handTool, "Hands", 220)
 swordTool.page = "hold" -- its other page, "weld", is opened by Weld to…
 local holdSec = hud:block(swordTool, "In the hand", 200, "hold")
 local turnSec = hud:block(swordTool, "Turn it", 100, "hold")
@@ -1281,6 +1332,7 @@ local function sendRig(model: Model)
 				descendant:Destroy()
 			end
 		end
+		Hands.remove(copy) -- Blender has its own, with controls
 		if state.toOrigin then
 			local pivot = copy:GetPivot()
 			copy:PivotTo(CFrame.new(0, pivot.Position.Y, 0) * pivot.Rotation)
@@ -1329,7 +1381,15 @@ UI.button(blenderSec, "Export rig .rbxm", function()
 			History:FinishRecording(id, Enum.FinishRecordingOperation.Commit)
 		end
 	end
-	if saveSelection(model, model.Name) then
+	local hands = Hands.of(model) -- (Blender has its own, with controls)
+	if hands then
+		hands.Parent = nil
+	end
+	local exported = saveSelection(model, model.Name)
+	if hands then
+		hands.Parent = model
+	end
+	if exported then
 		say("Exported " .. model.Name .. ".rbxm. In Blender: Mastery › Roblox › Import .rbxm.")
 	end
 end)
@@ -1377,6 +1437,71 @@ end, function(bone)
 end)
 
 UI.hint(jointSec, "A prop or handle bone needs a joint here to be animated.")
+
+-- Finger hands: on the selected rig, and on every character of the game.
+UI.button(handSec, "Put hands on this rig", function()
+	if not needRig() then
+		return
+	end
+	local model = state.model :: Model
+	if Hands.of(model) then
+		say(model.Name .. " has hands already.")
+	elseif not Hands.fits(model) then
+		say("Hands go on an R6 rig: " .. model.Name .. " has no Left Arm and Right Arm.", true)
+	elseif record("hands on " .. model.Name, function()
+		Hands.add(model)
+	end) then
+		reloadRig()
+		say("The hands are in " .. model.Name .. "'s arms. They come out when an animation with fingers plays.")
+	end
+end)
+UI.button(handSec, "Take them off", function()
+	if not needRig() then
+		return
+	end
+	local model = state.model :: Model
+	if not Hands.of(model) then
+		say(model.Name .. " has no hands on.")
+		return
+	end
+	preview:stop()
+	if record("hands off " .. model.Name, function()
+		Hands.remove(model)
+	end) then
+		reloadRig()
+		say("Took the hands off " .. model.Name .. ".")
+	end
+end)
+UI.button(handSec, "Put them in my game", function()
+	local home = game:GetService("ServerScriptService")
+	if home:FindFirstChild("Finger Hands") then
+		say("They are in your game already: Finger Hands in ServerScriptService.")
+		return
+	end
+	local ok, why = record("hands in the game", function()
+		local made = Instance.new("Script")
+		made.Name, made.Source = "Finger Hands", script.HandsGame.Source
+		script.Hands:Clone().Parent = made
+		script.Pieces:Clone().Parent = made
+		made.Parent = home
+	end)
+	say(if ok then "Every R6 character in your game gets hands now: Finger Hands in ServerScriptService." else "Studio could not add them: " .. tostring(why), not ok)
+end)
+UI.hint(handSec, "R6 only. A hand stays in its arm until an animation has fingers.")
+
+local fingers = HandsTool.new({
+	hud = hud, tool = handTool, gui = gui, core = CoreGui, say = say, needRig = needRig, setting = setting, save = save,
+	model = function()
+		return state.model
+	end,
+	editing = function()
+		return Rig.eclipseEditing(CoreGui)
+	end,
+	still = function()
+		preview:stop()
+	end,
+})
+hud.viewHolds = fingers.holds
 
 local hideBody = setting("HideBody", true) :: boolean
 UI.button(dressSec, "Auto-weld to R6", function()
@@ -2033,6 +2158,8 @@ local function doSave(ask: any, model: Model): string
 	local rig = Rig.new(model)
 	local ok, data = conn:fetch(ask.armature, rig:restCalibration())
 	assert(ok, "could not read the animation: " .. tostring(data))
+	local more = giveHands(model, data)
+	rig = Rig.new(model) -- with its hands
 	assert(rig:load(data) > 0, "none of its bones are on " .. model.Name)
 	local sequence = rig:toKeyframeSequence(ask.loop == true, PRIORITY[ask.priority] or Enum.AnimationPriority.Action)
 	assert(record("save " .. ask.name, function()
@@ -2042,7 +2169,7 @@ local function doSave(ask: any, model: Model): string
 	if model == state.model then
 		refreshSaved()
 	end
-	return string.format("Saved %s on %s.", sequence.Name, model.Name)
+	return string.format("Saved %s on %s.%s", sequence.Name, model.Name, more)
 end
 
 local function doClips(ask: any, model: Model): (string, boolean)
@@ -2080,8 +2207,8 @@ local function doJoints(ask: any, model: Model): string
 		else string.format("%s already has %s.", model.Name, if had == 1 then "it" else "them")
 end
 
--- A script Blender sent something in: a ModuleScript in a folder on the model.
-local function saveModule(model: Instance, folderName: string, name: string, source: string): ModuleScript
+-- A script something is kept in: a ModuleScript in a folder on the model. also: what is saved with it, in the same undo step.
+local function saveModule(model: Instance, folderName: string, name: string, source: string, also: ((ModuleScript) -> ())?): ModuleScript
 	local module = Instance.new("ModuleScript")
 	local ok, why = record("save " .. name, function()
 		module.Source = source
@@ -2093,6 +2220,9 @@ local function saveModule(model: Instance, folderName: string, name: string, sou
 		end
 		module.Name = uniqueName(folder :: Instance, name)
 		module.Parent = folder
+		if also then
+			also(module)
+		end
 	end)
 	assert(ok, "Studio could not save it: " .. tostring(why))
 	return module
@@ -2137,6 +2267,13 @@ local function driverHome(rig: Model?): Instance?
 	end
 	return if picked:IsDescendantOf(workspace) then nil else rig
 end
+
+local drivers = DriverTool.new({
+	hud = hud, gui = gui, core = CoreGui, plugin = plugin, say = say, record = record, saveModule = saveModule,
+	still = function()
+		preview:stop()
+	end,
+})
 
 local ASKED: { [string]: any } = { camera = doCamera, driver = doDriver, save = doSave, joints = doJoints, clips = doClips }
 local polling = 0
@@ -2187,6 +2324,7 @@ local function shown()
 	toggle:SetActive(gui.Enabled)
 	joints.open(gui.Enabled and hud.openId == "joints")
 	hit.open(gui.Enabled and hud.openId == "hit")
+	drivers.open(gui.Enabled and hud.openId == "driver")
 	if gui.Enabled then
 		if conn.connected then
 			pollBlender()
@@ -2236,7 +2374,7 @@ action("dock", "Show or hide", "Show or hide Mastery's dock", function()
 	setShown(not gui.Enabled)
 end)
 for _, entry in ipairs({ { "sync", "Sync" }, { "play", "Play" }, { "save", "Save" }, { "sword", "Sword" }, { "rig", "Rig" },
-	{ "joints", "Joints" }, { "hit", "Hit" }, { "blend", "Blend" }, { "avatar", "Avatar" }, { "setup", "Setup" } }) do
+	{ "joints", "Joints" }, { "driver", "Driver" }, { "hit", "Hit" }, { "blend", "Blend" }, { "avatar", "Avatar" }, { "setup", "Setup" } }) do
 	action(entry[1], entry[2], "Open Mastery's " .. entry[2] .. " card, or close it", function()
 		if gui.Enabled and hud.openId == entry[1] then
 			hud:summon(entry[1]) -- closes it
@@ -2260,6 +2398,7 @@ hud.onOpen = function(id)
 	joints.open(id == "joints" and gui.Enabled)
 	hit.open(id == "hit" and gui.Enabled)
 	blend.open(id == "blend" and gui.Enabled)
+	drivers.open(id == "driver" and gui.Enabled)
 	refreshPublish()
 	if id == "avatar" and libraryShown then
 		libraryShown()
@@ -2275,6 +2414,8 @@ plugin.Unloading:Connect(function()
 	preview:stop()
 	joints.close()
 	hit.close()
+	drivers.close()
+	fingers.close()
 	gui:Destroy()
 end)
 
@@ -2285,7 +2426,8 @@ refreshHeld()
 hud:tile("sync", "Sync", "Sync", Icons.sync, 1, { syncTool })
 hud:tile("anim", "Anim", "Animation", Icons.play, 1, { playTool, hit.tool, blend.tool, saveTool })
 hud:tile("sword", "Sword", "Sword", Icons.sword, 2, { swordTool })
-hud:tile("rig", "Rig", "Rig", Icons.rig, 2, { rigTool, joints.tool, avatarTool })
+hud:tile("rig", "Rig", "Rig", Icons.rig, 2, { rigTool, joints.tool, handTool, avatarTool })
+hud:tile("driver", "Driver", "Driver", Icons.driver, 2, { drivers.tool })
 hud:tile("setup", "Setup", "Setup", Icons.setup, 3, { setupTool })
 hud:open(hud.lastTool)
 hud:layout()

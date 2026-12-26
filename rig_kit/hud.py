@@ -56,8 +56,8 @@ def panel(panel_id):
 # Tools for the same job share a tile: one tile a tool made 13 of them with Driver, more than fits a view at full size
 # (zter, 2026-12-21). (tile id, its name, its tools as (panel id, page name)); every other tool is a tile of its own.
 TILES = (("rig", "Rig", (("rig", "Controls"), ("bones", "Bones"), ("parent", "Parent"))),
-         ("pose", "Pose", (("pose", "Pose"), ("pins", "Pins"), ("shelf", "Shelf"), ("pivot", "Pivot"))),
-         ("motion", "Motion", (("paths", "Paths"), ("onion", "Onion"), ("layers", "Layers"))),
+         ("pose", "Pose", (("pose", "Pose"), ("pins", "Pins"), ("shelf", "Shelf"), ("hands", "Hands"), ("pivot", "Pivot"))),
+         ("motion", "Motion", (("paths", "Paths"), ("onion", "Onion"), ("layers", "Layers"), ("limb_shake", "Shake"))),
          ("roblox", "Roblox", (("roblox", "Rig"), ("events", "Events"), ("check", "Check"))))
 _TILE_OF = {tool: tile for tile, _short, tools in TILES for tool, _page in tools}
 
@@ -483,13 +483,13 @@ class Builder:
                             pic=picture, on=on)
 
     def figure(self, limbs):
-        """A little R6 body, 96 wide, whose limbs click: limbs {tag: (key, action, on)} for L_arm, R_arm, L_leg, R_leg."""
+        """A little R6 body, 96 wide, whose parts click: limbs {tag: (key, action, on)} for L_arm, R_arm, L_leg, R_leg, head, torso."""
         factor = TALL * self.scale / 82.0   # FIGURE units -> pixels
         bottom = self._take(TALL * self.scale)
         for tag, x, y, width, height, corner in FIGURE:
             key, action, on = limbs.get(tag, (None, None, False))
             self.layout.add("limb", key, x * factor, bottom + (82.0 - y - height) * factor, width * factor,
-                            height * factor, action, on=on, r=corner * factor, text=tag[0] if key else "")
+                            height * factor, action, on=on, r=corner * factor, text=tag[0] if key and tag[1] == "_" else "")
 
     def picture(self, path, empty=""):
         """An image file, as tall as the block; empty is said when there is none."""

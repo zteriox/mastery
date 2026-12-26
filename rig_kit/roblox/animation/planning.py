@@ -117,6 +117,24 @@ def _cyclic_curve_requires_dense(fc) -> bool:
     return False
 
 
+def _shaken_frames(all_fcurves, bone_name_pattern, frame_start, frame_end) -> Dict[str, Set[float]]:
+    """{bone: the whole frames on which a Noise or wave modifier moves one of its curves}"""
+    found: Dict[str, Set[float]] = {}
+    for fcurve in all_fcurves:
+        match = bone_name_pattern.search(fcurve.data_path)
+        if not match or fcurve.mute or not len(fcurve.keyframe_points):
+            continue
+        for modifier in fcurve.modifiers:
+            if modifier.type not in {"NOISE", "FNGENERATOR"} or modifier.mute:
+                continue
+            first, last = frame_start, frame_end
+            if modifier.use_restricted_range:
+                first = max(first, int(math.floor(modifier.frame_start)))
+                last = min(last, int(math.ceil(modifier.frame_end)))
+            found.setdefault(match.group(1), set()).update(float(frame) for frame in range(first, last + 1))
+    return found
+
+
 def build_bake_plan(
     ao: Any,
     constrained_bones: Set[str],
@@ -314,6 +332,23 @@ def build_bake_plan(
                 mixed_interpolation_segments[bone_name_for_curve].add(
                     (segment_start, segment_end)
                 )
+
+    # Mastery: a curve that shakes (a Noise modifier) moves on every frame, whatever its keys are. The parts that hang
+    # on nothing go to Roblox measured from the torso, so when anything shakes they need those frames too.
+    shaken = _shaken_frames(all_fcurves, bone_name_pattern, frame_start, frame_end)
+    if shaken:
+        loose = {bone.name for bone in ao.pose.bones
+                 if bone.parent is None or any(constraint.type == "CHILD_OF" for constraint in bone.constraints)}
+        for name in loose:
+            shaken.setdefault(name, set()).update(*shaken.values())
+    for name, frames in shaken.items():
+        frame_map = per_bone_interpolation.setdefault(name, {})
+        ends = {frame for frame in frames if frame + 1.0 not in frames}
+        after = {frame: lookup_interp_for_frame(frame_map, frame) for frame in ends}
+        frame_map.update({frame: ("LINEAR", "EASE_OUT") for frame in frames})
+        frame_map.update({frame: pair for frame, pair in after.items() if pair[0]})
+        per_bone_keyframes.setdefault(name, set()).update(frames)
+        keyframe_times.update(frames)
 
     # Pre-compute constraint target easing data to avoid nested loops per frame.
     constraint_target_easing: Dict[str, Dict[float, Tuple[Optional[str], Optional[str]]]] = {}

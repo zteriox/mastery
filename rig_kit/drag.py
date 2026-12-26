@@ -19,7 +19,7 @@ import bpy
 import numpy as np
 from mathutils import Euler, Matrix, Quaternion, Vector
 
-from . import body, controls, curves, hud, keys, switching
+from . import body, controls, curves, hud, keys, noise, switching
 from .controls import rig_of
 
 STEPS = 480          # spring steps a second
@@ -294,6 +294,7 @@ def with_drag(obj, names):
     return [name for name in names if (entry := saved.get(_slot_key(obj, name))) and entry["now"] == _mark(obj, entry["paths"])]
 
 
+@noise.quiet
 def take_off(obj, names):
     """The keys from before. -> (how many parts, how many were changed since and stay as they are)"""
     saved, clean = _saved(obj), with_drag(obj, names)
@@ -333,6 +334,7 @@ def _hold_one_thing(obj, places):
     return arms if np.percentile(np.linalg.norm(hands[0] - hands[1], axis=1), 25) < NEAR else ()
 
 
+@noise.quiet
 def put_on(obj, names, *amounts):
     """_put_on, from the animation as it was and not on top of the last drag. If it can't, all stays as it is now."""
     paths = [path for name in names for path in _saved(obj).get(_slot_key(obj, name), {"paths": []})["paths"]]

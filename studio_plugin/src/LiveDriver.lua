@@ -1,13 +1,13 @@
 --!strict
 --!native
--- A Driver made in Blender, sent by Mastery (Driver > To Studio): one handle that moves many pieces, moved by your code
+-- A Driver made with Mastery, in Blender (Driver > To Studio) or in Studio: one handle that moves many pieces, moved by your code
 -- while the game runs. From a LocalScript, or any script for one that only has to look right on the server:
 --
 --     local driver = require(model.Drivers["Rocks driver"])
 --     local handle = driver.start(model)
---     handle.up = 1                        -- from -1 to 1: where you had the handle in Blender, 1 is as far as it goes
+--     handle.up = 1                        -- from -1 to 1: where you had the yellow handle, 1 is as far as it goes
 --     handle.side = 0.5
---     handle.settings["Speed"] = 2         -- what the card in Blender had, by the same names
+--     handle.settings["Speed"] = 2         -- what the card had, by the names in DATA below
 --     handle.Stop()                        -- everything back where it was
 --
 -- To let rocks react to a player, set it from how far they are, every frame or a few times a second:
@@ -38,7 +38,8 @@ local function plain(name: string): string
 	return (string.gsub(string.lower(name), "[^%w]", ""))
 end
 
--- What each piece is here: a Bone, a part on a joint, or a loose part or model. By its name in Blender.
+-- What each piece is here: a Bone, a part on a joint, or a loose part or model. By its name in the driver,
+-- which Mastery leaves on a piece as an attribute when others have the same name.
 local function find(model: Instance): ({ [string]: Instance }, { [Instance]: Instance })
 	local found, rank, joints = {}, {}, {}
 	local function offer(name: string, thing: Instance, how: number)
@@ -49,6 +50,10 @@ local function find(model: Instance): ({ [string]: Instance }, { [Instance]: Ins
 		end
 	end
 	for _, thing in ipairs(model:GetDescendants()) do
+		local mark = thing:GetAttribute("MasteryPiece")
+		if type(mark) == "string" then
+			offer(mark, thing, 5)
+		end
 		if thing:IsA("Bone") then
 			offer(thing.Name, thing, 4)
 		elseif thing:IsA("Motor6D") and thing.Part1 then

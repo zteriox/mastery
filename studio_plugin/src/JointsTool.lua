@@ -8,6 +8,7 @@ local UI = require(script.Parent.UI)
 local Icons = require(script.Parent.Icons)
 local Rig = require(script.Parent.Rig)
 local Joints = require(script.Parent.Joints)
+local Hands = require(script.Parent.Hands)
 local JointView = require(script.Parent.JointView)
 
 local Tool = {}
@@ -79,10 +80,21 @@ function Tool.new(hud: any, deps: Deps)
 		end
 	end
 
+	-- A rig's joints, without the 28 of its finger hands.
+	local function jointsOf(rig: Model): { Joints.Joint }
+		local found = {}
+		for _, joint in ipairs(Joints.all(rig)) do
+			if not Hands.has(joint.inst) then
+				table.insert(found, joint)
+			end
+		end
+		return found
+	end
+
 	-- Read the joints again: the list, the one that is picked, its other side.
 	local function read()
 		view.model = model
-		view.joints = if model then Joints.all(model) else {}
+		view.joints = if model then jointsOf(model) else {}
 		if current then
 			current = if current.inst.Parent and model and current.inst:IsDescendantOf(model) then Joints.of(current.inst) else nil
 		end
@@ -472,7 +484,7 @@ function Tool.new(hud: any, deps: Deps)
 					if model and not model.Parent then
 						model, current, picked = nil, nil, {}
 						refresh()
-					elseif model and tostring(#Joints.all(model)) ~= lastList or current and not current.inst.Parent then
+					elseif model and tostring(#jointsOf(model)) ~= lastList or current and not current.inst.Parent then
 						refresh()
 					end
 				end
@@ -518,6 +530,10 @@ function Tool.new(hud: any, deps: Deps)
 		view.folder:Destroy()
 	end
 	api.view, api.tool = view, tool
+	tool.inView = true
+	tool.holds = function()
+		return view.wait ~= "" or view.try or view:_handle() ~= nil or view:_under() ~= nil
+	end
 	return api
 end
 
