@@ -12,7 +12,7 @@ import numpy as np
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-from . import body, controls, curves, dock_icons, hud, switching
+from . import body, controls, curves, dock_icons, hud, shared, switching
 from .controls import CTRL, MCH, rig_of
 
 FLIP = Matrix.Diagonal((-1.0, 1.0, 1.0, 1.0))
@@ -209,8 +209,16 @@ def mirror_clip(obj):
 
 # ---------------------------------------------------------------- in-between
 
+def _part_way(start, end, amount):
+    """Part of the turn from one quaternion to another, the short way round: under 0 is back before the first, over 1 is on past the second."""
+    turn = start.inverted() @ (end if start.dot(end) >= 0.0 else -end)
+    axis, angle = turn.to_axis_angle()
+    return start @ Quaternion(axis, angle * amount)
+
+
 def between(obj, amount, only_selected):
-    """Each control part of the way from its key before this frame to the one after. -> how many"""
+    """Each control part of the way from its key before this frame to the one after. Under 0 or over 1 it goes past them.
+    -> how many"""
     scene, frame, done = bpy.context.scene, bpy.context.scene.frame_current, 0
     for name in _scope(obj, only_selected):
         pose_bone = obj.pose.bones[name]
@@ -229,7 +237,7 @@ def between(obj, amount, only_selected):
         start, end = (values(rotation_path, at) for at in (before[-1], after[0]))
         if rotation_path == "rotation_quaternion":
             start, end = Quaternion(start).normalized(), Quaternion(end).normalized()
-            turn = start.slerp(end if start.dot(end) >= 0.0 else -end, amount)
+            turn = _part_way(start, end, amount)
             last = Quaternion(values(rotation_path, frame))
             pose_bone.rotation_quaternion = turn if turn.dot(last) >= 0.0 else -turn   # the way round its curve goes
         else:
@@ -279,11 +287,18 @@ def _deep(obj, arm, frames):
 def clear_arms(obj, allowed, whole_clip):
     """Slide arms sideways out of the torso, turned as they are, until they are no deeper in it than allowed (studs).
     A clip: on the arm's keys, and on the frames between where that isn't enough. -> (slid, the deepest left)"""
+    from . import pins
     scene, now, at = bpy.context.scene, bpy.context.scene.frame_current, body.boxes(obj)
     arms = _arm_controls(obj, False)
     if not whole_clip:
         bpy.context.view_layer.update()
-        slid_count = sum(bool(_slide(obj, arm, control, allowed, at)) and (key(obj, control, now, rotation=False) or True) for arm, control in arms.items())
+        slid_count = 0
+        for arm, control in arms.items():
+            before = obj.pose.bones[control].matrix_basis.copy()
+            if _slide(obj, arm, control, allowed, at):
+                slid_count += 1
+                if _animated(obj, control) or scene.tool_settings.use_keyframe_insert_auto:
+                    pins.put_key(obj, control, now, before, rotation=False)
         bpy.context.view_layer.update()
         boxes = body.now(obj, at)
         return slid_count, max(float(body.depth(boxes[arm][None], boxes["Torso"][None], body.TORSO)[0]) for arm in arms)
@@ -366,9 +381,10 @@ class RIGKIT_OT_pose_between(_PoseOp, bpy.types.Operator):
     bl_idname = "rig_kit.pose_between"
     bl_label = "In-between"
 
-    amount: bpy.props.FloatProperty(default=0.5, min=0.0, max=1.0)
+    amount: bpy.props.FloatProperty(default=0.5, min=-1.0, max=2.0)
 
     def go(self, context, obj):
+        context.window_manager.rigkit_pose_between = round(self.amount * 100)
         count = between(obj, self.amount, context.window_manager.rigkit_pose_selected)
         if not count:
             raise RuntimeError("It needs a key before this frame and one after")
@@ -411,13 +427,43 @@ def build(builder, context):
     builder.text("Alt+R and Alt+G in one", color="dim")
     builder.block("In-between", 220.0)
     builder.buttons([("pose:mid:%d" % (amount * 100), label, ("op", "rig_kit.pose_between", {"amount": amount}), needs_keys) for amount, label in AMOUNTS], cols=3)
+    builder.steppers([("pose:between", "To the next", "%d%%" % wm.rigkit_pose_between, _slide_between if not needs_keys else (lambda step: None))])
     builder.segmented("pose:scope", ((False, "Whole body"), (True, "Selected")), wm.rigkit_pose_selected,
                 lambda value: setattr(wm, "rigkit_pose_selected", value))
+    builder.note(_said["between"], "text")
     if body.is_r6(obj):
         builder.block("Arms out of the body", 220.0)
         builder.steppers([("pose:deep", "Allow", "%.2f studs" % (wm.rigkit_pose_deep / 100.0), _deeper)])
         builder.buttons([("pose:clear", "This pose", ("op", "rig_kit.pose_clear_arms", {}), {}),
                    ("pose:clear_clip", "Animation", ("op", "rig_kit.pose_clear_arms", {"clip": True}), needs_keys)], cols=2)
+        builder.switch("pose:live", "While I pose", wm.rigkit_pose_live, _live)
+
+
+def _live():
+    wm = bpy.context.window_manager
+    wm.rigkit_pose_live = not wm.rigkit_pose_live
+    hud.tag_redraw()
+
+
+def _slide_between(step):
+    """The in-between, live, 5% a step. Past the keys on either side it winds up or goes over."""
+    context = bpy.context
+    wm, obj = context.window_manager, rig_of(context)
+    amount = max(-50, min(150, wm.rigkit_pose_between + step * 5))
+    try:
+        count = between(obj, amount / 100.0, wm.rigkit_pose_selected)
+    except RuntimeError as error:
+        count, hud_says = 0, str(error)
+    else:
+        hud_says = "It needs a key before this frame and one after"
+    _said["between"] = "" if count else hud_says
+    if count:
+        wm.rigkit_pose_between = amount
+        shared.undo_later("In-between")
+    hud.tag_redraw()
+
+
+_said = {"between": ""}
 
 
 def _deeper(step):
@@ -428,6 +474,7 @@ def _deeper(step):
 
 CLASSES = (RIGKIT_OT_pose_mirror, RIGKIT_OT_pose_reset, RIGKIT_OT_pose_between, RIGKIT_OT_pose_clear_arms)
 _WM_PROPS = {"rigkit_pose_selected": lambda: bpy.props.BoolProperty(default=False),
+             "rigkit_pose_between": lambda: bpy.props.IntProperty(default=50, min=-100, max=200),
              "rigkit_pose_deep": lambda: bpy.props.IntProperty(default=5, min=0, max=50)}
 
 

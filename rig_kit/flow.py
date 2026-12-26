@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Flow (a page of the Keys card): Stagger, so each part of a chain or set comes a little after the one before, and
-Close the loop, so the last pose meets the first (zter, 2026-12-22).
+"""Flow (a page of the Keys card): Stagger, so each part of a chain or set comes a little after the one before,
+Close the loop, so the last pose meets the first (zter, 2026-12-22), and Holds, so a held pose drifts on instead of freezing.
 
-Neither bakes: Stagger only moves keys along, and Close the loop changes each curve's last key (or adds the one missing).
+None bakes: Stagger only moves keys along, Close the loop changes each curve's last key (or adds the one missing), and
+Holds changes the last key of a hold.
 """
 import math
 
 import bpy
-from mathutils import Vector
+from mathutils import Euler, Quaternion, Vector
 
-from . import curves, hud, keys
+from . import controls, curves, hud, keys, switching
 from .controls import rig_of
 
 FULL_TURN = 2 * math.pi
@@ -292,11 +293,147 @@ class RIGKIT_OT_keys_close_loop(bpy.types.Operator):
 
 # ---------------------------------------------------------------- the page, and register
 
+
+# ---------------------------------------------------------------- holds
+
+HELD = math.radians(0.5), 0.02   # a pose counts as held while it turns and moves (studs) no more than this
+SHORTEST = 4                     # frames
+
+
+def _pose_at(by_path, pose_bone, path, frame):
+    now = getattr(pose_bone, path)
+    return [by_path[(path, index)].evaluate(frame) if (path, index) in by_path else now[index] for index in range(len(now))]
+
+
+def _turn_at(by_path, pose_bone, path, frame):
+    values = _pose_at(by_path, pose_bone, path, frame)
+    return Quaternion(values).normalized() if path == "rotation_quaternion" else Euler(values, pose_bone.rotation_mode).to_quaternion()
+
+
+def holds(obj, name):
+    """[(the key it came from, the first of the hold, the last)]: where a bone is keyed twice or more in the same pose."""
+    pose_bone = obj.pose.bones[name]
+    path = switching._channels(pose_bone)[-1][0]
+    by_path = {(fcurve.data_path.rpartition(".")[2], fcurve.array_index): fcurve for fcurve in curves.fcurves(obj) if curves.bone_of(fcurve) == name}
+    frames = sorted({round(key.co.x, 3) for fcurve in by_path.values() for key in fcurve.keyframe_points})
+    turns = [_turn_at(by_path, pose_bone, path, frame) for frame in frames]
+    spots = [Vector(_pose_at(by_path, pose_bone, "location", frame)) for frame in frames]
+    stud_size, found, first = controls.stud(obj), [], 0
+
+    def same(this, that):
+        return 2 * math.acos(min(1.0, abs(turns[this].dot(turns[that])))) < HELD[0] and (spots[this] - spots[that]).length < HELD[1] * stud_size
+    for i in range(1, len(frames) + 1):
+        if i < len(frames) and same(first, i):
+            continue
+        if i - 1 > first and first > 0 and frames[i - 1] - frames[first] >= SHORTEST:
+            loops = i == len(frames) and same(0, first)   # its end is its start: that has to stay
+            if not loops:
+                found.append((frames[first - 1], frames[first], frames[i - 1]))
+        first = i
+    return found
+
+
+def drift(obj, name, amount, most):
+    """Every hold of a bone goes on a little the way it came: amount of that move, and never more than most (radians).
+    The pose at the start of a hold stays. -> how many holds"""
+    pose_bone, found = obj.pose.bones[name], holds(obj, name)
+    path = switching._channels(pose_bone)[-1][0]
+    by_path = {(fcurve.data_path.rpartition(".")[2], fcurve.array_index): fcurve for fcurve in curves.fcurves(obj) if curves.bone_of(fcurve) == name}
+    stud_size = controls.stud(obj)
+    for before, start, end in found:
+        turn = _turn_at(by_path, pose_bone, path, start)
+        came = turn @ _turn_at(by_path, pose_bone, path, before).inverted()
+        if came.w < 0:
+            came.negate()
+        axis, angle = came.to_axis_angle()
+        turned = Quaternion(axis, min(angle * amount, most)) @ turn
+        spot = Vector(_pose_at(by_path, pose_bone, "location", start))
+        moved = (spot - Vector(_pose_at(by_path, pose_bone, "location", before))) * amount
+        spot += moved if moved.length <= 0.15 * stud_size else moved.normalized() * 0.15 * stud_size
+        old = _pose_at(by_path, pose_bone, path, start)
+        if path == "rotation_quaternion":
+            if turned.dot(Quaternion(old)) < 0:
+                turned.negate()
+            values = list(turned)
+        else:
+            values = list(turned.to_euler(pose_bone.rotation_mode, Euler(old, pose_bone.rotation_mode)))
+        for (channel, index), fcurve in by_path.items():
+            if channel == path:
+                _drift_to(fcurve, start, end, values[index])
+            elif channel == "location":
+                _drift_to(fcurve, start, end, spot[index])
+    return len(found)
+
+
+def _drift_to(fcurve, start, end, value):
+    """From the key at start slowly on to value at end, slower and slower, with no keys in between."""
+    points = fcurve.keyframe_points
+    at = {round(key.co.x, 3): key for key in points}
+    if start not in at or end not in at:   # this channel has no keys of its own here
+        if not len(points):
+            return
+        for frame in (start, end):
+            if frame not in at:
+                curves.split(fcurve, frame)
+    for key in [key for key in points if start + 0.01 < key.co.x < end - 0.01][::-1]:
+        points.remove(key, fast=True)
+    fcurve.update()
+    first = min(points, key=lambda key: abs(key.co.x - start))
+    last = min(points, key=lambda key: abs(key.co.x - end))
+    third, change = (end - start) / 3.0, value - first.co.y
+    first.interpolation = 'BEZIER'
+    for key in (first, last):
+        key.handle_left_type = key.handle_right_type = 'FREE'
+    slope = 2.0 * change / (end - start)
+    reach = first.co.x - first.handle_left.x
+    if reach > 1e-6 and abs((first.co.y - first.handle_left.y) / reach) < abs(slope):   # it came to a full stop here
+        first.handle_left = (first.co.x - reach, first.co.y - slope * reach)
+    first.handle_right = (first.co.x + third, first.co.y + slope * third)
+    after = last.handle_right.y - last.co.y
+    last.co.y = value
+    last.handle_left = (last.co.x - third, value)
+    last.handle_right.y = value + after
+    fcurve.update()
+
+
+class RIGKIT_OT_keys_drift(bpy.types.Operator):
+    """Where the selected parts stand still between two keys, let them go on a little the way they came"""
+    bl_idname = "rig_kit.keys_drift"
+    bl_label = "Keep Holds Alive"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = rig_of(context)
+        return obj is not None and obj.mode == 'POSE' and context.active_object is obj and bool(curves.bone_fcurves(obj))
+
+    def execute(self, context):
+        obj, settings = rig_of(context), context.window_manager.rigkit_flow
+        names = [bone.name for bone in obj.pose.bones if bone.select and bone.rotation_mode != 'AXIS_ANGLE']
+        problem = "Select the parts that hold still: arms, head, body" if not names else \
+            "Go back to smooth first: stepped keys are made from your smooth ones" if keys.is_stepped(obj) else ""
+        count = 0 if problem else sum(drift(obj, name, settings.drift / 100.0, math.radians(6.0)) for name in names)
+        if not count:
+            self.report({'ERROR'}, problem or "These parts have no held pose: two keys the same, 4 frames apart or more")
+            return {'CANCELLED'}
+        context.scene.frame_set(context.scene.frame_current)
+        self.report({'INFO'}, "%d %s now" % (count, "hold drifts" if count == 1 else "holds drift"))
+        return {'FINISHED'}
+
+
+def _more_drift(change):
+    settings = bpy.context.window_manager.rigkit_flow
+    settings.drift = settings.drift + change
+    hud.tag_redraw()
+
+
 class RigKitFlow(bpy.types.PropertyGroup):
     frames: bpy.props.IntProperty(name="Each one later by", default=1, min=-12, max=12, description="Below 0: the end of the chain leads")
     loops: bpy.props.BoolProperty(name="It loops", default=False, description="What goes past the end comes in at the start")
     through: bpy.props.BoolProperty(name="Keep moving through it", default=True,
                                     description="The same speed before and after the seam, so it doesn't stop there")
+    drift: bpy.props.IntProperty(name="Drift", default=8, min=1, max=40, subtype='PERCENTAGE',
+                                 description="How much of the move into a held pose goes on during the hold")
 
 
 def _frames(change):
@@ -328,11 +465,14 @@ def build(builder, context):
     builder.block("Loop", 210.0)
     builder.switch("flow:through", "Keep moving through it", settings.through, _flip("through"))
     builder.buttons([("flow:close", "Close the loop", ("op", "rig_kit.keys_close_loop", {}), {} if can_close else {"disabled": True})])
+    builder.block("Holds", 210.0)
+    builder.steppers([("flow:drift", "Drift", "%d%%" % settings.drift, _more_drift)])
+    builder.buttons([("flow:hold", "Keep holds alive", ("op", "rig_kit.keys_drift", {}), {} if RIGKIT_OT_keys_drift.poll(context) else {"disabled": True})])
     builder.note(problem + "." if problem and count > 1 else
                  "Arms, tails, capes: select the chain. Rocks: the active one goes first, the rest follow outwards.")
 
 
-CLASSES = (RigKitFlow, RIGKIT_OT_keys_stagger, RIGKIT_OT_keys_close_loop)
+CLASSES = (RigKitFlow, RIGKIT_OT_keys_stagger, RIGKIT_OT_keys_close_loop, RIGKIT_OT_keys_drift)
 
 
 def register():

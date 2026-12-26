@@ -81,6 +81,7 @@ function Hud.new(gui: any, setting: (string, any) -> any, save: (string, any) ->
 	self.dragging = false
 	self.noteText, self.noteBad = "", false
 	self.onOpen = nil :: ((string) -> ())?
+	self.onPage = nil :: ((string, string) -> ())?
 	self.cardW = tonumber(setting("CardW", 0)) or 0 -- how wide a corner made the cards (inside); 0: their own width
 	self.sizing = nil :: any -- a corner being held
 	self.glide = false -- the next layout moves the blocks smoothly
@@ -1112,6 +1113,9 @@ function Hud:setPage(tool: any, id: string)
 		tool.showPage(tool.id .. ":" .. id)
 	end
 	self:queue()
+	if self.onPage then
+		self.onPage(tool.id, id)
+	end
 end
 
 -- A block of the tool's card: title over rows. Returns what to fill and the block (its title, and block:show()).

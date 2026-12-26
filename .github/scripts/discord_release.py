@@ -4,8 +4,8 @@ Reads from the environment (the workflow sets them):
   DISCORD_WEBHOOK   the #releases webhook URL (unset = print the message instead)
   RELEASE_NAME, RELEASE_TAG, RELEASE_URL, RELEASE_BODY
 
-Every post pings the Updates role (members pick it in #roles).
-In the release notes: [no-discord] skips the post, [ping] pings @everyone too, [quiet] posts without pinging anyone.
+A post pings the Updates role (members pick it in #roles).
+In the release notes: [no-discord] skips the post, [ping] pings @everyone instead (that one mention only), [quiet] posts without pinging anyone.
 """
 from __future__ import annotations
 
@@ -56,8 +56,8 @@ def main() -> None:
 
     payload = {
         "username": "Mastery",
-        "content": "" if quiet else f"<@&{UPDATES_ROLE}>" + (" @everyone" if ping else ""),
-        "allowed_mentions": {"parse": [], "roles": []} if quiet else {"parse": ["everyone"] if ping else [], "roles": [UPDATES_ROLE]},
+        "content": "" if quiet else "@everyone" if ping else f"<@&{UPDATES_ROLE}>",
+        "allowed_mentions": {"parse": []} if quiet else {"parse": ["everyone"]} if ping else {"parse": [], "roles": [UPDATES_ROLE]},
         "embeds": [{
             "title": name,
             "url": url,

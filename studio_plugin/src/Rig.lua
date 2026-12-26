@@ -7,6 +7,8 @@
 --   * a part with no key at a time but keyed children gets a Weight-0 pose, missing keys stay missing;
 --   * on a deform (Bone) rig the PrimaryPart pose is a structural root marked BlenderAnimationsStructuralRoot.
 
+local Publish = require(script.Parent.Publish)
+
 local Rig = {}
 Rig.__index = Rig
 
@@ -515,6 +517,9 @@ end
 local OFF = "RigKitOff"
 function Rig.withBones(sequence: KeyframeSequence, off: { [string]: boolean }): KeyframeSequence
 	local copy = sequence:Clone()
+	for _, mark in ipairs(Publish.MARKS) do
+		copy:SetAttribute(mark, nil) -- a copy isn't the animation that is on Roblox
+	end
 	for _, descendant in ipairs(copy:GetDescendants()) do
 		if descendant:IsA("Pose") then
 			local weightBefore = descendant:GetAttribute(OFF)

@@ -59,15 +59,19 @@ No connection? **Copy to clipboard** and **Save .rbxanim** get the animation acr
 
 | Tool | What it does |
 |---|---|
-| **Rig** | Puts animation controls on a Roblox rig and switches limbs between FK and IK. The limb stays where it was on the frames you keyed; between them it follows its own curve. If a key pose would move, the switch is undone. R6 rigs with leg IK of their own get FK too. |
+| **Rig** | Puts animation controls on a Roblox rig and switches limbs between FK and IK. The limb stays where it was on the frames you keyed; between them it follows its own curve. If a key pose would move, the switch is undone. A switch only works out that rig, so a big scene stays quick. R6 rigs with leg IK of their own get FK too. |
+| **R6 to R15** (Rig) | **Make it an R15** puts an R6 animation on an R15 rig, looking the same: every arm, leg and the head end up where they were, not only turned the same way. With an R15 selected too, it goes on that one. |
 | **Bones** | Groups bones into collections you can show, hide and select. |
 | **Pivot** | Gives a bone extra points to turn around: heel, toe, sword tip, a corner. |
 | **Parent** | Changes what a bone or object follows partway through an animation, like a sword going from back to hand. |
-| **Pose** | Resets a pose to rest (Alt+R and Alt+G in one), mirrors a pose or a whole animation, makes in-betweens, and slides arms out of the body. |
+| **Pose** | Resets a pose to rest (Alt+R and Alt+G in one), mirrors a pose or a whole animation, makes in-betweens that can go past a key, and slides arms out of the body, also while you pose. |
+| **Pins** | Holds hands and feet where they are while you move the body, on R6, R15 and three-part limbs. Stops a planted foot sliding. |
+| **Shelf** | Keeps poses with a picture. Put one on any rig, all of it or only the parts you picked, as strongly as you like. |
 | **Driver** | One yellow handle that moves many pieces: bend a tentacle, run a wave through it, lift a field of rocks, or go between two poses you record. It can go to Studio as a script, so your game moves the handle. |
 | **Paths** | Draws the path a bone travels, and can colour it by speed. Drag its keys and handles right in the view. |
 | **Onion** | Shows see-through ghosts of the poses around the current frame, and pins poses to compare. |
-| **Keys** | Drag a bone's keys right on its graph. Draws how a move speeds up and slows down (or takes a preset: snap, overshoot, bounce) and gives it to many keys. Smooths curves, splits keys, makes stepped animation, and changes the frame rate without changing the timing. Makes a section longer, shorter or backwards. Staggers the parts of a chain, and closes a loop. |
+| **Layers** | Work on top of an animation: add a sway, a shake or a fix, then turn it down, off or away later. What is under it stays as it was. |
+| **Keys** | Drag a bone's keys right on its graph. Draws how a move speeds up and slows down (or takes a preset: snap, overshoot, bounce) and gives it to many keys. Smooths curves, splits keys, makes stepped animation, and changes the frame rate without changing the timing. Makes a section longer, shorter or backwards. Staggers the parts of a chain, and closes a loop. **Drag** makes arms, a sword or a tail come after the body, swing past and settle, with few keys. **Holds** keeps a held pose drifting a little, so it isn't dead. |
 | **Camera** | A camera rig for cutscenes, or the same rig at a character's eyes (first person), for the whole clip or part of it. Add real handheld shake, and set and key its field of view; it goes to Studio with the camera. The camera's move can go to Studio as a script that plays it. |
 | **Library** | Saves clips to paste on other rigs. On a rig with other bones (a custom character, a creature, R15 from R6) it matches them up, and you can change any match. Saves whole rigs to add to any scene, and plays reference videos at real speed. |
 | **Check** | Plays an R6 animation and lists what looks off: arms in the body, sliding feet, jolts. Click one to go there. |
@@ -84,14 +88,17 @@ Drag the dock by an empty edge to move it. It stands up when it's near the left 
 |---|---|
 | **Sync** | Takes animations from Blender, once or live, and sends Studio animations back. |
 | **Play** | Plays an animation on the rig: scrub, reverse, loop, change the speed. Click the empty background to stop and put the rig back at rest. |
+| **Hit** | Stands a player in front of the rig and shows which frames of a swing reach them, and how far it reaches. One button puts a "hit" event on the first of those frames. |
+| **Blend** | Plays two saved animations together, like a slash on top of a walk, and shows which one moves each part. Change the fade and the priority there. |
 | **Save** | Saves the animation on the rig, with only the bones you want. |
+| **Publish** | Sends every saved animation of a rig to Roblox in one go. Sent again, each keeps its ID, and a script on the rig lists them by name. |
 | **Sword** | Puts a weapon in the hand with the right grip, or welds it to any part. |
 | **Rig** | Sends a rig to Blender, and welds a character made of loose pieces onto an R6 rig. **Split left / right** cuts sleeves or trousers made in one mesh and welds each piece to its limb; it uploads the pieces to your account. |
 | **Joints** | Shows a rig's joints on the model. Move or turn them, on both sides at once, join parts, bend one to try it, and find what is wrong with a rig. |
 | **Avatar** | Loads a Roblox user's avatar, or a plain rig, to animate. |
 | **Setup** | Colour, size, port and credits. |
 
-In Studio, **Sync**, **Animation** (play, save, bring in), **Sword**, **Rig** (rig, joints, avatar) and **Setup** are the tiles. Studio's dock works like Blender's: drag it anywhere, and hold a corner of an open card to resize it.
+In Studio, **Sync**, **Animation** (play, hit, blend, save, publish, bring in), **Sword**, **Rig** (rig, joints, avatar) and **Setup** are the tiles. Studio's dock works like Blender's: drag it anywhere, and hold a corner of an open card to resize it.
 
 ## How it works
 
@@ -105,6 +112,7 @@ In Studio, **Sync**, **Animation** (play, save, bring in), **Sword**, **Rig** (r
 - **The Roblox tool says another extension is on:** Mastery has RBXMonkey's tools built in. Turn the separate RBXMonkey extension off, then turn Mastery off and on.
 - **Studio won't connect:** check that **Connect** is on in Blender first, and that the port is the same in both (Studio: **Setup**).
 - **Save to Studio does nothing:** select the rig in Studio first.
+- **Publish says Studio doesn't let plugins upload:** turn on **Allow Local Plugins To Create Assets** in Studio's settings.
 - **The plugin isn't in Studio:** plugins load when Studio starts, so restart it.
 
 ## Build it yourself

@@ -1,4 +1,6 @@
 """State the Mastery tools share."""
+import contextlib
+
 import bpy
 
 _bake = [0]
@@ -16,6 +18,46 @@ def end_bake():
 
 def baking():
     return _bake[0] > 0
+
+
+@contextlib.contextmanager
+def alone(rig):
+    """Play frames for one rig only: what a switch costs is the frames it plays, and each would work out every other
+    character, mesh and Mastery tool too. The rest of the scene is hidden meanwhile (Blender still works out what the
+    rig hangs on), and is back as it was afterwards, whatever happens."""
+    view_layer, lists = bpy.context.view_layer, (bpy.app.handlers.frame_change_pre, bpy.app.handlers.frame_change_post,
+                                                 bpy.app.handlers.depsgraph_update_pre, bpy.app.handlers.depsgraph_update_post)
+    kept = [list(handlers) for handlers in lists]
+    chosen, active = [obj for obj in view_layer.objects if obj.select_get(view_layer=view_layer)], view_layer.objects.active
+    hidden, off = [], rig.hide_viewport
+    begin_bake()
+    try:
+        for handlers in lists:
+            for handler in list(handlers):
+                if (getattr(handler, "__module__", None) or "").split(__package__)[0] == "":   # Mastery's own
+                    handlers.remove(handler)
+        if off:   # only worked out because something that shows needs it
+            rig.hide_viewport = False
+        seen = rig.visible_get() or rig.hide_get()   # (one hidden with the eye is still worked out; one in a hidden collection isn't)
+        for obj in list(view_layer.objects) if seen else ():
+            if obj != rig and not obj.hide_viewport and obj.library is None and obj.mode != 'EDIT':
+                try:
+                    obj.hide_viewport = True
+                    hidden.append(obj)
+                except (AttributeError, RuntimeError):   # not ours to change (linked)
+                    pass
+        yield
+    finally:
+        for obj in hidden:
+            obj.hide_viewport = False
+        if off:
+            rig.hide_viewport = True
+        for obj in chosen:   # hiding deselects
+            obj.select_set(True, view_layer=view_layer)
+        view_layer.objects.active = active
+        for handlers, had in zip(lists, kept):
+            handlers[:] = had + [handler for handler in handlers if handler not in had]
+        end_bake()
 
 
 def _actions_of(ids):

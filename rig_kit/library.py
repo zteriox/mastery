@@ -32,7 +32,7 @@ IDEAS = ("sword slash combo", "punch combo", "kick combo", "spinning kick", "kat
 
 
 def folder(kind):
-    """kind: "clips", "rigs" or "references". The add-on's preference, or Documents/Mastery/<Kind>."""
+    """kind: "clips", "poses", "rigs" or "references". The add-on's preference, or Documents/Mastery/<Kind>."""
     addon = bpy.context.preferences.addons.get(__package__)
     path = getattr(addon.preferences, kind + "_dir", "") if addon is not None else ""
     if path:
@@ -72,11 +72,11 @@ def picked():
     return next((clip for clip in clips() if clip["path"] == _clips["pick"]), None)
 
 
-def save_clip(obj, name, tags="", only_selected=False):
+def save_clip(obj, name, tags="", only_selected=False, kind="clips"):
     if curves.key_range(curves.bone_fcurves(obj, only_selected)) is None:
         raise RuntimeError("Nothing to save: the rig has no keyframes.")
     if "rk_limbs" not in obj:
-        return _write_clip(obj, name, tags, curves.bone_fcurves(obj, only_selected))
+        return _write_clip(obj, name, tags, curves.bone_fcurves(obj, only_selected), kind=kind)
     # saved as FK, whatever mode the rig is in: a clip has to play on any rig
     names = set(curves.selected_names(obj)) if only_selected else set()
     for tag, parts in switching.limbs_of(obj).items():
@@ -86,7 +86,7 @@ def save_clip(obj, name, tags="", only_selected=False):
     def read():
         fcurve_list = [fcurve for fcurve in curves.bone_fcurves(obj) if not curves.bone_of(fcurve).startswith(controls.IK_CTRL)
                and (not names or curves.bone_of(fcurve) in names)]
-        return _write_clip(obj, name, tags, fcurve_list, "rk_own" in obj)
+        return _write_clip(obj, name, tags, fcurve_list, "rk_own" in obj, kind)
     return switching.as_fk(obj, read)
 
 
@@ -107,7 +107,7 @@ def fill(fcurve, keys, frame, time_scale):
     fcurve.update()
 
 
-def _write_clip(obj, name, tags, fcurve_list, free=False):
+def _write_clip(obj, name, tags, fcurve_list, free=False, kind="clips"):
     span = curves.key_range(fcurve_list)
     if span is None:
         raise RuntimeError("Nothing to save: the rig has no keyframes.")
@@ -124,9 +124,9 @@ def _write_clip(obj, name, tags, fcurve_list, free=False):
             "path": fcurve.data_path, "index": fcurve.array_index, "group": fcurve.group.name if fcurve.group else "",
             "keys": stored(fcurve, first_frame)})
     safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name).strip(" .") or "Clip"
-    path, number = os.path.join(folder("clips"), safe + ".json"), 2
+    path, number = os.path.join(folder(kind), safe + ".json"), 2
     while os.path.exists(path):
-        path, number = os.path.join(folder("clips"), "%s %d.json" % (safe, number)), number + 1
+        path, number = os.path.join(folder(kind), "%s %d.json" % (safe, number)), number + 1
     with open(path, "w", encoding="utf-8") as file:
         json.dump(data, file)
     return path
@@ -385,7 +385,7 @@ class RIGKIT_OT_library_folder(bpy.types.Operator):
     kind: bpy.props.StringProperty(default="clips")
 
     def execute(self, context):
-        bpy.ops.wm.path_open(filepath=folder(self.kind if self.kind in ("references", "rigs") else "clips"))
+        bpy.ops.wm.path_open(filepath=folder(self.kind if self.kind in ("references", "rigs", "poses") else "clips"))
         return {'FINISHED'}
 
 

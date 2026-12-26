@@ -715,6 +715,65 @@ function UI.player(parent: Instance, loop: boolean, calls: PlayerCalls)
 	}
 end
 
+UI.HIT = Color3.fromHex("f2c93f") -- the dock's yellow, in every theme
+
+-- A bar of the whole animation with stretches of it marked; a click or drag on it goes there.
+-- Returns { set = (spans, length), at = (seconds) }.
+function UI.strip(parent: Instance, onSeek: (number) -> ())
+	local bar = Instance.new("TextButton")
+	plain(bar, "")
+	bar.BackgroundColor3 = C.bar
+	bar.Size = UDim2.new(1, 0, 0, UI.ROW)
+	bar.ClipsDescendants = true
+	corner(bar, 6)
+	bar.Parent = parent
+	local marks = Instance.new("Frame")
+	marks.BackgroundTransparency = 1
+	marks.Size = UDim2.fromScale(1, 1)
+	marks.Parent = bar
+	local head = Instance.new("Frame")
+	head.BorderSizePixel = 0
+	head.BackgroundColor3 = C.knob
+	head.Size = UDim2.new(0, 2, 1, 0)
+	head.ZIndex = 3
+	head.Parent = bar
+	local length, dragging = 0, false
+	local function seekAt(atX: number)
+		onSeek(math.clamp((atX - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1) * length)
+	end
+	bar.MouseButton1Down:Connect(function(atX)
+		dragging = true
+		seekAt(atX)
+	end)
+	bar.MouseMoved:Connect(function(atX)
+		if dragging then
+			seekAt(atX)
+		end
+	end)
+	for _, signal in ipairs({ bar.MouseButton1Up, bar.MouseLeave } :: { any }) do
+		signal:Connect(function()
+			dragging = false
+		end)
+	end
+	return {
+		set = function(spans: { { number } }, total: number)
+			length = total
+			marks:ClearAllChildren()
+			for _, span in ipairs(spans) do
+				local mark = Instance.new("Frame")
+				mark.BorderSizePixel = 0
+				mark.BackgroundColor3 = UI.HIT
+				mark.Position = UDim2.fromScale(span[1] / math.max(total, 1e-3), 0)
+				mark.Size = UDim2.new((span[2] - span[1]) / math.max(total, 1e-3), 3, 1, 0) -- (one frame is still seen)
+				mark.Parent = marks
+			end
+		end,
+		at = function(seconds: number)
+			head.Position = UDim2.new(math.clamp(seconds / math.max(length, 1e-3), 0, 1), -1, 0, 0)
+		end,
+	}
+end
+
 -- A list that scrolls, filling a block: cols columns of rows `height` high. Returns the frame to put rows in.
 function UI.scroll(parent: Instance, cols: number, height: number?, tall: number?): ScrollingFrame
 	local list = Instance.new("ScrollingFrame")

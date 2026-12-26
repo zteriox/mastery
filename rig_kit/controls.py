@@ -26,7 +26,7 @@ import bpy
 from bpy.app.handlers import persistent
 from mathutils import Matrix, Vector
 
-from . import curves, dock_icons, fk_handles, hud, leg_ik, switching
+from . import curves, dock_icons, fk_handles, hud, leg_ik, shared, switching
 from .switching import SwitchError, mode_props
 
 from .rig_names import CTRL, bone_of_ring, old_ring_name, ring_name
@@ -1398,12 +1398,13 @@ def switch(obj, values, whole_clip):
         scene, now = bpy.context.scene, bpy.context.scene.frame_current
         span = curves.key_range(curves.bone_fcurves(obj))
         frames = range(int(span[0]) if whole_clip else now, math.ceil(span[1]) + 1) if span else []
-        for frame in frames or [now]:
-            if span:
-                scene.frame_set(frame)
-            if below_floor(obj, capture(obj)):
-                ok = False
-                break
+        with shared.alone(obj):
+            for frame in frames or [now]:
+                if span:
+                    scene.frame_set(frame)
+                if below_floor(obj, capture(obj)):
+                    ok = False
+                    break
         if span:
             scene.frame_set(now)
         if not ok:
@@ -1875,6 +1876,8 @@ def _this_rig(builder, context, obj):
     from . import blocky, body
     if body.is_r6(obj):
         builder.switch("ctl:blocky", "Blocky look", blocky.is_on(obj), ("op", "rig_kit.blocky", {}))
+        from . import to_r15
+        to_r15.buttons(builder, context)
     if props:
         builder.buttons([("ctl:joints", "Send it to Studio", ("op", "rig_kit.studio_joints", {}),
                     {} if roblox_hud.studio_status() == "connected" else disabled)])

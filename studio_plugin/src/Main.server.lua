@@ -2,8 +2,9 @@
 -- Mastery for Roblox Studio: the Studio half of Mastery's Roblox panel in Blender.
 -- Sync: pick a Blender armature, pull its animation (or live sync it), preview it on the selected rig,
 --       send a Studio animation back to Blender.
--- Save: play it (scrub, reverse, loop, speed), pick which bones it moves, save it under the rig's AnimSaves,
---       publish it, open a .rbxanim or pasted text.
+-- Anim: play it (scrub, reverse, loop, speed), pick which bones it moves, save it under the rig's AnimSaves,
+--       publish it or every clip at once, open a .rbxanim or pasted text.
+--       Hit: which frames of it reach a player in front. Blend: two saved clips together, as the game mixes them.
 -- Rig:  send the rig to Blender (or export it as .rbxm), add joints made in Blender, auto-weld a character, put a
 --       sword or prop in a hand.
 -- Joints: the rig's joints in the view: move, turn, mirror, join parts, what is wrong with it.
@@ -34,6 +35,10 @@ local Split = require(script.Split)
 local Sword = require(script.Sword)
 local AvatarTab = require(script.AvatarTab)
 local JointsTool = require(script.JointsTool)
+local HitTool = require(script.HitTool)
+local HitCheck = require(script.HitCheck)
+local BlendTool = require(script.BlendTool)
+local Publish = require(script.Publish)
 local Credits = require(script.Credits)
 
 UI.setTheme(tostring(plugin:GetSetting("RigKit_Theme") or "Gray"))
@@ -208,6 +213,7 @@ local function showStatus()
 end
 
 local refreshSaved: () -> () -- set below
+local followed: () -> () -- the rig or what it plays changed: Hit and Blend look again
 local fillBones: ({ any }, { [string]: boolean }) -> ()
 local setKeys: ({ number }, number) -> ()
 local refreshHeld: () -> ()
@@ -254,6 +260,7 @@ local function useModel(model: Model?)
 	refreshHeld()
 	fillBones(if state.rig then state.rig:channels() else {}, state.off)
 	refreshSaved()
+	followed()
 end
 
 -- Read the rig again after its joints changed, keeping the loaded animation.
@@ -317,11 +324,22 @@ local function playSource(keepTime: boolean?)
 	for _, keyframe in ipairs(sequence:GetKeyframes()) do
 		table.insert(times, (keyframe :: Keyframe).Time)
 	end
+	preview.loop = state.loop -- (Blend has its own)
 	setKeys(times, preview.length)
+	followed()
+end
+
+-- What is loaded is the one animation, not two of them together (the Blend page).
+local function single(): boolean
+	return preview.track ~= nil and preview.places == nil
 end
 
 local function play(sequence: KeyframeSequence, keepTime: boolean?)
 	state.source = sequence
+	if state.picked then -- (a click on a saved one sets it after this)
+		state.picked = nil
+		refreshSaved()
+	end
 	playSource(keepTime)
 end
 
@@ -450,8 +468,12 @@ local function toBlender()
 		return
 	end
 	if state.bake then
-		if not preview.track then
+		if not single() then
 			playSource()
+		end
+		if not preview:wait() or not single() then -- a track poses nothing until Roblox has read it
+			say("The animation didn't load. Play it once, then send it again.", true)
+			return
 		end
 		local names = {}
 		for _, keyframe in ipairs(data.kfs) do
@@ -478,13 +500,16 @@ local speedBlock = hud:block(playTool, "Speed", 260)
 local boneBlock, boneHead = hud:block(playTool, "Bones", 260)
 
 -- true when there is something to play; after Stop it loads the animation again
-local function ready(): boolean
-	if preview.track then
+local function ready(quiet: boolean?): boolean
+	if single() then
 		return true
 	end
 	if state.source and state.model then
 		playSource()
-		return preview.track ~= nil
+		return single()
+	end
+	if quiet then
+		return false
 	end
 	say("Nothing to play yet: From Blender, a saved animation, or Open .rbxanim.", true)
 	return false
@@ -492,13 +517,13 @@ end
 
 local player = UI.player(playTab, state.loop, {
 	press = function(back)
-		local fresh = preview.track == nil
+		local fresh = not single()
 		if ready() and not (fresh and not back) then -- loading already started it forwards
 			preview:press(back)
 		end
 	end,
 	seek = function(seconds)
-		if preview.track then
+		if single() then
 			preview:seek(seconds)
 		end
 	end,
@@ -542,8 +567,68 @@ local function lookThrough(seconds: number)
 	camera.FieldOfViewMode = Enum.FieldOfViewMode.Vertical
 	camera.CFrame, camera.FieldOfView = CameraShot.origin(state.model, throughCamera) * seen, fov
 end
+-- Hit and Blend: pages of the same tile, in files of their own
+local hit = HitTool.new({
+	hud = hud, gui = gui, preview = preview, say = say,
+	rig = function()
+		return state.rig
+	end,
+	sequence = function()
+		return if state.model then state.current or state.source else nil
+	end,
+	fps = function()
+		return state.fps
+	end,
+	ready = function(loud: boolean?)
+		return ready(not loud)
+	end,
+	mark = function(seconds: number, frame: number)
+		for _, sequence in ipairs({ state.source :: any, if state.current ~= state.source then state.current else nil }) do
+			HitCheck.mark(sequence, seconds, "hit")
+		end
+		local clip = state.picked
+		if clip and clip.Parent then
+			record("hit event on " .. clip.Name, function()
+				HitCheck.mark(clip, seconds, "hit")
+			end)
+			say(string.format("%s has a hit event on frame %d.", clip.Name, frame))
+		else
+			say(string.format("A hit event is on frame %d. Save it to the rig to keep it.", frame))
+		end
+	end,
+})
+local blend = BlendTool.new({
+	hud = hud, preview = preview, say = say, record = record,
+	model = function()
+		return state.model
+	end,
+	rig = function()
+		return state.rig
+	end,
+	saved = function()
+		return if state.model then Rig.saved(state.model) else {}
+	end,
+	changed = function()
+		refreshSaved()
+	end,
+})
+followed = function()
+	if not gui.Enabled then
+		return
+	elseif hud.openId == "hit" then
+		hit.follow()
+	elseif hud.openId == "blend" and state.model and not state.source then
+		blend.open(true)
+	end
+end
 preview.onTick = function(seconds, length, playing, back)
-	player.set(seconds, length, playing, back, state.fps)
+	if preview.places then
+		blend.tick(seconds, length, playing, back)
+	else
+		blend.stopped()
+		player.set(seconds, length, playing, back, state.fps)
+		hit.tick(seconds)
+	end
 	lookThrough(seconds)
 end
 player.set(0, 0, false, false, 60)
@@ -731,7 +816,7 @@ end, function(off)
 	end
 end)
 
-hud:pages(saveTool, { { id = "keep", label = "Save" }, { id = "bring", label = "Bring in" } }, "keep")
+hud:pages(saveTool, { { id = "keep", label = "Save" }, { id = "publish", label = "Publish" }, { id = "bring", label = "Bring in" } }, "keep")
 local saveTab = hud:block(saveTool, "This animation", 260, "keep")
 local nameBox = UI.field(saveTab, "", "Animation name")
 local showPriority = UI.segments(saveTab, { { id = "Idle", label = "Idle" }, { id = "Movement", label = "Move" },
@@ -812,6 +897,7 @@ local savedList = UI.scroll(savedBlock, 1)
 local savedNone = UI.hint(savedBlock, "Nothing saved on this rig yet.")
 local savedTools, savedToolsBlock = hud:block(saveTool, "The one you picked", 230, "keep")
 
+local refreshList = function() end -- the Publish page's (set with it)
 refreshSaved = function()
 	for _, child in ipairs(savedList:GetChildren()) do
 		if child:IsA("GuiObject") then
@@ -825,6 +911,7 @@ refreshSaved = function()
 	savedHead.title.Text = "Saved on this rig · " .. #items
 	savedList.Visible, savedNone.Visible = #items > 0, #items == 0
 	hud:show(savedToolsBlock, state.picked ~= nil)
+	refreshList()
 	for _, sequence in ipairs(items) do
 		local length = 0
 		for _, keyframe in ipairs(sequence:GetKeyframes()) do
@@ -851,6 +938,117 @@ refreshSaved = function()
 		end)
 	end
 end
+
+-- every clip at once
+local publishRow, publishHead = hud:block(saveTool, "Every clip, in one go", 270, "publish")
+local publishList = hud:block(saveTool, "What goes", 270, "publish")
+local idsRow = hud:block(saveTool, "Their IDs", 250, "publish")
+local publishing = false
+local publishAll: TextButton
+local publishTo = UI.text(publishRow, "", { color = C.dim })
+local publishNote = UI.text(publishRow, "", { color = C.dim, wrap = true })
+local goes = UI.scroll(publishList, 1)
+local function refreshPublish()
+	if publishing or hud.openId ~= "save" or saveTool.page ~= "publish" then
+		return
+	end
+	for _, child in ipairs(goes:GetChildren()) do
+		if child:IsA("GuiObject") then
+			child:Destroy()
+		end
+	end
+	local model = state.model
+	local entries = if model then Publish.plan(model, Rig.saved(model)) else {}
+	local counts = { new = 0, changed = 0, same = 0 }
+	for _, entry in ipairs(entries) do
+		counts[entry.how] += 1
+		UI.item(goes, entry.name, if entry.how == "same" then "up to date" else entry.how, entry.how ~= "same", function()
+			say(if entry.id then entry.name .. " is rbxassetid://" .. entry.id else entry.name .. " gets its ID when it is published.")
+		end)
+	end
+	publishHead.title.Text = "Every clip, in one go"
+	publishAll.Text = if #entries == 0 then "Nothing saved yet"
+		elseif counts.new + counts.changed == 0 then "All up to date"
+		elseif counts.changed == 0 then string.format("Publish %d new", counts.new)
+		elseif counts.new == 0 then string.format("Publish %d changed", counts.changed)
+		else string.format("Publish %d new, %d changed", counts.new, counts.changed)
+	publishNote.Text = "Sent again, a clip keeps its ID."
+	task.spawn(function()
+		local _, whose = Publish.owner()
+		publishTo.Text = "They go to " .. whose .. "."
+	end)
+end
+local function publishEvery(send: Publish.Send?)
+	local model = state.model
+	if publishing or not needRig() or not model then
+		return
+	end
+	local entries = Publish.plan(model, Rig.saved(model))
+	local listed = Publish.list(model, entries)
+	local waiting = 0
+	for _, entry in ipairs(entries) do
+		waiting += if entry.how == "same" then 0 else 1
+	end
+	if waiting == 0 then
+		say(if #entries == 0 then "Save an animation on this rig first." elseif listed then "The list has the new names now." else "Every clip is up to date.", #entries == 0)
+		return
+	end
+	if not send then
+		say("This Studio can't do that yet. Update it, or publish them one by one under Save.", true)
+		return
+	end
+	publishing = true
+	local ok, made, changed, failed = pcall(function()
+		return Publish.run(model, entries, send, (Publish.owner()), task.wait, function(text)
+			publishAll.Text = text
+		end)
+	end)
+	publishing = false
+	refreshPublish()
+	if not ok then
+		say("Publishing stopped: " .. tostring(made), true)
+		return
+	end
+	local done = {}
+	if made > 0 then
+		table.insert(done, made .. " new")
+	end
+	if changed > 0 then
+		table.insert(done, changed .. " changed")
+	end
+	local text = if #done > 0 then "Published " .. table.concat(done, ", ") .. "." else ""
+	if #failed == 1 or (#failed > 0 and #done == 0) then
+		text ..= string.format(" Not %s: %s", failed[1][1], failed[1][2])
+	elseif #failed > 1 then
+		text ..= string.format(" %d didn't go, %s first: %s", #failed, failed[1][1], failed[1][2])
+	end
+	say(text, #failed > 0)
+end
+publishAll = UI.button(publishRow, "Publish", function()
+	publishEvery(Publish.roblox())
+end, "main")
+publishAll.LayoutOrder = 0
+UI.text(idsRow, "In a script on the rig: AnimationIds.", { color = C.dim })
+local idsButtons = UI.row(idsRow, 2)
+UI.button(idsButtons, "Select it", function()
+	local module = state.model and state.model:FindFirstChild(Publish.MODULE)
+	if module then
+		Selection:Set({ module })
+	else
+		say("It is made the first time you publish.", true)
+	end
+end)
+UI.button(idsButtons, "Forget them", function()
+	local model = state.model
+	if model and not publishing and record("forget the animation IDs", function()
+		Publish.forget(model, Rig.saved(model))
+	end) then
+		say("The next time every clip gets a new ID. Ctrl+Z brings these back.")
+		refreshPublish()
+	end
+end)
+UI.text(idsRow, "Forget them on a rig that came from someone else.", { color = C.dim, wrap = true })
+hud.onPage, refreshList = refreshPublish, refreshPublish
 
 -- what can be done with the saved animation last clicked
 local function pickedTool(parent: Instance, label: string, action: (KeyframeSequence) -> ())
@@ -1988,6 +2186,7 @@ end
 local function shown()
 	toggle:SetActive(gui.Enabled)
 	joints.open(gui.Enabled and hud.openId == "joints")
+	hit.open(gui.Enabled and hud.openId == "hit")
 	if gui.Enabled then
 		if conn.connected then
 			pollBlender()
@@ -2037,7 +2236,7 @@ action("dock", "Show or hide", "Show or hide Mastery's dock", function()
 	setShown(not gui.Enabled)
 end)
 for _, entry in ipairs({ { "sync", "Sync" }, { "play", "Play" }, { "save", "Save" }, { "sword", "Sword" }, { "rig", "Rig" },
-	{ "joints", "Joints" }, { "avatar", "Avatar" }, { "setup", "Setup" } }) do
+	{ "joints", "Joints" }, { "hit", "Hit" }, { "blend", "Blend" }, { "avatar", "Avatar" }, { "setup", "Setup" } }) do
 	action(entry[1], entry[2], "Open Mastery's " .. entry[2] .. " card, or close it", function()
 		if gui.Enabled and hud.openId == entry[1] then
 			hud:summon(entry[1]) -- closes it
@@ -2052,13 +2251,16 @@ for _, entry in ipairs({ { "sync", "Sync" }, { "play", "Play" }, { "save", "Save
 	end)
 end
 action("playpause", "Play or pause", "Play or pause the animation loaded in Mastery", function()
-	local fresh = preview.track == nil
+	local fresh = not single()
 	if gui.Enabled and ready() and not fresh then -- loading already started it
 		preview:press(false)
 	end
 end)
 hud.onOpen = function(id)
 	joints.open(id == "joints" and gui.Enabled)
+	hit.open(id == "hit" and gui.Enabled)
+	blend.open(id == "blend" and gui.Enabled)
+	refreshPublish()
 	if id == "avatar" and libraryShown then
 		libraryShown()
 	end
@@ -2072,6 +2274,7 @@ plugin.Unloading:Connect(function()
 	conn:disconnect()
 	preview:stop()
 	joints.close()
+	hit.close()
 	gui:Destroy()
 end)
 
@@ -2080,7 +2283,7 @@ refreshSaved()
 refreshHeld()
 -- the dock, as on the Blender side: tools for the same job share a tile (zter, 2026-12-22)
 hud:tile("sync", "Sync", "Sync", Icons.sync, 1, { syncTool })
-hud:tile("anim", "Anim", "Animation", Icons.play, 1, { playTool, saveTool })
+hud:tile("anim", "Anim", "Animation", Icons.play, 1, { playTool, hit.tool, blend.tool, saveTool })
 hud:tile("sword", "Sword", "Sword", Icons.sword, 2, { swordTool })
 hud:tile("rig", "Rig", "Rig", Icons.rig, 2, { rigTool, joints.tool, avatarTool })
 hud:tile("setup", "Setup", "Setup", Icons.setup, 3, { setupTool })

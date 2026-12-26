@@ -13,7 +13,7 @@ Everyone whose work is in here, and where: credits.py.
 bl_info = {
     "name": "Mastery",
     "author": "zter",
-    "version": (0, 21, 0),
+    "version": (0, 22, 0),
     "blender": (5, 0, 0),
     "location": "3D Viewport > HUD (bottom), Sidebar > Mastery",
     "description": "Animation tools for Roblox rigs in one HUD: FK / IK controls, bone collections, pivots, dynamic parents, pose tools, motion paths, onion skin, key tools, animation checks, a cutscene camera rig that aims at a face, a clip library, rig presets, reference video, Roblox import / export and Studio sync",
@@ -26,7 +26,7 @@ import importlib
 # not been read yet: it is imported (reloading it by name was an error, and Mastery didn't turn on)
 _FILES = ("keep", "logo", "dock_icons", "hud", "bones", "pivot", "parent", "shared", "path_curves", "path_ghosts",
           "path_handles", "paths", "onion", "curves", "leg_ik", "fk_handles", "switching", "controls", "body",
-          "posing", "incoming", "check", "keys", "ease", "flow", "clips", "events", "rigs", "matching", "library", "roblox_fbx", "split_sides", "roblox_hud", "blocky", "export_place",
+          "posing", "incoming", "check", "keys", "ease", "flow", "drag", "pins", "layers", "clips", "events", "rigs", "matching", "to_r15", "library", "shelf", "roblox_fbx", "split_sides", "roblox_hud", "blocky", "export_place",
           "camera", "camera_send", "shake", "driver", "driver_send", "shortcuts")
 for _file in _FILES:
     if _file in globals():
@@ -36,7 +36,7 @@ for _file in _FILES:
 
 import bpy
 
-MODULES = (logo, hud, controls, blocky, bones, pivot, parent, posing, paths, onion, keys, ease, flow, clips, rigs, matching, library, check, events, roblox_fbx, split_sides, roblox_hud, export_place, camera, camera_send, shake, driver, driver_send, shortcuts)
+MODULES = (logo, hud, controls, blocky, bones, pivot, parent, posing, paths, onion, keys, ease, flow, drag, pins, layers, clips, rigs, matching, to_r15, library, shelf, check, events, roblox_fbx, split_sides, roblox_hud, export_place, camera, camera_send, shake, driver, driver_send, shortcuts)
 
 
 def _theme_changed(self, context):
@@ -72,6 +72,8 @@ class RigKitPreferences(bpy.types.AddonPreferences):
 
     clips_dir: bpy.props.StringProperty(name="Clips Folder", subtype='DIR_PATH', default="", update=keep.changed,
                                         description="Where the Library saves clips. Empty: Documents/Mastery/Clips")
+    poses_dir: bpy.props.StringProperty(name="Poses Folder", subtype='DIR_PATH', default="", update=keep.changed,
+                                        description="Where the Pose shelf saves poses. Empty: Documents/Mastery/Poses")
     rigs_dir: bpy.props.StringProperty(name="Rigs Folder", subtype='DIR_PATH', default="", update=keep.changed,
                                        description="Where the Library saves rig presets. Empty: Documents/Mastery/Rigs")
     references_dir: bpy.props.StringProperty(name="References Folder", subtype='DIR_PATH', default="", update=keep.changed,
@@ -94,6 +96,7 @@ class RigKitPreferences(bpy.types.AddonPreferences):
         box = self.layout.box()
         box.label(text="Library", icon='ASSET_MANAGER')
         box.prop(self, "clips_dir")
+        box.prop(self, "poses_dir")
         box.prop(self, "rigs_dir")
         box.prop(self, "references_dir")
         box = self.layout.box()

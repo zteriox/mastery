@@ -17,7 +17,7 @@ import bpy
 from bpy.app.handlers import persistent
 from mathutils import Matrix, Vector
 
-from . import curves, leg_ik
+from . import curves, leg_ik, shared
 from .rig_names import ring_name
 
 TOL_LOC, TOL_ROT = 0.002, 0.001   # studs, and quaternion / radian units: about a tenth of a degree
@@ -326,8 +326,10 @@ def write(fcurve, first, samples, knots, tolerance):
         before, after = knots[number - 1] if number else None, knots[number + 1] if number + 1 < len(knots) else None
         slope_left = _slope(samples, knot, before) if before is not None and not _held(samples, before, knot, tolerance) else None
         slope_right = _slope(samples, knot, after) if after is not None else None
-        smooth = slope_left is not None and slope_right is not None and abs(slope_left - slope_right) < max(tolerance, 0.1 * max(abs(slope_left), abs(slope_right)))
         reach_left, reach_right = (knot - before) / 3 if before is not None else 1.0, (after - knot) / 3 if after is not None else 1.0
+        # (a slope counts over its whole handle: a hair of one left at the start of a long hold would drift the hold away)
+        smooth = slope_left is not None and slope_right is not None and abs(slope_left - slope_right) < max(
+            tolerance / max(1.0, reach_left, reach_right), 0.1 * max(abs(slope_left), abs(slope_right)))
         if slope_left is None:
             slope_left = 0.0 if slope_right is None else slope_right
         if slope_right is None:
@@ -454,6 +456,32 @@ def _shield(fcurve, run, before, after):
         point.handle_left_type = point.handle_right_type = 'FREE'
 
 
+def _together(jobs):
+    """Run jobs side by side, playing each frame once for all that want it. A job is a generator that yields
+    (frames, read): read(frame) is called with each of those frames evaluated, then the job goes on.
+    -> {name: what the job returned}"""
+    scene, asked, done = bpy.context.scene, {}, {}
+
+    def go_on(name):
+        try:
+            frames, read = next(jobs[name])
+            asked[name] = (set(frames), read)
+        except StopIteration as end:
+            asked.pop(name, None)
+            done[name] = end.value
+    for name in jobs:
+        go_on(name)
+    while asked:
+        for frame in sorted(set().union(*(frames for frames, _ in asked.values()))):
+            scene.frame_set(frame)
+            for frames, read in asked.values():
+                if frame in frames:
+                    read(frame)
+        for name in list(asked):
+            go_on(name)
+    return done
+
+
 def _fill_on_keys(obj, cb, tag, frames, was, keyed, ik=False, before=None, after=None):
     """Key one limb's controls in the new mode (FK bones, or IK foot / hip / knee) with as few keys as hold the pose:
     first only on the frames those controls are keyed on already; then, one at a time, the frame the limb is
@@ -461,25 +489,32 @@ def _fill_on_keys(obj, cb, tag, frames, was, keyed, ik=False, before=None, after
     curve that already says the right value gets no key (zter, 2026-12-20: no baked keys, either way).
     Between those keys the limb follows its own curves, not the old mode's path.
     before / after: the frame next to these, when the controls pose the limb already somewhere on that side: their
-    curves keep their shape from there on."""
-    scene, stud_size = bpy.context.scene, None
+    curves keep their shape from there on.
+    A job for _together: playing frames is what a switch costs, so where the controls go is worked out once per frame,
+    and after a new key only the frames it changed are looked at again."""
     from .controls import stud
     stud_size = stud(obj)
     pose_bones = [obj.pose.bones[name] for name in controls_for(obj, tag, ik)]
     names = {pose_bone.name for pose_bone in pose_bones}
+    channels = [(pose_bone, pose_bone.path_from_id(data_path), data_path, index) for pose_bone in pose_bones for data_path, index in _channels(pose_bone)]
     candidates = sorted({frame for frame in frames if frame in keyed}) or sorted({frames[0], frames[-1]})
     own = sorted({round(frame) for frame in _frames_of(cb, names)} & set(candidates))
     still = {pose_bone.name: [getattr(pose_bone, data_path)[index] for data_path, index in _channels(pose_bone)] for pose_bone in pose_bones}
     chosen = own or [candidates[0]]
+    solved, distance, seen = {}, {}, {}   # by frame: the controls' matrices; how far the limb is off; the channels it was off with
+
+    def work_out(frame):
+        bases = solve(obj, tag, ik, was[frame][tag])
+        solved[frame] = {pose_bone.name: bases[pose_bone.name] if pose_bone.name in bases else pose_bone.matrix_basis.copy() for pose_bone in pose_bones}
+
+    def measure(frame):
+        distance[frame] = off(obj, was[frame][tag], look(obj, [tag])[tag], stud_size)
 
     def write(chosen):
         last, rows = {}, {}
         for frame in chosen:
-            scene.frame_set(frame)
-            bases = solve(obj, tag, ik, was[frame][tag])
             for pose_bone in pose_bones:
-                basis = bases.get(pose_bone.name, pose_bone.matrix_basis.copy())
-                last[pose_bone.name] = rows.setdefault(pose_bone.name, {})[frame] = _values(pose_bone, basis, last.get(pose_bone.name))
+                last[pose_bone.name] = rows.setdefault(pose_bone.name, {})[frame] = _values(pose_bone, solved[frame][pose_bone.name], last.get(pose_bone.name))
         for pose_bone in pose_bones:
             for channel, (data_path, index) in enumerate(_channels(pose_bone)):
                 path = pose_bone.path_from_id(data_path)
@@ -496,16 +531,30 @@ def _fill_on_keys(obj, cb, tag, frames, was, keyed, ik=False, before=None, after
                     fcurve.update()
                 _shield(fcurve, frames, before, after)
                 _set_keys(fcurve, wanted)
+
+    def changed(rest):
+        """The frames whose channels say something else than when the limb was last measured there."""
+        found = [(cb.fcurves.find(path, index=index), getattr(pose_bone, data_path)[index]) for pose_bone, path, data_path, index in channels]
+        out = []
+        for frame in rest:
+            now = [fcurve.evaluate(frame) if fcurve is not None else value for fcurve, value in found]
+            if frame not in seen or any(abs(this - that) > 1e-7 for this, that in zip(now, seen[frame])):
+                seen[frame] = now
+                out.append(frame)
+        return out
     for _ in range(len(candidates)):
+        new = [frame for frame in chosen if frame not in solved]
+        if new:
+            yield new, work_out
         write(chosen)
+        rest = [frame for frame in candidates if frame not in chosen]
+        again = changed(rest)
+        if again:
+            yield again, measure
         worst, worst_frame = SAME, None
-        for frame in candidates:
-            if frame in chosen:
-                continue
-            scene.frame_set(frame)
-            distance = off(obj, was[frame][tag], look(obj, [tag])[tag], stud_size)
-            if distance > worst:
-                worst, worst_frame = distance, frame
+        for frame in rest:
+            if distance[frame] > worst:
+                worst, worst_frame = distance[frame], frame
         if worst_frame is None:
             break
         chosen = sorted(set(chosen) | {worst_frame})
@@ -552,8 +601,17 @@ def _convert(obj, values, tags, start, end, stud_size):
     aim = {tag: values.get("rk_ik_" + tag, obj["rk_ik_" + tag]) > 0.5 for tag in tags}
     was = {}
     everything = list(limbs_of(obj))
-    first = min([start] + curves.keyed_frames(curves.bone_fcurves(obj))[:1])
-    for frame in range(first, end + 1):
+    rig_keyed = curves.keyed_frames(curves.bone_fcurves(obj))
+    first = min([start] + rig_keyed[:1])
+
+    def used_before(tag):
+        return all(channelbag.fcurves.find(pose_bone.path_from_id(data_path), index=index)
+                   for pose_bone in (obj.pose.bones[name] for name in controls_for(obj, tag, aim[tag])) for data_path, index in _channels(pose_bone)[3:])
+    again = {tag for tag in tags if used_before(tag)}
+    # every frame where a limb was in its new mode before (where are those keys still right?), else only where keys can go
+    ends = {edge for frames in todo.values() for run in _runs(frames) for edge in (run[0], run[-1])}
+    looked = range(first, end + 1) if again else sorted({frame for frame in rig_keyed if first <= frame <= end} | ends | {start})
+    for frame in looked:
         scene.frame_set(frame)
         was[frame] = look(obj, everything)
 
@@ -566,17 +624,18 @@ def _convert(obj, values, tags, start, end, stud_size):
         fcurve.update()
         _key_mode(channelbag, prop, start, value)
 
-    measured = {}   # limbs keyed only on their own frames: {tag: the frames they must hold on}
-    for tag, frames in todo.items():
-        pose_bones = [obj.pose.bones[name] for name in controls_for(obj, tag, aim[tag])]
+    def turn(tag, frames):
+        """One limb's keys in its new mode. -> the frames it must hold on"""
+        pose_bones, held = [obj.pose.bones[name] for name in controls_for(obj, tag, aim[tag])], set()
         names = {pose_bone.name for pose_bone in pose_bones}
         for run in _runs(frames):
             parts = [run]
-            if all(channelbag.fcurves.find(pose_bone.path_from_id(data_path), index=index) for pose_bone in pose_bones for data_path, index in _channels(pose_bone)[3:]):
+            if tag in again:
                 distance = {}   # this mode was used before: where are its keys no longer right?
-                for frame in run:
-                    scene.frame_set(frame)
+
+                def measure(frame):
                     distance[frame] = off(obj, was[frame][tag], look(obj, [tag])[tag], stud_size)
+                yield run, measure
                 bad = [frame for frame in run if distance[frame] > SAME]   # the IK fit leaves up to that; more is an edit
                 if not aim[tag]:
                     bad = _grown(bad, distance, SAME / EXACT_FK)
@@ -585,17 +644,21 @@ def _convert(obj, values, tags, start, end, stud_size):
             # where it has no keys of its own (before its first, after its last, or it never had any) it may get one
             # where the rest of the rig has: an IK foot would stay behind when the torso goes on
             low, high = min(posed, default=math.inf), max(posed, default=-math.inf)
-            posed |= {frame for frame in curves.keyed_frames(curves.bone_fcurves(obj)) if not low <= frame <= high or not posed}
+            posed |= {frame for frame in rig_keyed if not low <= frame <= high or not posed}
             if posed and run[0] == start > first:   # a switch from mid-clip: the limb must not jump on the switch frame
                 posed.add(start)
             for part in parts:   # on the frames the limb was posed on, nothing baked
                 before = part[0] - 1 if any(frame < part[0] for frame in already[tag]) else None
                 after = part[-1] + 1 if any(frame > part[-1] for frame in already[tag]) else None
-                measured[tag] = measured.get(tag, set()) | set(
-                    _fill_on_keys(obj, channelbag, tag, list(part), was, {round(frame) for frame in posed}, aim[tag], before, after))
+                held |= set((yield from _fill_on_keys(obj, channelbag, tag, list(part), was, {round(frame) for frame in posed}, aim[tag], before, after)))
+        return held
+    # limbs keyed only on their own frames: {tag: the frames they must hold on}
+    measured = _together({tag: turn(tag, frames) for tag, frames in todo.items() if frames})
 
     worst = 0.0
-    for frame, pose in was.items():
+    untouched = [tag for tag in everything if tag not in measured]
+    for frame in sorted(set().union(*measured.values()) | (set(rig_keyed) & set(was) if untouched else set())):
+        pose = was[frame]
         scene.frame_set(frame)
         now = look(obj, everything)
         worst = max([worst] + [off(obj, pose[tag], now[tag], stud_size) for tag in everything
@@ -705,10 +768,11 @@ def switch(obj, values, whole_clip, limit=LIMIT):
     only_parent = set(values) == {"rk_unparent"} and not any(
         mode_at(obj, "rk_ik_" + tag, frame) for tag in tags for frame in range(start, max(last_frame, start) + 1))
     try:
-        if only_parent:   # FK legs on or off the torso: their keys stay theirs
-            worst = _reparent(obj, values["rk_unparent"], tags, start, max(last_frame, start), stud_size)
-        else:
-            worst = _convert(obj, values, tags, start, max(last_frame, start), stud_size)
+        with shared.alone(obj):
+            if only_parent:   # FK legs on or off the torso: their keys stay theirs
+                worst = _reparent(obj, values["rk_unparent"], tags, start, max(last_frame, start), stud_size)
+            else:
+                worst = _convert(obj, values, tags, start, max(last_frame, start), stud_size)
         if worst > limit:
             raise SwitchError("The switch would have moved the animation by %.2f studs, so nothing was changed" % worst)
     except Exception:
@@ -827,7 +891,7 @@ def match(obj, tag, frame, limit=LIMIT):
     span = curves.key_range(curves.bone_fcurves(obj))
     run = list(range(frame, later[0] if later else max(frame, math.ceil(span[1]) if span else frame) + 1))
     was = {}
-    with _mode_held(obj, prop, not to_ik):
+    with shared.alone(obj), _mode_held(obj, prop, not to_ik):
         for at in run:
             scene.frame_set(at)
             was[at] = look(obj, [tag])
@@ -837,11 +901,12 @@ def match(obj, tag, frame, limit=LIMIT):
     try:
         channelbag = curves.channelbag(obj)
         hold = {at for at in _frames_of(channelbag, {name for mode_ik in (True, False) for name in controls_for(obj, tag, mode_ik) if "-Hip-" not in name}) if frame <= at <= run[-1]}
-        _fill(obj, channelbag, tag, to_ik, run, was, hold, stud_size)
-        worst = 0.0
-        for at in run:
-            scene.frame_set(at)
-            worst = max(worst, off(obj, was[at][tag], look(obj, [tag])[tag], stud_size))
+        with shared.alone(obj):
+            _fill(obj, channelbag, tag, to_ik, run, was, hold, stud_size)
+            worst = 0.0
+            for at in run:
+                scene.frame_set(at)
+                worst = max(worst, off(obj, was[at][tag], look(obj, [tag])[tag], stud_size))
         if worst > limit:
             raise SwitchError("Matching would leave the limb %.2f studs off, so nothing was changed" % worst)
     except Exception:

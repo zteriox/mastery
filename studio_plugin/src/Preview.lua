@@ -1,7 +1,7 @@
 --!strict
--- Plays a KeyframeSequence on a rig in edit mode: registers it as a temporary clip, loads it on the rig's
--- Animator and puts the Animator at a time of our own every frame, so speed, reverse, loop and scrubbing all work
--- the same way. Stopping puts every joint back at rest.
+-- Plays a KeyframeSequence, or several together, on a rig in edit mode: registers each as a temporary clip, loads it on
+-- the rig's Animator and puts the Animator at a time of our own every frame, so speed, reverse, loop and scrubbing all
+-- work the same way. Stopping puts every joint back at rest.
 
 local RunService = game:GetService("RunService")
 local ClipProvider = game:GetService("AnimationClipProvider")
@@ -9,11 +9,17 @@ local ClipProvider = game:GetService("AnimationClipProvider")
 local Preview = {}
 Preview.__index = Preview
 
+-- a time -> for every animation, the time it is at and its weight
+export type Places = (number) -> { { number } }
+
 function Preview.new()
 	local self = setmetatable({}, Preview)
 	self.model = nil :: Model?
 	self.animator = nil :: Animator?
-	self.track = nil :: AnimationTrack?
+	self.track = nil :: AnimationTrack? -- the first of them
+	self.tracks = {} :: { AnimationTrack }
+	self.lengths = {} :: { number }
+	self.places = nil :: Places? -- where each one is and how much it weighs; nil: a single animation
 	self.length = 0
 	self.time = 0
 	self.playing = false
@@ -58,22 +64,54 @@ function Preview:_tick()
 	end
 end
 
--- Pose the rig at self.time. The track itself never runs (speed 0): a track that steps past its end is stopped for
+-- Pose the rig at self.time. The tracks themselves never run (speed 0): a track that steps past its end is stopped for
 -- good by Roblox, which long frames in a Studio left in the background do.
 function Preview:_show()
-	local track, animator = self.track, self.animator
-	if not track or not animator then
+	local animator = self.animator
+	if not self.track or not animator then
 		return
 	end
-	if not track.IsPlaying then
-		track:Play(0, 1, 0)
+	local places = if self.places then self.places(self.time) else nil
+	for index, track in ipairs(self.tracks) do
+		local time, weight = self.time, 1
+		if places then
+			time, weight = places[index][1], places[index][2]
+		end
+		if weight <= 0 then
+			if track.IsPlaying then
+				track:Stop(0)
+			end
+			continue
+		end
+		if not track.IsPlaying then
+			track:Play(0, weight, 0)
+		elseif places then
+			track:AdjustWeight(weight, 0)
+		end
+		track.TimePosition = math.clamp(time, 0, math.max(0, self.lengths[index] - 1e-3))
 	end
-	track.TimePosition = math.clamp(self.time, 0, math.max(0, self.length - 1e-3))
 	animator:StepAnimations(0)
+end
+
+function Preview.lengthOf(sequence: KeyframeSequence): number
+	local length = 0
+	for _, keyframe in ipairs(sequence:GetKeyframes()) do
+		length = math.max(length, (keyframe :: Keyframe).Time)
+	end
+	return length
 end
 
 -- Load kfs on model and start playing (keeps the time and play / pause when `keepTime` and the rig is the same).
 function Preview:load(model: Model, sequence: KeyframeSequence, keepTime: boolean?)
+	self:_load(model, { sequence }, nil, Preview.lengthOf(sequence), keepTime)
+end
+
+-- Several at once, as Roblox mixes them: places says where each one is at a time of the whole.
+function Preview:loadTogether(model: Model, sequences: { KeyframeSequence }, places: Places, length: number, keepTime: boolean?)
+	self:_load(model, sequences, places, length, keepTime)
+end
+
+function Preview:_load(model: Model, sequences: { KeyframeSequence }, places: Places?, length: number, keepTime: boolean?)
 	local keep = keepTime and self.track and self.model == model
 	local startAt = if keep then self.time else 0
 	local playing = if keep then self.playing else true
@@ -81,15 +119,15 @@ function Preview:load(model: Model, sequence: KeyframeSequence, keepTime: boolea
 	self:stop()
 	self.model = model
 	self.animator = animatorOf(model)
-	local anim = Instance.new("Animation")
-	anim.AnimationId = ClipProvider:RegisterAnimationClip(sequence)
-	local track = (self.animator :: Animator):LoadAnimation(anim)
-	track.Looped = true
-	self.track = track
-	local length = 0
-	for _, keyframe in ipairs(sequence:GetKeyframes()) do
-		length = math.max(length, (keyframe :: Keyframe).Time)
+	for _, sequence in ipairs(sequences) do
+		local anim = Instance.new("Animation")
+		anim.AnimationId = ClipProvider:RegisterAnimationClip(sequence)
+		local track = (self.animator :: Animator):LoadAnimation(anim)
+		track.Looped = true
+		table.insert(self.tracks, track)
+		table.insert(self.lengths, Preview.lengthOf(sequence))
 	end
+	self.track, self.places = self.tracks[1], places
 	self.length = length
 	self.time = math.min(startAt, length)
 	self.playing, self.back = playing, back
@@ -154,15 +192,40 @@ function Preview:seek(time: number)
 	end
 end
 
+-- Put the rig at each of these times, call read there, and leave it where it was.
+function Preview:visit(times: { number }, read: (number) -> ())
+	local timeBefore = self.time
+	for _, time in ipairs(times) do
+		self.time = time
+		self:_show()
+		read(time)
+	end
+	self.time = timeBefore
+	self:_show()
+end
+
+-- Wait until Roblox has read what was loaded: until then it poses nothing.
+function Preview:wait(): boolean
+	local since = os.clock()
+	for _, track in ipairs(self.tracks) do
+		while track.Length == 0 and os.clock() - since < 3 do
+			task.wait()
+			if not table.find(self.tracks, track) then
+				return false -- something else was loaded meanwhile
+			end
+		end
+	end
+	return self.track ~= nil
+end
+
 -- The loaded animation as one key per frame, read off the rig itself, so easing comes out as Roblox plays it.
 -- names: the channels to read. -> Blender's animation JSON
 function Preview:bake(rig: any, names: { [string]: boolean }, fps: number): any
-	local timeBefore = self.time
-	local frames = {}
-	local frameCount = math.max(1, math.round(self.length * fps))
-	for frame = 0, frameCount do
-		self.time = math.min(frame / fps, self.length)
-		self:_show()
+	local frames, times = {}, {}
+	for frame = 0, math.max(1, math.round(self.length * fps)) do
+		table.insert(times, math.min(frame / fps, self.length))
+	end
+	self:visit(times, function(time)
 		local state = {}
 		for name in pairs(names) do
 			local node = rig.byName[name]
@@ -172,10 +235,8 @@ function Preview:bake(rig: any, names: { [string]: boolean }, fps: number): any
 					easingDirection = "Out" }
 			end
 		end
-		table.insert(frames, { t = self.time, kf = state })
-	end
-	self.time = timeBefore
-	self:_show()
+		table.insert(frames, { t = time, kf = state })
+	end)
 	return { t = self.length, kfs = frames, is_deform_rig = rig.isDeform, is_deform_bone_rig = rig.isDeform }
 end
 
@@ -184,11 +245,11 @@ function Preview:stop()
 		self._beat:Disconnect()
 		self._beat = nil
 	end
-	if self.track then
-		self.track:Stop(0)
-		self.track:Destroy()
-		self.track = nil
+	for _, track in ipairs(self.tracks) do
+		track:Stop(0)
+		track:Destroy()
 	end
+	self.track, self.tracks, self.lengths, self.places = nil, {}, {}, nil
 	if self.animator then
 		pcall(function()
 			(self.animator :: Animator):StepAnimations(0)

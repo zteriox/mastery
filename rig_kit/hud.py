@@ -56,8 +56,8 @@ def panel(panel_id):
 # Tools for the same job share a tile: one tile a tool made 13 of them with Driver, more than fits a view at full size
 # (zter, 2026-12-21). (tile id, its name, its tools as (panel id, page name)); every other tool is a tile of its own.
 TILES = (("rig", "Rig", (("rig", "Controls"), ("bones", "Bones"), ("parent", "Parent"))),
-         ("pose", "Pose", (("pose", "Pose"), ("pivot", "Pivot"))),
-         ("motion", "Motion", (("paths", "Paths"), ("onion", "Onion"))),
+         ("pose", "Pose", (("pose", "Pose"), ("pins", "Pins"), ("shelf", "Shelf"), ("pivot", "Pivot"))),
+         ("motion", "Motion", (("paths", "Paths"), ("onion", "Onion"), ("layers", "Layers"))),
          ("roblox", "Roblox", (("roblox", "Rig"), ("events", "Events"), ("check", "Check"))))
 _TILE_OF = {tool: tile for tile, _short, tools in TILES for tool, _page in tools}
 
@@ -495,6 +495,31 @@ class Builder:
         """An image file, as tall as the block; empty is said when there is none."""
         height = TALL * self.scale
         self.layout.add("picture", None, 0.0, self._take(height), self.width, height, path=path, text=empty)
+
+    def pictures(self, title, key, items, offset, scroll_action, empty="", w=92.0, cols=4):
+        """A block of its own: a row of pictures to click, as tall as a block, with their names. items: dicts text, path,
+        on, pick (action), disabled. Scrolls by offset, a picture at a time."""
+        scale = self.scale
+        if self.max_w is not None:
+            cols = max(1, min(cols, int((self.max_w - 26.0 + GAP) // (w + GAP))))
+        count = len(items)
+        scrolls = count > cols
+        offset = max(0, min(offset, count - cols)) if scrolls else 0
+        shown = max(1, min(cols, count))
+        self.block(title, max(200.0, shown * w + (shown - 1) * GAP + (26.0 if scrolls else 0.0)) if count else 200.0)
+        if not count:
+            self.text(empty)
+            return
+        bottom, height = self._take(TALL * scale), TALL * scale
+        for i, item in enumerate(items[offset:offset + cols]):
+            self.layout.add("thumb", f"{key}:pic:{offset + i}", i * (w + GAP) * scale, bottom, w * scale, height, item.get("pick"),
+                            text=item["text"], path=item["path"], on=item.get("on", False), disabled=item.get("disabled", False))
+        if scrolls:
+            x, row_height = self.width - 18.0 * scale, ROW * scale
+            for name, step, y in (("up", -1, bottom + height - row_height), ("down", 1, bottom)):
+                at_end = offset <= 0 if step < 0 else offset + cols >= count
+                self.layout.add("scroll", f"{key}:{name}", x, y, 18.0 * scale, row_height,
+                                None if at_end else (lambda step=step: scroll_action(max(-offset, step))), up=step < 0, disabled=at_end)
 
     def curve(self, curve, keys, now, rows=2, empty="", edit=None, key=None, lines=(), levels=(0.0, 0.5, 1.0)):
         """A drawn F-curve: curve points are (x, y) in 0..1, keys (x, y, is the current frame), now the playhead's x.
@@ -1789,6 +1814,19 @@ def _d_picture(painter, layout, item, hot, down):
     painter.image(texture, item.x + (item.w - side) / 2, item.y + (item.h - side) / 2, side, side)
 
 
+def _d_thumb(painter, layout, item, hot, down):
+    scale, state, on = layout.s, _state(item, hot, down), item.d["on"]
+    painter.box(item.x, item.y, item.w, item.h, 8.0 * scale, _fill(state) if state != "idle" else C["well"],
+                C["accent"] if on else C["line"], 2.0 * scale if on else 1.0)
+    texture, name_height = _texture(item.d["path"]), 24.0 * scale
+    side = min(item.w - 8.0 * scale, item.h - name_height - 6.0 * scale)
+    if texture is not None:
+        painter.image(texture, item.x + (item.w - side) / 2, item.y + name_height + 1.0 * scale, side, side)
+    size = 12.0 * scale
+    text = fit(item.d["text"], size, item.w - 12.0 * scale)
+    painter.text(round(item.x + (item.w - text_w(text, size)) * 0.5), round(item.y + 9.0 * scale), text, size, C["text"] if on or state != "idle" else C["soft"])
+
+
 def _d_row(painter, layout, item, hot, down):
     scale, state, on = layout.s, _state(item, hot, down), item.d["on"]
     eye_width = 30.0 * scale if item.d["eye"] else 0.0
@@ -1885,7 +1923,7 @@ def _d_step(painter, layout, item, hot, down):
 
 
 _DRAW = {"frame": _d_frame, "grip": _d_grip, "dock": _d_dock, "split": _d_split, "tab": _d_tab, "fold": _d_fold, "title": _d_title, "label": _d_label,
-         "text": _d_text, "led": _d_led, "button": _d_button, "tile": _d_tile, "limb": _d_limb, "curve": _d_curve, "picture": _d_picture,
+         "text": _d_text, "led": _d_led, "button": _d_button, "tile": _d_tile, "thumb": _d_thumb, "limb": _d_limb, "curve": _d_curve, "picture": _d_picture,
          "row": _d_row, "eye": _d_eye, "scroll": _d_scroll, "pair": _d_pair, "switch": _d_switch, "seg_bg": _d_seg_bg,
          "seg": _d_seg, "stepper": _d_stepper, "step": _d_step}   # the notch is drawn by its frame; move_head only clicks
 

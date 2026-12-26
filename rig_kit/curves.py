@@ -80,8 +80,9 @@ def split(fcurve, frame):
     before = next((key for key in reversed(keys) if key.co.x < frame), None)
     after = next((key for key in keys if key.co.x > frame), None)
     if before is None or after is None or before.interpolation != 'BEZIER':
+        shape = before.interpolation if before is not None else 'BEZIER'   # read first: a new key moves the others in memory
         key = fcurve.keyframe_points.insert(frame, fcurve.evaluate(frame), options={'FAST'})
-        key.interpolation = before.interpolation if before is not None else 'BEZIER'
+        key.interpolation = shape
         fcurve.update()
         return True
     p0, p3 = before.co.copy(), after.co.copy()

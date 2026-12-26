@@ -174,10 +174,11 @@ def unstep(obj, keep):
 
 def change_fps(scene, fps):
     """Another frame rate, the same timing: keys, markers, strips and the frame range all move."""
+    from . import layers   # (it needs this module first)
     ratio = fps / curves.scene_fps(scene)
     if abs(ratio - 1.0) < 1e-6:
         return
-    start = scene.frame_start
+    start, untouched = scene.frame_start, layers.untouched()
 
     def scaled(frame):
         return start + (frame - start) * ratio
@@ -194,6 +195,8 @@ def change_fps(scene, fps):
                 key.handle_left = (frame + left_offset * ratio, left_value)
                 key.handle_right = (frame + right_offset * ratio, right_value)
             fcurve.update()
+        layers.change_fps(action, scaled, ratio)
+    layers.shown_again(untouched)
     for marker in [*scene.timeline_markers] + [marker for action in bpy.data.actions for marker in action.pose_markers]:
         marker.frame = int(round(scaled(marker.frame)))
     for obj in scene.objects:
@@ -543,7 +546,7 @@ def _longer(change):
     hud.tag_redraw()
 
 
-KEYS_PAGES = (('SMOOTH', "Smooth"), ('TIMING', "Timing"), ('EASE', "Ease"), ('SECTION', "Section"), ('FLOW', "Flow"))
+KEYS_PAGES = (('SMOOTH', "Smooth"), ('TIMING', "Timing"), ('EASE', "Ease"), ('SECTION', "Section"), ('FLOW', "Flow"), ('DRAG', "Drag"))
 
 
 _AXES = "XYZW"
@@ -982,6 +985,10 @@ def build(builder, context):
     if wm.rigkit_keys_page == 'FLOW':
         from . import flow   # (it needs this module first)
         flow.build(builder, context)
+        return
+    if wm.rigkit_keys_page == 'DRAG':
+        from . import drag
+        drag.build(builder, context)
         return
     if wm.rigkit_keys_page == 'SECTION':
         first_frame, last_frame = section(obj, settings) if has_keys else (0, 0)
