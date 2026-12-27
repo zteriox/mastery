@@ -6075,6 +6075,30 @@ def _sample_sequence(seq, t, default):
     return default
 
 
+def _part_asset_refs(part_entries, own_only=False):
+    """(mesh ids, image ids) of these parts. own_only: without the maps of Roblox's own materials."""
+    from ..rig import textures
+
+    mesh_ids, texture_refs = [], []
+    for entry in part_entries:
+        if entry.get("mesh_id"):
+            mesh_ids.append(entry["mesh_id"])
+        for instance in textures._entry_texture_instances(entry):
+            if instance.get("texture"):
+                texture_refs.append(instance["texture"])
+        for surface in textures._entry_surface_appearances(entry):
+            for key in ("color_map", "normal_map", "roughness_map", "metalness_map"):
+                if surface.get(key):
+                    texture_refs.append(surface[key])
+        for ref in (entry.get("texture_id"), (entry.get("face_decal") or {}).get("texture")):
+            if ref:
+                texture_refs.append(ref)
+        texture_refs.extend(decal["texture"] for decal in (entry.get("decals") or ()) if decal.get("texture"))
+        if not own_only:
+            texture_refs.extend(textures.builtin_material_texture_refs(entry))
+    return mesh_ids, texture_refs
+
+
 def _stand_in_box(entry):
     """Mastery: (mesh data, entry) of a box as big as a part whose mesh could not be fetched, or None."""
     from ..rig.creation import _build_primitive_mesh_data
@@ -6088,12 +6112,24 @@ def _stand_in_box(entry):
     return (data, box) if data is not None else None
 
 
+def _in_the_way(box, part_entries):
+    """Whether the block of a part would hide another part: a hat round the head does, a sword in the hand doesn't."""
+    turn = cf_to_mat(box["part_cf"]).inverted()
+    half = [size / 2 for size in box["part_size"]]
+    for entry in part_entries:
+        if entry is not box and entry.get("part_cf") and not entry.get("rk_stand_in") and entry.get("name") != "HumanoidRootPart":
+            middle = turn @ cf_to_mat(entry["part_cf"]).to_translation()
+            if all(abs(middle[axis]) < half[axis] for axis in range(3)):
+                return True
+    return False
+
+
 def _stand_in_note(count):
     if not count:
         return ""
-    why = "Roblox only gives a mesh to its owner" if getattr(bpy.app, "online_access", True) \
-        else "Blender's Allow Online Access is off"
-    return " %d mesh%s came as %s: %s." % (count, "" if count == 1 else "es", "a box" if count == 1 else "boxes", why)
+    why = "Roblox refused them to Blender. Send rig to Blender in Studio's Mastery plugin gets the ones that are yours" \
+        if getattr(bpy.app, "online_access", True) else "Allow Online Access is off (Preferences, System)"
+    return " %d mesh%s came as %s: %s." % (count, "" if count == 1 else "es", "a block" if count == 1 else "blocks", why)
 
 
 def _create_rbx_decals(collection, part_entries):
@@ -7164,30 +7200,7 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
             shirt_template = locals().get("shirt_template")
             pants_template = locals().get("pants_template")
             face_ref = locals().get("face_ref")
-            for entry in part_aux:
-                if entry.get("mesh_id"):
-                    mesh_ids.append(entry["mesh_id"])
-                for ti in _textures_mod._entry_texture_instances(entry):
-                    if ti.get("texture"):
-                        texture_refs.append(ti["texture"])
-                for sa in _textures_mod._entry_surface_appearances(entry):
-                    for key in (
-                        "color_map", "normal_map", "roughness_map", "metalness_map"
-                    ):
-                        if sa.get(key):
-                            texture_refs.append(sa[key])
-                for ref in (
-                    entry.get("texture_id"),
-                    (entry.get("face_decal") or {}).get("texture"),
-                ):
-                    if ref:
-                        texture_refs.append(ref)
-                texture_refs.extend(
-                    decal.get("texture")
-                    for decal in (entry.get("decals") or ())
-                    if decal.get("texture")
-                )
-                texture_refs.extend(_textures_mod.builtin_material_texture_refs(entry))
+            mesh_ids, texture_refs = _part_asset_refs(part_aux)
             for ref in (shirt_template, pants_template, face_ref):
                 if ref:
                     texture_refs.append(ref)
@@ -7322,6 +7335,7 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
             if _is_hidden_primary_part(entry):
                 skipped.append(f"{part_name} (hidden primary part)")
                 continue
+            entry["_own_colour"] = not is_place
             batch_key = static_batch_key(entry)
             if batch_key is not None:
                 static_batches.setdefault(
@@ -7372,8 +7386,8 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
                 mesh_data = fetch_and_parse_filemesh(mesh_id, allow_local_paths=False)
             except Exception as exc:
                 print(f"[RbxmImport] Failed to fetch FileMesh for '{part_name}': {exc}")
-                # Mastery: Roblox only hands a mesh to its owner. The part comes
-                # in as a box of its size, so a custom rig still arrives whole.
+                # Mastery: a mesh neither Roblox nor Studio handed over. The part comes
+                # in as a block of its size, so a custom rig still arrives whole.
                 box = None if is_place else _stand_in_box(entry)
                 mesh_obj = create_sync_mesh(
                     part_collection_for_entry(entry), part_name, *box
@@ -7382,7 +7396,9 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
                     skipped.append(f"{part_name} ({exc})")
                     continue
                 mesh_obj["rk_stand_in"] = 1
-                stand_ins.append(mesh_obj)
+                mesh_obj["rk_part"], mesh_obj["rk_mesh"] = part_name, str(mesh_id)
+                entry["rk_stand_in"] = True
+                stand_ins.append((mesh_obj, entry))
                 built += 1
                 built_objs.append(mesh_obj)
                 continue
@@ -7613,9 +7629,10 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
             )
             return "FINISHED"
 
-        if stand_ins and len(stand_ins) < len(built_objs):
-            for box in stand_ins:   # extras on a body that did come: see through them
+        for box, entry in stand_ins:   # an invisible one, or one round a part that did come: see through it
+            if float(entry.get("transparency") or 0.0) >= 1.0 or _in_the_way(entry, part_aux):
                 box.display_type = "WIRE"
+                box.hide_render = True
         self.stand_ins += len(stand_ins)
 
         if import_decals:

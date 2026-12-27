@@ -16,17 +16,22 @@ type Tri = { Corner }
 type Mesh = { P: { [any]: Vector3 }, N: { [any]: Vector3 }, U: { [any]: Vector2 }, C: { [any]: Color3 }, A: { [any]: number }, tris: { Tri } }
 export type Cut = { limb: string, tris: { Tri } }
 
+-- Who uploaded a mesh. nil: Roblox doesn't say
+function Split.ownerOf(content: string): string?
+	local ok, owner = pcall(function()
+		local id = tonumber(string.match(content, "%d+")) :: number
+		local creator = (game:GetService("MarketplaceService") :: any):GetProductInfoAsync(id).Creator
+		return (if creator.CreatorType == "Group" then "the group " else "@") .. creator.Name
+	end)
+	return if ok then owner else nil
+end
+
 -- Why a mesh can't be read: whose it is, as Roblox opens a mesh only for its owner and who they share it with.
 function Split.refused(part: MeshPart, problem: string): string
 	if not string.find(problem, "permission") then
 		return part.Name .. ": Roblox didn't open its mesh (" .. problem .. ")."
 	end
-	local ok, owner = pcall(function()
-		local id = tonumber(string.match(part.MeshId, "%d+")) :: number
-		local creator = (game:GetService("MarketplaceService") :: any):GetProductInfoAsync(id).Creator
-		return (if creator.CreatorType == "Group" then "the group " else "@") .. creator.Name
-	end)
-	return part.Name .. " was uploaded by " .. (if ok then owner else "another account") .. ", and Roblox lets only them change it. "
+	return part.Name .. " was uploaded by " .. (Split.ownerOf(part.MeshId) or "another account") .. ", and Roblox lets only them change it. "
 		.. "Ask them to share the mesh with you, or split their Blender file (Mastery: Roblox, Rig page) and import it yourself."
 end
 

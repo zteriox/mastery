@@ -1314,6 +1314,7 @@ local connect: (boolean?) -> () -- set below
 
 -- Build this rig's armature in Blender, over the Studio link. The copy is moved, never the rig in the place.
 local function sendRig(model: Model)
+	local RigSend = require(script.RigSend) -- (the main script is short of locals)
 	if not conn.connected then
 		connect()
 		if not conn.connected then
@@ -1343,23 +1344,24 @@ local function sendRig(model: Model)
 		say("Could not read the rig: " .. tostring(bytes), true)
 		return
 	end
+	-- Roblox gives Blender few of the newer meshes, as it asks without an account. Studio opens the ones that are yours.
+	RigSend.send(conn, bytes, function(done, all)
+		say(string.format("Sending %s to Blender… mesh or image %d of %d", model.Name, done, all))
+	end)
 	local sent, result = conn:sendRig(model.Name, bytes)
 	if not sent then
 		say("Blender did not take it: " .. tostring(result), true)
 		return
 	end
 	if not result.armature then
-		say("Blender imported " .. model.Name .. ", but it has no joints, so there is no armature.", true)
+		say("Blender imported " .. model.Name .. ", but it has no joints, so there is no armature." .. RigSend.lockedNote(result), true)
 		return
 	end
 	conn:connect()
 	state.armature = result.armature
 	save("Armature", result.armature)
 	setArmatureText(result.armature)
-	local boxes = tonumber(result.boxes) or 0
-	local why = if result.online == false then "Allow Online Access is off in Blender" else "Roblox only gives a mesh to its owner"
-	say(string.format("%s is in Blender as %s (%d bones), picked in Sync.%s", model.Name, result.armature, result.bones,
-		if boxes > 0 then string.format(" %d of its meshes came as boxes: %s. The animation is not affected.", boxes, why) else ""))
+	say(string.format("%s is in Blender as %s (%d bones), picked in Sync.%s", model.Name, result.armature, result.bones, RigSend.lockedNote(result)))
 end
 
 UI.button(blenderSec, "Send rig to Blender", function()

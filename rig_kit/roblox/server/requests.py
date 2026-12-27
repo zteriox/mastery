@@ -914,8 +914,9 @@ def take_outbox(rig=True):
 
 def import_rig_bytes(name, data):
     """Mastery: import a rig Studio sent (its .rbxm bytes) with the .rbxm importer, and make its armature the one
-    Studio talks to. Runs on the main thread (the server is served from a timer). -> {"armature", "bones", "boxes"}
-    boxes: meshes Roblox would not hand over"""
+    Studio talks to. Runs on the main thread (the server is served from a timer).
+    -> {"armature", "bones", "boxes", "locked"}
+    boxes: how many parts are blocks, as nobody handed their mesh over; locked: which, [{"name", "mesh"}]"""
     import os
     import re
     import shutil
@@ -938,20 +939,21 @@ def import_rig_bytes(name, data):
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     new = [ob for ob in bpy.data.objects if ob.name not in before and ob.type == "ARMATURE"]
-    boxes = sum(1 for ob in bpy.data.objects if ob.name not in before and ob.get("rk_stand_in"))
+    locked = [{"name": ob["rk_part"], "mesh": ob["rk_mesh"]} for ob in bpy.data.objects
+              if ob.name not in before and ob.get("rk_stand_in")]
+    boxes, online = len(locked), bool(getattr(bpy.app, "online_access", True))
     if "FINISHED" not in result:
         raise RuntimeError("Blender could not import " + name)
     utils.invalidate_armature_cache()
     if not new:
-        return {"armature": None, "bones": 0, "boxes": boxes}
+        return {"armature": None, "bones": 0, "boxes": boxes, "locked": locked, "online": online}
     settings = getattr(bpy.context.scene, "rbx_anim_settings", None)
     if settings is not None:
         try:
             settings.rbx_anim_armature = new[0].name
         except (TypeError, ValueError):
             pass
-    return {"armature": new[0].name, "bones": len(new[0].data.bones), "boxes": boxes,
-            "online": bool(getattr(bpy.app, "online_access", True))}
+    return {"armature": new[0].name, "bones": len(new[0].data.bones), "boxes": boxes, "locked": locked, "online": online}
 
 
 def execute_get_bone_rest(task_id, armature_name):

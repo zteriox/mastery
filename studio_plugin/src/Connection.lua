@@ -119,7 +119,18 @@ function Connection:send(armature: string, animation: any): (boolean, string?)
 	return true, if read and type(answer) == "table" and type(answer.note) == "string" then answer.note else nil
 end
 
--- Send a rig: bytes is its .rbxm. -> { armature, bones } as Blender named it.
+-- Before a rig: which of its meshes and images Roblox won't give Blender. nil: it can't say (an older Mastery).
+function Connection:missing(bytes: string): { meshes: { string }, images: { string } }?
+	local ok, body = request(self, "POST", "/rig_missing", bytes)
+	return if ok then HttpService:JSONDecode(body) else nil
+end
+
+-- One of those, as RigSend.lua read it. kind: "mesh" | "image"
+function Connection:sendPiece(kind: string, id: string, bytes: string): boolean
+	return (request(self, "POST", "/rig_piece?kind=" .. kind .. "&id=" .. HttpService:UrlEncode(id), bytes))
+end
+
+-- Send a rig: bytes is its .rbxm. -> { armature, bones, boxes, locked } as Blender named it.
 function Connection:sendRig(name: string, bytes: string): (boolean, any)
 	local ok, body = request(self, "POST", "/import_rig?name=" .. HttpService:UrlEncode(name), bytes)
 	if not ok then

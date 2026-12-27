@@ -78,7 +78,7 @@ No connection? **Copy to clipboard** and **Save .rbxanim** get the animation acr
 | **Library** | Saves clips to paste on other rigs. On a rig with other bones (a custom character, a creature, R15 from R6) it matches them up, and you can change any match. Saves whole rigs to add to any scene, and plays reference videos at real speed. |
 | **Check** | Plays an animation on R6, R15 or a custom rig and lists what looks off: elbows, knees and wrists bent the wrong way, a wrung back, arms in the body, sliding feet, jolts, a loop that hitches. Click one to go to the frame, with the right control selected. |
 | **Events** | Puts a name on a frame, like "hit". It arrives in Roblox as an animation event your scripts can listen to. |
-| **Roblox** | Brings rigs in, custom ones too (a mesh Roblox won't hand over comes as a box, so you can still animate), sends one animation or every clip out, and links to Studio. **Split left / right** cuts sleeves or trousers made in one mesh, so each arm and leg can move its own. |
+| **Roblox** | Brings rigs in, custom ones too (**Send rig to Blender** in Studio brings your own meshes and textures along; one that belongs to someone else comes as a block, so you can still animate), sends one animation or every clip out, and links to Studio. **Split left / right** cuts sleeves or trousers made in one mesh, so each arm and leg can move its own. |
 
 Tools for the same job share a tile, with pages at the top of the card. Every tool can have a shortcut, set in the **Mastery** tab of the N sidebar.
 

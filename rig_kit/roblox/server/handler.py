@@ -343,6 +343,29 @@ class AnimationHandler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 self.send_detailed_error(400, str(e))
 
+        elif self.path.startswith(("/rig_missing", "/rig_piece")):
+            # Mastery: before a rig: which of its meshes and images Roblox won't give Blender, then those, read by Studio
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                from ..rig import studio_pieces
+
+                data = self.rfile.read(int(self.headers["Content-Length"]))
+                if self.path.startswith("/rig_missing"):
+                    answer = studio_pieces.missing(data)
+                else:
+                    answer = studio_pieces.take(query["kind"][0], query["id"][0], data) or {}
+                body = json.dumps(answer).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except ConnectionError:
+                pass
+            except Exception as e:
+                traceback.print_exc()
+                self.send_detailed_error(400, str(e))
+
         elif self.path.startswith("/import_rig"):
             # Mastery: a rig sent from Studio, as the bytes of its .rbxm
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)

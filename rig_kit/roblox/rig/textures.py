@@ -43,6 +43,7 @@ _IMAGE_PREFETCH_FAILURES: dict = {}
 # finalize-time retry pass gives them one more shot per import.
 _PREFETCH_FAILURE_TTL_SECONDS = 120.0
 _PREFETCH_FAILED_REFS: set = set()
+_THUMBNAILS: set = set()   # Mastery: images that are only the small public picture
 _PART_MATERIAL_CACHE: dict = {}
 _OBJECT_TINT_BUILTIN_CACHE: dict = {}
 _DEFER_TEXTURE_IMAGES = 0
@@ -327,6 +328,7 @@ def release_import_byte_cache() -> None:
     _PAYLOAD_IMAGE_CACHE.clear()
     _IMAGE_PREFETCH_FAILURES.clear()
     _PREFETCH_FAILED_REFS.clear()
+    _THUMBNAILS.clear()
 
 
 def _thumbnail_location(payload: bytes) -> Optional[str]:
@@ -455,6 +457,7 @@ def _fetch_image_bytes(
                     trim_mesh_header=False,
                 )
                 record("cdn", started)
+                _THUMBNAILS.add(asset_key)
                 print(f"[RbxTexture] using thumbnail fallback for asset {asset_id}")
         except Exception as exc:
             print(f"[RbxTexture] thumbnail fallback for asset {asset_id} failed: {exc}")
@@ -1028,6 +1031,7 @@ def _part_material_cache_key(entry: dict):
             (sa or {}).get("color_map") for sa in _entry_surface_appearances(entry)
         )
         and not entry.get("texture_id")
+        and not entry.get("_own_colour")   # Mastery: a rig's part; solid view shows the material's colour, not the attribute
     ):
         color = ()
     return (
