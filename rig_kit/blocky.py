@@ -6,12 +6,14 @@ rounded edge out to the mesh's own bounding box: the flat faces stay exactly whe
 fold into sharp edges, and the part keeps its size and place to the last digit (a Cast modifier pulls towards the
 object's origin, which on Roblox rigs is the rig's centre, not the part's: it shrank and moved them). Roblox's R6 part
 meshes are boxes with a 0.065-stud bevel; EDGE (a share of the part's thinnest side) reaches past that and stays well
-inside the part. Turning the look off takes the modifier off again. The head keeps its shape (its face), and hair, hats and other accessories don't change. Exports leave the
+inside the part. The folded bevels are left out and the flat sides shade flat: with the round part's normals they went
+dark towards one side, with streaks in the shadow. Turning the look off takes the modifier off again. The head keeps its shape (its face), and hair, hats and other accessories don't change. Exports leave the
 modifier out: what goes to Roblox is the rig as it is.
 """
 import re
 
 import bpy
+from bpy.app.handlers import persistent
 
 from . import body, controls
 
@@ -63,16 +65,18 @@ def is_on(obj, scene=None):
 
 
 def _sharpen_group():
-    """position -> on each axis, the box's side when within the Edge input of it, else where it was."""
+    """position -> on each axis, the box's side when within the Edge input of it, else where it was; the sides shade flat."""
     group = bpy.data.node_groups.get(SHARPEN)
-    if group is not None:
+    if group is None:
+        group = bpy.data.node_groups.new(SHARPEN, 'GeometryNodeTree')
+        group.interface.new_socket("Geometry", in_out='INPUT', socket_type='NodeSocketGeometry')
+        edge_socket = group.interface.new_socket("Edge", in_out='INPUT', socket_type='NodeSocketFloat')
+        edge_socket.min_value, edge_socket.default_value = 0.0, 0.1
+        group.interface.new_socket("Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    elif group.library is not None or any(node.bl_idname == 'GeometryNodeDeleteGeometry' for node in group.nodes):
         return group
-    group = bpy.data.node_groups.new(SHARPEN, 'GeometryNodeTree')
-    group.interface.new_socket("Geometry", in_out='INPUT', socket_type='NodeSocketGeometry')
-    edge_socket = group.interface.new_socket("Edge", in_out='INPUT', socket_type='NodeSocketFloat')
-    edge_socket.min_value, edge_socket.default_value = 0.0, 0.1
-    group.interface.new_socket("Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
     nodes, links = group.nodes, group.links
+    nodes.clear()   # (one made before 0.23.1 kept the round part's shading: built again in place, its modifiers stay)
     given, result = nodes.new('NodeGroupInput'), nodes.new('NodeGroupOutput')
     bounds, position = nodes.new('GeometryNodeBoundBox'), nodes.new('GeometryNodeInputPosition')
     links.new(given.outputs["Geometry"], bounds.inputs["Geometry"])
@@ -103,10 +107,51 @@ def _sharpen_group():
         links.new(is_high.outputs[0], to_high.inputs["Switch"]); links.new(to_low.outputs[0], to_high.inputs["False"]); links.new(high, to_high.inputs["True"])
         links.new(to_high.outputs[0], joined.inputs[axis])
     moved = nodes.new('GeometryNodeSetPosition')
-    links.new(given.outputs["Geometry"], moved.inputs["Geometry"])
     links.new(joined.outputs[0], moved.inputs["Position"])
-    links.new(moved.outputs["Geometry"], result.inputs["Geometry"])
+    links.new(given.outputs["Geometry"], moved.inputs["Geometry"])
+    # the bevels folded to nothing: out, or they tilt the shading of the sides (the points stay)
+    area, speck, gone = nodes.new('GeometryNodeInputMeshFaceArea'), node('ShaderNodeMath', operation='MULTIPLY'), node(
+        'FunctionNodeCompare', data_type='FLOAT', operation='LESS_THAN')
+    links.new(given.outputs["Edge"], speck.inputs[0]); links.new(given.outputs["Edge"], speck.inputs[1])
+    tiny = node('ShaderNodeMath', operation='MULTIPLY')
+    links.new(speck.outputs[0], tiny.inputs[0]); tiny.inputs[1].default_value = 1e-3
+    links.new(area.outputs["Area"], gone.inputs[0]); links.new(tiny.outputs[0], gone.inputs[1])
+    folded = node('GeometryNodeDeleteGeometry', domain='FACE', mode='ONLY_FACE')
+    links.new(moved.outputs["Geometry"], folded.inputs["Geometry"]); links.new(gone.outputs[0], folded.inputs["Selection"])
+    # a face square to an axis is a side of the box
+    size, axes = node('ShaderNodeVectorMath', operation='ABSOLUTE'), nodes.new('ShaderNodeSeparateXYZ')
+    normal = nodes.new('GeometryNodeInputNormal')
+    flat = normal.outputs.get("True Normal") or normal.outputs["Normal"]
+    links.new(flat, size.inputs[0]); links.new(size.outputs[0], axes.inputs[0])
+    most, more = node('ShaderNodeMath', operation='MAXIMUM'), node('ShaderNodeMath', operation='MAXIMUM')
+    links.new(axes.outputs[0], more.inputs[0]); links.new(axes.outputs[1], more.inputs[1])
+    links.new(more.outputs[0], most.inputs[0]); links.new(axes.outputs[2], most.inputs[1])
+    side = node('FunctionNodeCompare', data_type='FLOAT', operation='GREATER_THAN')
+    links.new(most.outputs[0], side.inputs[0]); side.inputs[1].default_value = 0.9999
+    if not hasattr(bpy.types, "GeometryNodeSetMeshNormal"):   # Blender before 4.5
+        shaded = nodes.new('GeometryNodeSetShadeSmooth')
+        links.new(folded.outputs["Geometry"], shaded.inputs["Geometry"]); links.new(side.outputs[0], shaded.inputs["Selection"])
+        shaded.inputs["Shade Smooth"].default_value = False
+        links.new(shaded.outputs["Geometry"], result.inputs["Geometry"])
+        return group
+    kept = node('GeometryNodeCaptureAttribute', domain='CORNER')   # the part's own shading, for what isn't a flat side
+    kept.capture_items.new('VECTOR', "Normal")
+    links.new(given.outputs["Geometry"], kept.inputs["Geometry"]); links.new(normal.outputs["Normal"], kept.inputs["Normal"])
+    links.new(kept.outputs["Geometry"], moved.inputs["Geometry"])
+    shade = node('GeometryNodeSwitch', input_type='VECTOR')
+    links.new(side.outputs[0], shade.inputs["Switch"])
+    links.new(kept.outputs["Normal"], shade.inputs["False"]); links.new(flat, shade.inputs["True"])
+    shaded = node('GeometryNodeSetMeshNormal', mode='FREE', domain='CORNER')
+    links.new(folded.outputs["Geometry"], shaded.inputs["Mesh"]); links.new(shade.outputs[0], shaded.inputs["Custom Normal"])
+    links.new(shaded.outputs["Mesh"], result.inputs["Geometry"])
     return group
+
+
+@persistent
+def _shade_old_ones(*_args):
+    """A file with the look on from before 0.23.1 gets the flat shading as it opens."""
+    if SHARPEN in bpy.data.node_groups:
+        _sharpen_group()
 
 
 def blocky_on(obj, context):
@@ -171,8 +216,13 @@ CLASSES = (RIGKIT_OT_blocky,)
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
+    if _shade_old_ones not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_shade_old_ones)
+    bpy.app.timers.register(_shade_old_ones, first_interval=0.0)   # the file that is open now
 
 
 def unregister():
+    if _shade_old_ones in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_shade_old_ones)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
