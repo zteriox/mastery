@@ -4,6 +4,8 @@
 -- it opens what is yours or shared with you, and nothing else. Blender's side: rig_kit/roblox/rig/studio_pieces.py
 
 local AssetService = game:GetService("AssetService")
+local ContentProvider = game:GetService("ContentProvider")
+local Selection = game:GetService("Selection")
 
 local Split = require(script.Parent.Split)
 
@@ -128,12 +130,20 @@ function RigSend.image(id: string): string
 	return buffer.tostring(out)
 end
 
+-- The number of an asset, however its address is written
+local function numberOf(id: string): string
+	return string.match(id, "%d+") or id
+end
+
 -- Hand Blender what it can't get of a rig (its .rbxm bytes). One that can't be read or sent is left out: Blender puts a
--- block there. progress: told before each one. -> how many it took
-function RigSend.send(conn: any, bytes: string, progress: ((number, number) -> ())?): number
-	local missing = conn:missing(bytes)
+-- block there. progress: told before each one. -> how many it took, and why not the others: { [asset number]: reason }
+-- (under "all" when Blender didn't say what it misses)
+function RigSend.send(conn: any, bytes: string, progress: ((number, number) -> ())?): (number, { [string]: string })
+	local problems: { [string]: string } = {}
+	local missing, silent = conn:missing(bytes)
 	if not missing then
-		return 0
+		problems.all = "Blender didn't say what it needs (" .. tostring(silent) .. ")"
+		return 0, problems
 	end
 	local jobs = {}
 	for _, id in ipairs(missing.meshes) do
@@ -148,15 +158,22 @@ function RigSend.send(conn: any, bytes: string, progress: ((number, number) -> (
 			progress(index, #jobs)
 		end
 		local ok, piece = pcall(if job[1] == "mesh" then RigSend.mesh else RigSend.image, job[2])
-		if ok and conn:sendPiece(job[1], job[2], piece) then
+		local sent, problem = false, tostring(piece)
+		if ok then
+			sent, problem = conn:sendPiece(job[1], job[2], piece)
+		end
+		if sent then
 			took += 1
+		else
+			problems[numberOf(job[2])] = tostring(problem)
+			warn(string.format("Mastery: the %s %s didn't go to Blender: %s", job[1], job[2], tostring(problem)))
 		end
 	end
-	return took
+	return took, problems
 end
 
--- What to say about the parts Blender has as blocks: which, whose they are, and what helps. "" when there are none
-function RigSend.lockedNote(result: any): string
+-- What to say about the parts Blender has as blocks: which, why (send's problems), and what helps. "" when there are none
+function RigSend.lockedNote(result: any, problems: { [string]: string }?): string
 	local locked = result.locked
 	if type(locked) ~= "table" then -- an older Mastery only counts them
 		return if (tonumber(result.boxes) or 0) > 0 then string.format(" %d parts came as boxes: update Mastery in Blender and send it again.", result.boxes) else ""
@@ -165,11 +182,18 @@ function RigSend.lockedNote(result: any): string
 	end
 	local names, owners = {}, {}
 	local asked: { [string]: boolean } = {}
+	local hidden, other = 0, problems and problems.all
 	for index, part in ipairs(locked) do
 		if index <= 3 then
 			table.insert(names, part.name)
 		end
-		if not asked[part.mesh] and #owners < 2 then
+		if part.hidden then
+			hidden += 1
+		end
+		local why = problems and problems[numberOf(part.mesh)]
+		if why and not string.find(why, "permission") then -- not about whose it is
+			other = other or why
+		elseif not asked[part.mesh] and #owners < 2 then
 			asked[part.mesh] = true
 			local owner = Split.ownerOf(part.mesh)
 			if owner and not table.find(owners, owner) then
@@ -178,12 +202,140 @@ function RigSend.lockedNote(result: any): string
 		end
 	end
 	local which = table.concat(names, ", ") .. (if #locked > 3 then string.format(" and %d more", #locked - 3) else "")
-	local came = which .. (if #locked == 1 then " came as a block: " else " came as blocks: ")
+	local kind = if hidden == 0 then "" elseif hidden == #locked then "hidden " else "(partly hidden) "
+	local came = which .. (if #locked == 1 then " came as a " .. kind .. "block: " else " came as " .. kind .. "blocks: ")
 	if result.online == false then
 		return " " .. came .. "turn on Allow Online Access in Blender (Preferences, System) and send it again."
+	elseif other then
+		return " " .. came .. "Studio couldn't hand it over (" .. string.sub(other, 1, 160) .. "). Press Get missing parts."
 	end
 	return " " .. came .. (if #owners > 0 then "uploaded by " .. table.concat(owners, " and ") .. ", and " else "")
-		.. "Roblox won't open the mesh for you. If they share it with you, send the rig again."
+		.. "Roblox won't open the mesh for you. Press Get missing parts."
+end
+
+-- The same parts through Studio's own Export Selection, which writes an .obj with their textures. Blender's side:
+-- rig_kit/missing_parts.py. What Studio won't export stays a block; nothing here gets round that.
+
+local EXPORT = "MasteryMissingParts"
+local fetching = 0 -- bumps, so an earlier fetch stops
+
+local function meshOf(part: BasePart): (string, string)
+	local special = part:FindFirstChildWhichIsA("SpecialMesh")
+	if special and special.MeshId ~= "" then
+		return special.MeshId, special.TextureId
+	elseif part:IsA("MeshPart") then
+		return part.MeshId, part.TextureID
+	end
+	return "", ""
+end
+
+-- Copies of the parts Blender misses, each at the middle of the world, named after its block and with a colour of its
+-- own: Studio gives parts of one colour the texture of the first. Nearly see-through: Studio leaves out what can't be
+-- seen at all, and writes no mesh that isn't in the Workspace.
+function RigSend.copies(model: Model, locked: { any }): (Folder, number)
+	local folder = Instance.new("Folder")
+	folder.Name = EXPORT
+	folder.Archivable = false -- never saved with the place
+	local made: { [string]: boolean }, colours: { [string]: boolean }, count = {}, {}, 0
+	local parts = {}
+	for _, part in ipairs(model:GetDescendants()) do
+		if part:IsA("BasePart") then
+			local mesh, texture = meshOf(part)
+			if mesh ~= "" then
+				local name = if part.Parent and part.Parent:IsA("Accessory") then part.Parent.Name else part.Name
+				table.insert(parts, { part = part, name = name, mesh = numberOf(mesh), texture = numberOf(texture) })
+			end
+		end
+	end
+	for _, want in ipairs(locked) do
+		for _, have in ipairs(parts) do
+			if want.key and not made[want.key] and have.name == want.name and have.mesh == numberOf(want.mesh)
+				and have.texture == numberOf(want.texture or "") then
+				made[want.key] = true
+				local copy = have.part:Clone()
+				for _, child in ipairs(copy:GetChildren()) do
+					if not (child:IsA("SpecialMesh") or child:IsA("SurfaceAppearance")) then
+						child:Destroy()
+					end
+				end
+				copy.Name = "Mastery" .. want.key .. "x"
+				copy.CFrame = CFrame.identity
+				copy.Anchored, copy.CanCollide, copy.CanQuery, copy.CanTouch = true, false, false, false
+				copy.Transparency, copy.LocalTransparencyModifier = 0, 0.98
+				local r, g, b = math.round(copy.Color.R * 255), math.round(copy.Color.G * 255), math.round(copy.Color.B * 255)
+				local step = if b > 127 then -1 else 1
+				while colours[r .. " " .. g .. " " .. b] do
+					b += step
+				end
+				colours[r .. " " .. g .. " " .. b] = true
+				copy.Color = Color3.fromRGB(r, g, b)
+				copy.Parent = folder
+				count += 1
+			end
+		end
+	end
+	return folder, count
+end
+
+-- Export them and wait for Blender to have them. say: the dock's line. -> did they come?
+function RigSend.fetch(conn: any, model: Model, locked: { any }, say: (string, boolean?) -> ()): boolean
+	fetching += 1
+	local mine = fetching
+	if not conn:partsWatch() then
+		say("Blender can't take them: is it open, with this version of Mastery?", true)
+		return false
+	end
+	local folder, count = RigSend.copies(model, locked)
+	if count == 0 then
+		folder:Destroy()
+		say("Those parts aren't on " .. model.Name .. " any more. Send the rig again.", true)
+		return false
+	end
+	local old = workspace:FindFirstChild(EXPORT)
+	if old then
+		old:Destroy()
+	end
+	folder.Parent = workspace
+	local before = Selection:Get()
+	local came, problem = false, nil :: string?
+	local ok, why = pcall(function()
+		ContentProvider:PreloadAsync(folder:GetDescendants())
+		Selection:Set({ folder })
+		local exporter: any = (PluginManager :: any)()
+		exporter:ExportSelection("")
+	end)
+	if ok then
+		say("Type any name and press Save. Keep it in Documents, Desktop or Downloads: Blender finds it there. No window? Restart Studio and try again.")
+		while mine == fetching do
+			task.wait(1)
+			local state = conn:partsState()
+			if not state then
+				problem = "Blender stopped answering."
+				break
+			elseif #state.names > 0 then
+				came = true
+				break
+			elseif state.problem ~= "" then
+				problem = "Blender couldn't use it: " .. state.problem .. "."
+				break
+			elseif not state.waiting then
+				problem = "Blender didn't see the file. In Blender: Mastery › Roblox › Rig › Pick the saved .obj."
+				break
+			end
+		end
+	else
+		problem = "Studio didn't export them: " .. tostring(why)
+	end
+	folder:Destroy()
+	if mine == fetching then
+		Selection:Set(before)
+		if came then
+			say("The missing parts are on the rig in Blender. They belong to who made them: animate with them, don't upload them.")
+		elseif problem then
+			say(problem, true)
+		end
+	end
+	return came
 end
 
 return RigSend

@@ -131,6 +131,8 @@ def _build_rig(builder, context, disabled):
         ("rbx:import_rbxm", "Import .rbxm", ("op", "object.rbxanims_import_rbxm", {}), {"style": "primary"}),
         ("rbx:genrig", "Build rig", ("op", "object.rbxanims_genrig", {}), {} if _can("object.rbxanims_genrig") else disabled),
     ])
+    from . import missing_parts
+    missing_parts.build(builder)
     builder.block("Plain rig", 100.0)
     builder.buttons([("rbx:new_r6", "New R6", ("op", "rig_kit.new_rig", {"kind": 'R6'}), {}),
                ("rbx:new_r15", "New R15", ("op", "rig_kit.new_rig", {"kind": 'R15'}), {})])

@@ -916,7 +916,8 @@ def import_rig_bytes(name, data):
     """Mastery: import a rig Studio sent (its .rbxm bytes) with the .rbxm importer, and make its armature the one
     Studio talks to. Runs on the main thread (the server is served from a timer).
     -> {"armature", "bones", "boxes", "locked"}
-    boxes: how many parts are blocks, as nobody handed their mesh over; locked: which, [{"name", "mesh"}]"""
+    boxes: how many parts are blocks, as nobody handed their mesh over; locked: which, [{"name", "mesh", "texture", "key", "hidden"}]
+    (key: its name in the file missing_parts.py takes)"""
     import os
     import re
     import shutil
@@ -939,7 +940,8 @@ def import_rig_bytes(name, data):
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     new = [ob for ob in bpy.data.objects if ob.name not in before and ob.type == "ARMATURE"]
-    locked = [{"name": ob["rk_part"], "mesh": ob["rk_mesh"]} for ob in bpy.data.objects
+    locked = [{"name": ob["rk_part"], "mesh": ob["rk_mesh"], "texture": ob["rk_texture"], "key": ob["rk_key"],
+               "hidden": ob.hide_get()} for ob in bpy.data.objects
               if ob.name not in before and ob.get("rk_stand_in")]
     boxes, online = len(locked), bool(getattr(bpy.app, "online_access", True))
     if "FINISHED" not in result:

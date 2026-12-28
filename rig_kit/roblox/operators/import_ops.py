@@ -9,6 +9,7 @@ import os
 import re
 import math
 import time
+import zlib
 import bpy
 from collections import deque
 from mathutils import Matrix, Vector
@@ -6129,7 +6130,8 @@ def _stand_in_note(count):
         return ""
     why = "Roblox refused them to Blender. Send rig to Blender in Studio's Mastery plugin gets the ones that are yours" \
         if getattr(bpy.app, "online_access", True) else "Allow Online Access is off (Preferences, System)"
-    return " %d mesh%s came as %s: %s." % (count, "" if count == 1 else "es", "a block" if count == 1 else "blocks", why)
+    return " %d mesh%s came as %s (hidden where it would cover the rig): %s." % (
+        count, "" if count == 1 else "es", "a block" if count == 1 else "blocks", why)
 
 
 def _create_rbx_decals(collection, part_entries):
@@ -7395,9 +7397,14 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
                 if mesh_obj is None:
                     skipped.append(f"{part_name} ({exc})")
                     continue
-                mesh_obj["rk_stand_in"] = 1
-                mesh_obj["rk_part"], mesh_obj["rk_mesh"] = part_name, str(mesh_id)
                 entry["rk_stand_in"] = True
+                clear = float(entry.get("transparency") or 0.0)
+                if clear < 1.0:   # (nobody misses an invisible one). What missing_parts.py needs to put its mesh there:
+                    texture = str(entry.get("texture_id") or "")
+                    mesh_obj["rk_stand_in"] = 1
+                    mesh_obj["rk_part"], mesh_obj["rk_mesh"], mesh_obj["rk_texture"] = part_name, str(mesh_id), texture
+                    mesh_obj["rk_key"] = "%08x" % zlib.crc32("|".join((part_name, str(mesh_id), texture)).encode("utf-8"))
+                    mesh_obj["rk_size"], mesh_obj["rk_clear"] = [float(size) for size in entry["part_size"]], clear
                 stand_ins.append((mesh_obj, entry))
                 built += 1
                 built_objs.append(mesh_obj)
@@ -7629,11 +7636,7 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
             )
             return "FINISHED"
 
-        for box, entry in stand_ins:   # an invisible one, or one round a part that did come: see through it
-            if float(entry.get("transparency") or 0.0) >= 1.0 or _in_the_way(entry, part_aux):
-                box.display_type = "WIRE"
-                box.hide_render = True
-        self.stand_ins += len(stand_ins)
+        self.stand_ins += sum(1 for box, _entry in stand_ins if box.get("rk_stand_in"))
 
         if import_decals:
             by_collection = {}   # (a file with several rigs has no Parts collection of its own)
@@ -7661,6 +7664,11 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
                 create_rig("CONNECT", meta_obj.name)
         except Exception as exc:
             self.report({"WARNING"}, f"'{rig_name}': geometry imported, but rig generation failed: {exc}")
+
+        for box, entry in stand_ins:   # a cape, a belt, one round a part that did come, an invisible one: hidden, Alt H shows it
+            if entry.get("worn") or float(entry.get("transparency") or 0.0) >= 1.0 or _in_the_way(entry, part_aux):
+                box.hide_set(True)
+                box.hide_render = True
 
         print(f"[RbxmImport] Imported '{rig_name}' ({built} meshes built).")
         return "FINISHED"

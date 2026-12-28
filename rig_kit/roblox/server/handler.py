@@ -145,6 +145,18 @@ class AnimationHandler(http.server.BaseHTTPRequestHandler):
 
             return
 
+        elif self.path in ("/parts_watch", "/parts_state"):
+            # Mastery: Studio saves the missing parts of a rig to a file: look for it, and how that went
+            from ... import missing_parts
+
+            answer = missing_parts.watch() if self.path == "/parts_watch" else missing_parts.state()
+            body = json.dumps(answer).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         elif self.path == "/rigkit_outbox":
             # Mastery: what Blender's Save to Studio / Send joints buttons queued
             from .requests import take_outbox

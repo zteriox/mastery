@@ -1899,10 +1899,12 @@ def rbxm_to_part_aux(data: Optional[bytes] = None, *, instances=None, roots=None
         # parent Accessory name instead so duplicate-named parts get unique,
         # meaningful names (e.g. "White Bunny Ears" instead of "Handle").
         obj_name = inst.name
+        worn = False
         if inst.parent is not None:
             parent_inst = instances.get(inst.parent)
             if parent_inst is not None and parent_inst.class_name == "Accessory":
                 obj_name = parent_inst.name
+                worn = True
         entry = {
             "idx": counter,
             "inst_ref": inst.referent,
@@ -1915,6 +1917,7 @@ def rbxm_to_part_aux(data: Optional[bytes] = None, *, instances=None, roots=None
             "vol_fp": _volume(size),
             "part_size": size,
             "part_cf": part_cf,
+            "worn": worn,   # Mastery: a cape, a belt; not a sword in a Tool or a Model
         }
         if inst.referent in primary_part_refs:
             entry["is_primary_part"] = True

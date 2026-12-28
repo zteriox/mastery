@@ -13,7 +13,7 @@ Everyone whose work is in here, and where: credits.py.
 bl_info = {
     "name": "Mastery",
     "author": "zter",
-    "version": (0, 23, 2),
+    "version": (0, 23, 3),
     "blender": (5, 0, 0),
     "location": "3D Viewport > HUD (bottom), Sidebar > Mastery",
     "description": "Animation tools for Roblox rigs in one HUD: FK / IK controls, bone collections, pivots, dynamic parents, pose tools, motion paths, onion skin, key tools, animation checks, a cutscene camera rig that aims at a face, a clip library, rig presets, reference video, Roblox import / export and Studio sync",
@@ -27,7 +27,7 @@ import importlib
 _FILES = ("keep", "logo", "dock_icons", "hud", "bones", "pivot", "parent", "shared", "path_curves", "path_ghosts",
           "path_handles", "paths", "onion", "curves", "noise", "leg_ik", "fk_handles", "switching", "controls", "body",
           "posing", "incoming", "check", "keys", "ease", "flow", "drag", "pins", "layers", "clips", "events", "rigs", "matching", "to_r15", "library", "shelf", "roblox_fbx", "split_sides", "roblox_hud", "blocky", "hands", "export_place", "hands_send",
-          "camera", "camera_send", "shake", "limb_shake", "driver", "driver_send", "shortcuts")
+          "camera", "camera_send", "shake", "limb_shake", "driver", "driver_send", "missing_parts", "shortcuts")
 for _file in _FILES:
     if _file in globals():
         globals()[_file] = importlib.reload(globals()[_file])
@@ -36,7 +36,7 @@ for _file in _FILES:
 
 import bpy
 
-MODULES = (logo, hud, controls, blocky, bones, pivot, parent, posing, paths, onion, keys, ease, flow, drag, pins, layers, clips, rigs, matching, to_r15, library, shelf, hands, check, events, roblox_fbx, split_sides, roblox_hud, export_place, camera, camera_send, shake, limb_shake, driver, driver_send, shortcuts)
+MODULES = (logo, hud, controls, blocky, bones, pivot, parent, posing, paths, onion, keys, ease, flow, drag, pins, layers, clips, rigs, matching, to_r15, library, shelf, hands, check, events, roblox_fbx, split_sides, roblox_hud, export_place, camera, camera_send, shake, limb_shake, driver, driver_send, missing_parts, shortcuts)
 
 
 def _theme_changed(self, context):

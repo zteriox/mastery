@@ -1311,6 +1311,7 @@ local function saveSelection(inst: Instance, fileName: string): boolean
 end
 
 local connect: (boolean?) -> () -- set below
+local missing: { button: TextButton?, model: Model?, locked: { any } } = { locked = {} } -- what Blender has blocks for
 
 -- Build this rig's armature in Blender, over the Studio link. The copy is moved, never the rig in the place.
 local function sendRig(model: Model)
@@ -1345,7 +1346,7 @@ local function sendRig(model: Model)
 		return
 	end
 	-- Roblox gives Blender few of the newer meshes, as it asks without an account. Studio opens the ones that are yours.
-	RigSend.send(conn, bytes, function(done, all)
+	local _, problems = RigSend.send(conn, bytes, function(done, all)
 		say(string.format("Sending %s to Blender… mesh or image %d of %d", model.Name, done, all))
 	end)
 	local sent, result = conn:sendRig(model.Name, bytes)
@@ -1353,15 +1354,17 @@ local function sendRig(model: Model)
 		say("Blender did not take it: " .. tostring(result), true)
 		return
 	end
+	missing.model, missing.locked = model, if type(result.locked) == "table" and result.online ~= false then result.locked else {}
+	UI.enable(missing.button :: TextButton, #missing.locked > 0)
 	if not result.armature then
-		say("Blender imported " .. model.Name .. ", but it has no joints, so there is no armature." .. RigSend.lockedNote(result), true)
+		say("Blender imported " .. model.Name .. ", but it has no joints, so there is no armature." .. RigSend.lockedNote(result, problems), true)
 		return
 	end
 	conn:connect()
 	state.armature = result.armature
 	save("Armature", result.armature)
 	setArmatureText(result.armature)
-	say(string.format("%s is in Blender as %s (%d bones), picked in Sync.%s", model.Name, result.armature, result.bones, RigSend.lockedNote(result)))
+	say(string.format("%s is in Blender as %s (%d bones), picked in Sync.%s", model.Name, result.armature, result.bones, RigSend.lockedNote(result, problems)))
 end
 
 UI.button(blenderSec, "Send rig to Blender", function()
@@ -1369,6 +1372,13 @@ UI.button(blenderSec, "Send rig to Blender", function()
 		sendRig(state.model :: Model)
 	end
 end, "main")
+missing.button = UI.button(blenderSec, "Get missing parts", function()
+	if require(script.RigSend).fetch(conn, missing.model :: Model, missing.locked, say) then
+		missing.locked = {}
+		UI.enable(missing.button :: TextButton, false)
+	end
+end)
+UI.enable(missing.button :: TextButton, false)
 UI.button(blenderSec, "Export rig .rbxm", function()
 	if not needRig() then
 		return

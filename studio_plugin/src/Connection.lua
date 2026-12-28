@@ -119,15 +119,30 @@ function Connection:send(armature: string, animation: any): (boolean, string?)
 	return true, if read and type(answer) == "table" and type(answer.note) == "string" then answer.note else nil
 end
 
--- Before a rig: which of its meshes and images Roblox won't give Blender. nil: it can't say (an older Mastery).
-function Connection:missing(bytes: string): { meshes: { string }, images: { string } }?
+-- Before a rig: which of its meshes and images Roblox won't give Blender. nil and why: it can't say (an older Mastery, or no answer).
+function Connection:missing(bytes: string): ({ meshes: { string }, images: { string } }?, string?)
 	local ok, body = request(self, "POST", "/rig_missing", bytes)
-	return if ok then HttpService:JSONDecode(body) else nil
+	if not ok then
+		return nil, tostring(body)
+	end
+	return HttpService:JSONDecode(body), nil
 end
 
 -- One of those, as RigSend.lua read it. kind: "mesh" | "image"
-function Connection:sendPiece(kind: string, id: string, bytes: string): boolean
-	return (request(self, "POST", "/rig_piece?kind=" .. kind .. "&id=" .. HttpService:UrlEncode(id), bytes))
+function Connection:sendPiece(kind: string, id: string, bytes: string): (boolean, string?)
+	return request(self, "POST", "/rig_piece?kind=" .. kind .. "&id=" .. HttpService:UrlEncode(id), bytes)
+end
+
+-- The file Studio exports the missing parts to (RigSend.fetch): Blender looks for it, and says how that went.
+-- nil: this Blender has no such thing (an older Mastery), or it isn't there.
+function Connection:partsWatch(): { parts: number }?
+	local ok, body = request(self, "GET", "/parts_watch")
+	return if ok then HttpService:JSONDecode(body) else nil
+end
+
+function Connection:partsState(): { waiting: boolean, names: { string }, problem: string }?
+	local ok, body = request(self, "GET", "/parts_state")
+	return if ok then HttpService:JSONDecode(body) else nil
 end
 
 -- Send a rig: bytes is its .rbxm. -> { armature, bones, boxes, locked } as Blender named it.
