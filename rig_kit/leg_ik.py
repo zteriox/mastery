@@ -12,6 +12,8 @@ leg leaves the hip when the torso goes too far.
 Any pose of the leg fits these controls exactly: the foot carried along with the leg, and the hip on the line the leg
 points along. That is what lets a switch keep an animation (switching.py).
 """
+import math
+
 import bpy
 from mathutils import Matrix
 
@@ -56,9 +58,16 @@ def add_bones(new, leg, tag, frame, stud_size, torso, master):
     top = new(bone_names["hip"], hip, knee, torso)
     shin = new(bone_names["shin"], knee, foot, top)
     shin.use_connect = True
+    shin.align_roll(front)   # the knee is a hinge: about the rig's own side, whatever way it looks
     new(bone_names["knee"], knee, knee - up * 0.49 * stud_size, top)
     stand = new(bone_names["stand"], foot, foot + (knee - foot).normalized() * 0.3 * stud_size, foot_control)
     new(bone_names["leg"], leg.head, leg.tail, stand, like=leg)
+
+
+def signed_angle(x_axis, flat, axis):
+    """How far the solver has to turn about axis so x_axis points along flat. (Two that point the same way are an angle
+    too: Vector.angle of their cross product was an error, for every R6 rig that looks exactly along X.)"""
+    return -math.atan2(x_axis.cross(flat).dot(axis.normalized()), x_axis.dot(flat))
 
 
 def pole_angle(obj, tag):
@@ -67,9 +76,7 @@ def pole_angle(obj, tag):
     base, pole = bones[bone_names["hip"]], bones[bone_names["pole"]].head_local
     axis = base.tail_local - base.head_local
     flat = (bones[bone_names["shin"]].tail_local - base.head_local).cross(pole - base.head_local).cross(axis)
-    x_axis = base.matrix_local.to_3x3().col[0]
-    angle = x_axis.angle(flat)
-    return -angle if x_axis.cross(flat).angle(axis) < 1 else angle
+    return signed_angle(base.matrix_local.to_3x3().col[0], flat, axis)
 
 
 def add_constraints(obj, tag):

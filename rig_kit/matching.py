@@ -20,6 +20,7 @@ from .controls import CTRL, HAND, rig_of
 from .rig_names import bone_of_ring
 
 KEPT = "rk_match"
+OTHER_WAY = math.radians(30)   # how far a bone of the same name points elsewhere to be one built otherwise
 LOOSE_TURN, LOOSE_MOVE = 0.002, 0.002   # quaternion units; parts of the rig's size
 UPPER, LOWER = ("upperarm", "upperleg"), ("lowerarm", "lowerleg")
 DOWN = Vector((0, 0, -1))
@@ -318,6 +319,8 @@ def _limb_way(rig, name, pairs_side):
         way, slack = rig.head(tip) - rig.head(name), 25.0   # an R15 arm's joints lie 18 degrees off its parts
     else:
         way, slack = rig.rest[name].to_quaternion() @ Vector((0, 1, 0)), 50.0   # one part: its joint may sit on a corner
+        if way.angle(-DOWN) < math.radians(slack):   # a straight R6 bone stands on its joint and points up: the limb hangs from it
+            return DOWN.copy()
     if way.length < 1e-6:
         return DOWN.copy()
     return DOWN.copy() if way.angle(DOWN) < math.radians(slack) else way.normalized()
@@ -349,6 +352,99 @@ def _swing(was, now):
     return was.rotation_difference(now)
 
 
+def _faces(source, target):
+    """How far the second rig is turned round from the first, when their bones go by the same names."""
+    shared = [name for name in source.order if name in target.rest]
+    middles = [sum((rig.head(name) for name in shared), Vector()) / len(shared) for rig in (source, target)]
+    across = [[(rig.head(name) - middle).xy / rig.tall for name in shared] for rig, middle in zip((source, target), middles)]
+    along, aside = sum(a.dot(b) for a, b in zip(*across)), sum(a.cross(b) for a, b in zip(*across))
+    if math.hypot(along, aside) < 1e-3:   # all above each other, as a torso and a head: by the torso's own axes
+        body = next((name for name in shared if source.role.get(name, ("",))[0] in ("torso", "hips", "chest")), None)
+        if body is None:
+            return Quaternion()
+        turn = target.rest[body].to_3x3() @ source.rest[body].to_3x3().inverted()
+        along, aside = turn[0][0] + turn[1][1], turn[1][0] - turn[0][1]
+    return Quaternion((0, 0, 1), math.atan2(aside, along))
+
+
+def _by_axes(obj, data):
+    """The clip for a rig with the same bones, where some of them point another way: an R6 rig Mastery built before 0.23.5
+    has slanted ones, a newer one and zter's own have straight ones. Position and rotation keys are turned to the bone's own
+    axes, which keeps every key and what is between them. The clip itself when there is nothing to turn."""
+    from .library import _bone_here, fill, stored
+    rest = rest_in(data)
+    if rest is None:
+        return data
+    source, up = _of_clip(rest), _upright(obj)
+    here = {name: _bone_here(obj, name) for name in source.order}
+    target = _Rig({name: "" for name in source.order if here[name]},
+                  {name: up @ obj.data.bones[here[name]].matrix_local for name in source.order if here[name]})
+    if not target.order:
+        return data
+    facing, turns = _faces(source, target), {}
+    for name in target.order:
+        turn = (facing @ source.rest[name].to_quaternion()).inverted() @ target.rest[name].to_quaternion()
+        if turn.rotation_difference(Quaternion()).angle > OTHER_WAY:
+            turns[name] = turn.normalized()
+    if not turns:
+        return data
+    out, channels = [], {}
+    for curve in data["curves"]:
+        path = curve["path"]
+        name = _known(path[len('pose.bones["'):].split('"]', 1)[0], rest) if path.startswith('pose.bones["') else ""
+        channel = path.rsplit(".", 1)[-1]
+        if name in turns and (channel == "location" or channel.startswith("rotation")):
+            channels.setdefault((name, path), {})[curve["index"]] = curve
+        else:
+            out.append(curve)
+    action = bpy.data.actions.new("Mastery matching")
+    try:
+        bag = curves.anim_utils.action_ensure_channelbag_for_slot(action, action.slots.new(id_type='OBJECT', name="clip"))
+        for (name, path), mine in channels.items():
+            channel, turn = path.rsplit(".", 1)[-1], turns[name]
+            still = {"location": (0.0,) * 3, "rotation_quaternion": (1.0, 0.0, 0.0, 0.0)}.get(channel)
+
+            def turned(values):
+                if channel == "location":
+                    return tuple(turn.inverted() @ Vector(values))
+                return tuple(turn.inverted() @ Quaternion(values) @ turn)
+            shapes = {tuple((key[0], key[2], round(key[3], 2), round(key[5], 2), key[9]) for key in curve["keys"]) for curve in mine.values()}
+            first = next(iter(mine.values()))
+            if still is not None and len(shapes) == 1:   # keyed together, as keys mostly are: they turn as they are
+                keys = [[list(key) for key in first["keys"]] for _ in still]
+                for number in range(len(first["keys"])):
+                    for part in (1, 4, 6):
+                        values = turned([mine[index]["keys"][number][part] if index in mine else rest_value for index, rest_value in enumerate(still)])
+                        for index, value in enumerate(values):
+                            keys[index][number][part] = value
+                    for index in range(len(still)):   # (a clamped handle is flat where its own curve turns back)
+                        keys[index][number][7:9] = ['ALIGNED' if kind == 'AUTO_CLAMPED' else kind for kind in keys[index][number][7:9]]
+                out += [dict(first, index=index, keys=keys[index]) for index in range(len(still))]
+                continue
+            made = {}
+            for index, curve in mine.items():
+                made[channel, index] = bag.fcurves.new("in%d" % len(bag.fcurves))
+                fill(made[channel, index], curve["keys"], 0.0, 1.0)
+            last, columns = max(1, math.ceil(float(data["length"]))), None
+            for frame in range(last + 1):
+                place, spin = _basis_at(made, data.get("modes", {}).get(name, 'XYZ'), frame)
+                values = turned(place) if channel == "location" else turned(spin)
+                columns = columns or [[] for _ in values]
+                if channel != "location" and frame and sum(column[-1] * value for column, value in zip(columns, values)) < 0:
+                    values = [-value for value in values]
+                for column, value in zip(columns, values):
+                    column.append(value)
+            loose = LOOSE_MOVE * source.tall if channel == "location" else LOOSE_TURN
+            knots = switching.fit(columns, [loose] * len(columns), sorted({max(0, min(last, round(key[0]))) for curve in mine.values() for key in curve["keys"]}))
+            for index, column in enumerate(columns):
+                fcurve = bag.fcurves.new("out%d" % len(bag.fcurves))
+                switching.write(fcurve, 0, column, knots, loose)
+                out.append(dict(first, path=path if channel == "location" else path[:-len(channel)] + "rotation_quaternion", index=index, keys=stored(fcurve, 0.0)))
+    finally:
+        bpy.data.actions.remove(action)
+    return dict(data, curves=out)
+
+
 def _basis_at(channels, mode, frame):
     location = Vector([channels["location", i].evaluate(frame) if ("location", i) in channels else 0.0 for i in range(3)])
     if any(path == "rotation_quaternion" for path, _ in channels):
@@ -366,7 +462,7 @@ def fitted(obj, data):
     """The clip as this rig plays it. -> (the clip, the bones of it that play nothing here); unchanged when it fits by name."""
     pairs = pairs_for(obj, data)
     if pairs is None:
-        return data, []
+        return _by_axes(obj, data), []
     left_out = [name for name, other in pairs.items() if not other]
     pairs = {name: other for name, other in pairs.items() if other}
     if not pairs:

@@ -2496,6 +2496,18 @@ def _configure_weld_bones(armature_obj):
     _safe_mode_set("OBJECT", armature_obj)
 
 
+def _is_r6(rig):
+    """Mastery: a plain R6 rig in the rig data: its torso and a limb, and no skinned bones."""
+    names, todo = set(), [rig]
+    while todo:
+        node = todo.pop()
+        if node.get("isDeformBone"):
+            return False
+        names.add(node.get("jname"))
+        todo += node.get("children") or []
+    return "Torso" in names and "UpperTorso" not in names and bool(names & {"Left Leg", "Left Arm"})
+
+
 def create_rig(rigging_type, rig_meta_obj_name):
     """Create a complete rig from metadata"""
     # Ensure a clean slate by deselecting everything
@@ -2735,8 +2747,12 @@ def create_rig(rigging_type, rig_meta_obj_name):
     ao.name = get_unique_name(f"__{rig_name}_Armature")
     amt = ao.data
     amt.name = get_unique_name(f"__{rig_name}_RigArm")
-    amt.show_axes = True
-    amt.show_names = True
+    # Mastery: an R6 rig gets the bones of zter's own: short and straight, so a limb turns about its own side, front and
+    # length (CONNECT makes slanted ones, through the opposite corner of the block), and no names or axes over it
+    r6 = _is_r6(meta_loaded["rig"])
+    if r6 and rigging_type == "CONNECT":
+        rigging_type = "RAW"
+    amt.show_axes = amt.show_names = not r6
 
     if bpy.context.mode != "EDIT":
         _safe_mode_set("EDIT", ao)

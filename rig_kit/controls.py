@@ -21,10 +21,11 @@ The rig layout follows Draco's Roblox Blender Link add-on (2026-12-15); pieces o
 import contextlib
 import json
 import math
+import traceback
 
 import bpy
 from bpy.app.handlers import persistent
-from mathutils import Matrix, Vector
+from mathutils import Euler, Matrix, Vector
 
 from . import curves, dock_icons, fk_handles, hud, leg_ik, noise, shared, switching
 from .switching import SwitchError, mode_props
@@ -313,8 +314,7 @@ def _pole_angle(base, ik, pole):
     flat = normal.cross(axis)
     if flat.length < 1e-6:
         return 0.0
-    angle = base.x_axis.angle(flat)
-    return -angle if base.x_axis.cross(flat).angle(axis) < 1 else angle
+    return leg_ik.signed_angle(base.x_axis, flat, axis)
 
 
 def _drive(obj, owner, expr, path="influence", **props):
@@ -356,6 +356,39 @@ def _ring(obj, name, stud_size):
     pose_bone.custom_shape_translation = local.inverted() @ part_frame(obj, name)[0]
 
 
+def _wear(obj, name, key, stud_size, floor=0.0, color=None):
+    """The handle one of zter's FK rig's bones has (fk_handles.LOOK), as big and in the place it has there: whatever way
+    this rig looks, and whatever way its bones point. An IK switch's cubes take their colour from it."""
+    pose_bone = obj.pose.bones[name]
+    shape, scale, at, turn, pose, bone = fk_handles.LOOK[key]
+    where, size = pose_bone.bone.head_local, 0.25 * stud_size   # (how long the bones of that rig are)
+    if key == "Master":   # flat on the floor
+        where, size = Vector(at) * stud_size + Vector((0, 0, floor)), stud_size
+    if key == "Handle":   # what is held has a way of its own
+        axes = pose_bone.bone.matrix_local.to_3x3()
+    else:
+        _, up, front = part_frame(obj, "Torso" if key == "Master" else key)
+        right = front.cross(up)
+        axes = Matrix((-right, -front, up) if key in ("Torso", "Head") else (right, up, -front)).transposed()
+    place = Matrix.Translation(where) @ axes.to_4x4() @ Euler(turn).to_matrix().to_4x4()
+    pose_bone.custom_shape, pose_bone.custom_shape_transform, pose_bone.use_custom_shape_bone_size = widget(shape), None, False
+    pose_bone.custom_shape_scale_xyz = [factor * size for factor in scale]
+    local = pose_bone.bone.matrix_local.inverted() @ place
+    pose_bone.custom_shape_translation, pose_bone.custom_shape_rotation_euler = local.to_translation(), local.to_euler()
+    pose_bone.color.palette, pose_bone.bone.color.palette, pose_bone.bone.show_wire = pose, color or bone, False
+
+
+def _wear_r6(obj, names, stud_size, floor):
+    """Mastery's controls on an R6 rig look like zter's own rig."""
+    _wear(obj, CTRL + "Root", "Master", stud_size, floor)
+    for name in names:
+        if name in fk_handles.LOOK and name in R6_PARTS:
+            _wear(obj, ring_name(name), name, stud_size)
+        elif is_weapon_bone(obj.pose.bones[name]):
+            left = any("Left" in bone.name for bone in obj.data.bones[name].parent_recursive)
+            _wear(obj, ring_name(name), "Handle", stud_size, color="THEME06" if left else None)
+
+
 def _follow(obj, name, torso, root):
     """An FK leg goes with the torso, or with the rig's root: rk_unparent says which."""
     for subtarget, expr, label in ((torso, "1 - u", "Torso"), (root, "u", "Root")):
@@ -373,9 +406,68 @@ def _copy(obj, owner, target, name):
     return constraint
 
 
+def half_built(obj):
+    """Whether controls were left on this rig half made: before 0.23.5 an error on the way stopped there."""
+    bones = obj.data.edit_bones if obj.mode == 'EDIT' else obj.data.bones
+    return not has_controls(obj) and CTRL + "Root" in bones and bool(bones[CTRL + "Root"].get(FLAG))
+
+
+def _clear_half(obj):
+    """Take half made controls off again: the rig's own bones were not changed yet, or are put back."""
+    arm = obj.data
+    set_mode(obj, 'OBJECT')   # (what Edit Mode made is only in the bones after it)
+    if obj.animation_data is not None:
+        for driver in list(obj.animation_data.drivers):
+            if any(target.data_path.startswith('["rk_') for variable in driver.driver.variables for target in variable.targets):
+                obj.animation_data.drivers.remove(driver)
+    for name, collections in json.loads(obj.get("rk_colls", "{}")).items():
+        if name in arm.bones:
+            for collection in list(arm.bones[name].collections):
+                collection.unassign(arm.bones[name])
+            for collection_name in collections:
+                (arm.collections_all.get(collection_name) or arm.collections.new(collection_name)).assign(arm.bones[name])
+    for pose_bone in obj.pose.bones:
+        for constraint in [constraint for constraint in pose_bone.constraints if constraint.name.startswith("RK-")]:
+            pose_bone.constraints.remove(constraint)
+    set_mode(obj, 'EDIT')
+    for bone in [bone for bone in arm.edit_bones if _added(bone) and bone.name.startswith((CTRL, MCH))]:
+        arm.edit_bones.remove(bone)
+    set_mode(obj, 'POSE')
+    for collection in [collection for collection in arm.collections_all
+                       if collection.name in ADDED and not len(collection.bones) and not len(collection.children)]:
+        arm.collections.remove(collection)
+    for key in [key for key in obj.keys() if key.startswith("rk_")]:
+        del obj[key]
+
+
 @noise.quiet
 def build(obj):
-    """Add the controls. An animation already on the rig moves onto them (a copy: the old action is kept)."""
+    """Add the controls. An animation already on the rig moves onto them (a copy: the old action is kept).
+    All of them or none: an error on the way takes them off again."""
+    if half_built(obj):
+        _clear_half(obj)
+    anim = obj.animation_data
+    was = (anim.action, anim.action_slot_handle) if anim is not None else None
+    kept = {key: obj[key] for key in obj.keys() if key.startswith("rk_")}
+    try:
+        return _build(obj)
+    except Exception as error:
+        if CTRL + "Root" not in (obj.data.edit_bones if obj.mode == 'EDIT' else obj.data.bones):
+            raise   # it said no before it began
+        traceback.print_exc()
+        if "rk_limbs" in obj:
+            del obj["rk_limbs"]
+        _clear_half(obj)
+        for key, value in kept.items():
+            obj[key] = value
+        if was is not None:
+            obj.animation_data.action = was[0]
+            if was[0] is not None:
+                obj.animation_data.action_slot_handle = was[1]
+        raise RuntimeError("The controls could not be made, so the rig is as it was (%s)" % error) from error
+
+
+def _build(obj):
     if own_controls(obj):
         raise RuntimeError("This rig has controls of its own. Click IK and it gets IK legs.")
     poser = posed_by(obj)
@@ -479,6 +571,8 @@ def build(obj):
         pose_bone.rotation_mode = pose_bones[name].rotation_mode
         _ring(obj, name, stud_size)
         _copy(obj, name, ring_name(name), "RK-FK")
+    if kind == "R6":
+        _wear_r6(obj, names, stud_size, floor)
     for name in legs:
         _follow(obj, name, ring_name(parent_of[name]), CTRL + "Root")
     snaps = []
@@ -490,8 +584,12 @@ def build(obj):
     for (side, limb), ik_names in made.items():
         tag = "%s_%s" % (side, limb)
         limb_bones, prop = limbs[(side, limb)], "rk_ik_" + tag
-        _style(pose_bones[ik_names["ik"]], "box", COLORS[side], 1.6)
-        _style(pose_bones[ik_names["pole"]], "pole", COLORS[side], 2.0)
+        if kind == "R6":
+            _cube(obj, ik_names["ik"], ring_name(limb_bones[0]), 0.28)
+            _cube(obj, ik_names["pole"], ring_name(limb_bones[0]), 0.2)
+        else:
+            _style(pose_bones[ik_names["ik"]], "box", COLORS[side], 1.6)
+            _style(pose_bones[ik_names["pole"]], "pole", COLORS[side], 2.0)
         pose_bones[ik_names["ik"]].rotation_mode = 'QUATERNION'
         if limb == "leg":   # the target is the ankle, and stops as high as it rests
             _stop_at(obj, ik_names["ik"], (obj.matrix_world @ shape[(side, limb)][2]).z)
@@ -555,16 +653,20 @@ def _recolor(pose_bone, like):
                 setattr(target.custom, name, getattr(source.custom, name))
 
 
+def _cube(obj, name, like, size):
+    """An IK control: a solid cube, like the ones on ikrig.blend, in the colour of its FK control. size: in studs"""
+    pose_bone = obj.pose.bones[name]
+    _recolor(pose_bone, obj.pose.bones[like])
+    pose_bone.custom_shape, pose_bone.custom_shape_transform = widget("cube"), None
+    pose_bone.use_custom_shape_bone_size = False
+    pose_bone.custom_shape_scale_xyz = (size * stud(obj),) * 3
+    pose_bone.custom_shape_translation = pose_bone.custom_shape_rotation_euler = (0, 0, 0)
+
+
 def _dress_leg(obj, tag, leg):
-    """The IK controls of a leg: solid cubes, like the ones on ikrig.blend, in the colour of its FK control."""
-    bone_names, pose_bones, stud_size = leg_ik.names(tag), obj.pose.bones, stud(obj)
+    """The IK controls of a leg."""
     for key, size in (("ik", 0.28), ("hip", 0.2), ("pole", 0.2)):
-        pose_bone = pose_bones[bone_names[key]]
-        _recolor(pose_bone, pose_bones[switching.fk_name(obj, leg)])
-        pose_bone.custom_shape, pose_bone.custom_shape_transform = widget("cube"), None
-        pose_bone.use_custom_shape_bone_size = False
-        pose_bone.custom_shape_scale_xyz = (size * stud_size,) * 3
-        pose_bone.custom_shape_translation = pose_bone.custom_shape_rotation_euler = (0, 0, 0)
+        _cube(obj, leg_ik.names(tag)[key], switching.fk_name(obj, leg), size)
 
 
 def _dress_old(obj):
