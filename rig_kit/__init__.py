@@ -13,7 +13,7 @@ Everyone whose work is in here, and where: credits.py.
 bl_info = {
     "name": "Mastery",
     "author": "zter",
-    "version": (0, 23, 3),
+    "version": (0, 23, 4),
     "blender": (5, 0, 0),
     "location": "3D Viewport > HUD (bottom), Sidebar > Mastery",
     "description": "Animation tools for Roblox rigs in one HUD: FK / IK controls, bone collections, pivots, dynamic parents, pose tools, motion paths, onion skin, key tools, animation checks, a cutscene camera rig that aims at a face, a clip library, rig presets, reference video, Roblox import / export and Studio sync",
@@ -21,6 +21,7 @@ bl_info = {
 }
 
 import importlib
+import sys
 
 # In the order they are read again when an update is installed over a running Mastery. One that is new in that update has
 # not been read yet: it is imported (reloading it by name was an error, and Mastery didn't turn on)
@@ -28,6 +29,13 @@ _FILES = ("keep", "logo", "dock_icons", "hud", "bones", "pivot", "parent", "shar
           "path_handles", "paths", "onion", "curves", "noise", "leg_ik", "fk_handles", "switching", "controls", "body",
           "posing", "incoming", "check", "keys", "ease", "flow", "drag", "pins", "layers", "clips", "events", "rigs", "matching", "to_r15", "library", "shelf", "roblox_fbx", "split_sides", "roblox_hud", "blocky", "hands", "export_place", "hands_send",
           "camera", "camera_send", "shake", "limb_shake", "driver", "driver_send", "missing_parts", "shortcuts")
+# Every other file (the whole Roblox part, and what is only imported when it is needed) is forgotten first, so it is read
+# from the new version too. It used to stay the old one until Blender was restarted, under the new version's number.
+for _name in [name for name in sys.modules if name.startswith(__name__ + ".")]:
+    _file = _name[len(__name__) + 1:]
+    if _file not in _FILES:
+        del sys.modules[_name]
+        globals().pop(_file, None)
 for _file in _FILES:
     if _file in globals():
         globals()[_file] = importlib.reload(globals()[_file])

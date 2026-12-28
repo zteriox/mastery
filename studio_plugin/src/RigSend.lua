@@ -175,8 +175,10 @@ end
 -- What to say about the parts Blender has as blocks: which, why (send's problems), and what helps. "" when there are none
 function RigSend.lockedNote(result: any, problems: { [string]: string }?): string
 	local locked = result.locked
-	if type(locked) ~= "table" then -- an older Mastery only counts them
-		return if (tonumber(result.boxes) or 0) > 0 then string.format(" %d parts came as boxes: update Mastery in Blender and send it again.", result.boxes) else ""
+	if type(locked) ~= "table" or (locked[1] and not locked[1].key) then -- an older Mastery: it only counts them, or has no keys
+		return if (tonumber(result.boxes) or 0) > 0
+			then string.format(" Some parts (%d) came as boxes, because Blender still runs an older Mastery. Update it there, restart Blender, then send the rig again.", result.boxes)
+			else ""
 	elseif #locked == 0 then
 		return ""
 	end
@@ -205,7 +207,7 @@ function RigSend.lockedNote(result: any, problems: { [string]: string }?): strin
 	local kind = if hidden == 0 then "" elseif hidden == #locked then "hidden " else "(partly hidden) "
 	local came = which .. (if #locked == 1 then " came as a " .. kind .. "block: " else " came as " .. kind .. "blocks: ")
 	if result.online == false then
-		return " " .. came .. "turn on Allow Online Access in Blender (Preferences, System) and send it again."
+		return " " .. came .. "turn on Allow Online Access in Blender (Preferences, System) and send it again, or press Get missing parts."
 	elseif other then
 		return " " .. came .. "Studio couldn't hand it over (" .. string.sub(other, 1, 160) .. "). Press Get missing parts."
 	end
@@ -282,7 +284,7 @@ function RigSend.fetch(conn: any, model: Model, locked: { any }, say: (string, b
 	fetching += 1
 	local mine = fetching
 	if not conn:partsWatch() then
-		say("Blender can't take them: is it open, with this version of Mastery?", true)
+		say("Blender can't take them: it is closed, or still runs an older Mastery. Update it there, restart Blender, then send the rig again.", true)
 		return false
 	end
 	local folder, count = RigSend.copies(model, locked)

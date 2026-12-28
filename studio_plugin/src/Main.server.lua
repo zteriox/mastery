@@ -1311,7 +1311,7 @@ local function saveSelection(inst: Instance, fileName: string): boolean
 end
 
 local connect: (boolean?) -> () -- set below
-local missing: { button: TextButton?, model: Model?, locked: { any } } = { locked = {} } -- what Blender has blocks for
+local missing: { model: Model?, locked: { any } } = { locked = {} } -- the rig sent last, and what Blender has blocks for
 
 -- Build this rig's armature in Blender, over the Studio link. The copy is moved, never the rig in the place.
 local function sendRig(model: Model)
@@ -1354,8 +1354,7 @@ local function sendRig(model: Model)
 		say("Blender did not take it: " .. tostring(result), true)
 		return
 	end
-	missing.model, missing.locked = model, if type(result.locked) == "table" and result.online ~= false then result.locked else {}
-	UI.enable(missing.button :: TextButton, #missing.locked > 0)
+	missing.model, missing.locked = model, if type(result.locked) == "table" then result.locked else {}
 	if not result.armature then
 		say("Blender imported " .. model.Name .. ", but it has no joints, so there is no armature." .. RigSend.lockedNote(result, problems), true)
 		return
@@ -1372,13 +1371,20 @@ UI.button(blenderSec, "Send rig to Blender", function()
 		sendRig(state.model :: Model)
 	end
 end, "main")
-missing.button = UI.button(blenderSec, "Get missing parts", function()
-	if require(script.RigSend).fetch(conn, missing.model :: Model, missing.locked, say) then
+UI.button(blenderSec, "Get missing parts", function()
+	if not needRig() then
+		return
+	end
+	local model = state.model :: Model
+	if missing.model ~= model then -- not sent yet: that comes first, and says what is missing
+		sendRig(model)
+	elseif #missing.locked == 0 then
+		say("Nothing of " .. model.Name .. " is missing in Blender. Boxes on it? Send the rig again.")
+	end
+	if missing.model == model and #missing.locked > 0 and require(script.RigSend).fetch(conn, model, missing.locked, say) then
 		missing.locked = {}
-		UI.enable(missing.button :: TextButton, false)
 	end
 end)
-UI.enable(missing.button :: TextButton, false)
 UI.button(blenderSec, "Export rig .rbxm", function()
 	if not needRig() then
 		return
