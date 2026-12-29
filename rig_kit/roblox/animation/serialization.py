@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import bpy
 from mathutils import Matrix
 
+from ... import switching
 from ..core.constants import get_transform_to_blender, identity_cf
 from ..core.utils import (
     get_action_fcurves,
@@ -664,7 +665,7 @@ def _bake_full(analysis: ExportAnalysis) -> Tuple[float, List[KeyframePayload]]:
     if driven_bones:
         constrained_bones.update(driven_bones)
     for bone in ao.pose.bones:
-        if not bone.bone.use_inherit_rotation:
+        if not bone.bone.use_inherit_rotation or bone.name == switching.head_ever_free(ao):
             constrained_bones.add(bone.name)
     if analysis.is_skinned_rig:
         constrained_bones = get_deform_descendant_bones(ao, constrained_bones)
@@ -767,7 +768,7 @@ def _bake_hybrid(analysis: ExportAnalysis) -> Tuple[float, List[KeyframePayload]
     non_inheriting_bones: Set[str] = set()
     worldspace_parent_map: Dict[str, str] = {}
     for bone in ao.pose.bones:
-        if not bone.bone.use_inherit_rotation:
+        if not bone.bone.use_inherit_rotation or bone.name == switching.head_ever_free(ao):   # (Mastery: it may be switched mid-clip)
             non_inheriting_bones.add(bone.name)
         if bone.bone.get("worldspace_bone"):
             original_parent = bone.bone.get("worldspace_original_parent", "")

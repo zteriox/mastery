@@ -15,7 +15,7 @@ import contextlib
 import bpy
 from mathutils import Euler, Matrix, Quaternion, Vector
 
-from . import curves
+from . import curves, switching
 
 PROP = "rk_export_in_place"
 
@@ -47,7 +47,8 @@ def _carried(obj, pose_bone, master):
 
 def _turned_back(obj, master):
     """The bones the master carries that don't take its turn: they need turning back by hand."""
-    return [pose_bone for pose_bone in obj.pose.bones if pose_bone != master and not pose_bone.bone.use_inherit_rotation
+    sometimes = switching.head_ever_free(obj)
+    return [pose_bone for pose_bone in obj.pose.bones if pose_bone != master and (not pose_bone.bone.use_inherit_rotation or pose_bone.name == sometimes)
             and pose_bone.parent is not None and _carried(obj, pose_bone.parent, master)]
 
 
@@ -154,6 +155,9 @@ def at_origin(obj, frames=None):
             for frame in frames:
                 basis = read(frame)
                 location, rotation, scale = basis.decompose()
+                if not switching.head_free_at(obj, pose_bone.name, frame):   # (a head switched mid-clip takes the turn here)
+                    bases.append(basis)
+                    continue
                 bases.append(Matrix.LocRotScale(location, (turn @ rotation.to_matrix().to_4x4()).to_quaternion(), scale))
             _write(channelbag, pose_bone, frames, bases, False)
         obj.update_tag()

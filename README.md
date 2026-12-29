@@ -59,7 +59,7 @@ No connection? **Copy to clipboard** and **Save .rbxanim** get the animation acr
 
 | Tool | What it does |
 |---|---|
-| **Rig** | Puts animation controls on a Roblox rig and switches limbs between FK and IK. The limb stays where it was on the frames you keyed; between them it follows its own curve. If a key pose would move, the switch is undone. A switch only works out that rig, so a big scene stays quick. R6 rigs with leg IK of their own get FK too. |
+| **Rig** | Puts animation controls on a Roblox rig and switches limbs between FK and IK. The limb stays where it was on the frames you keyed; between them it follows its own curve. If a key pose would move, the switch is undone. A switch only works out that rig, so a big scene stays quick. R6 rigs with leg IK of their own get FK too. The head can inherit the torso's rotation or not, and each animation remembers which. |
 | **R6 to R15** (Rig) | **Make it an R15** puts an R6 animation on an R15 rig, looking the same: every arm, leg and the head end up where they were, not only turned the same way. With an R15 selected too, it goes on that one. |
 | **Bones** | Groups bones into collections you can show, hide and select. |
 | **Pivot** | Gives a bone extra points to turn around: heel, toe, sword tip, a corner. |

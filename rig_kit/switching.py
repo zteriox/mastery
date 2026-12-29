@@ -9,8 +9,11 @@
 
 The keys of the mode you leave stay in the action. Coming back without having changed anything finds them still right and
 uses them as they are, so going back and forth costs nothing; an edit only rewrites the keys around it.
+A leg without a single key gets none (zter, 2026-12-29: leg keys appeared on every switch): its controls are only put where
+the limb is on the frame you see, and from there it does what the new mode does. Back again gives the pose it had. (An arm does get keys: a hand left behind by the torso is no use.)
 The mode itself is keyed in every action (stamp), so each animation opens in the mode it was made in.
 """
+import json
 import math
 
 import bpy
@@ -45,6 +48,100 @@ def _path(prop):
     return '["%s"]' % prop
 
 
+HEAD = "rk_head_free"       # 1: the head doesn't inherit the torso's rotation. Not in mode_props: it is no FK / IK mode
+HEAD_WAS = "rk_head_was"    # a head without keys: how it was posed before its last switch, and after
+
+
+def head_name(obj):
+    """What poses the head, or None if nothing it could inherit from holds it."""
+    bone = obj.data.bones.get(fk_name(obj, "Head"))
+    return bone.name if bone is not None and bone.parent is not None else None
+
+
+def _head_path(name):
+    return 'bones["%s"].use_inherit_rotation' % name
+
+
+def head_free_at(obj, name, frame):
+    """Whether a bone ignores its parent's rotation on a frame"""
+    if HEAD in obj and name == head_name(obj):
+        return mode_at(obj, HEAD, frame)
+    return not obj.data.bones[name].use_inherit_rotation
+
+
+def head_ever_free(obj):
+    """The head's control if it ignores the torso's rotation anywhere in the open animation, else None"""
+    name = head_name(obj) if obj is not None and HEAD in obj else None
+    if name is None:
+        return None
+    channelbag = curves.channelbag(obj)
+    fcurve = channelbag.fcurves.find(_path(HEAD)) if channelbag is not None else None
+    values = [point.co.y for point in fcurve.keyframe_points] if fcurve is not None and len(fcurve.keyframe_points) else [obj[HEAD]]
+    return name if max(values) > 0.5 else None
+
+
+def why_no_head(obj):
+    """Why the head's Inherit Rotation can't be switched, or None if it can"""
+    name = head_name(obj)
+    if name is None:
+        return "This rig has no head that hangs on a torso"
+    if HEAD in obj:
+        return None
+    arm = obj.data
+    if arm.library is not None or arm.override_library is not None:
+        return "This rig's bones come from another file, so they can't be changed here"
+    if any(other != obj and other.data == arm for other in bpy.data.objects):
+        return "Another rig uses the same bones. Make this one single first (Object > Relations > Make Single User)"
+    if arm.animation_data is not None and arm.animation_data.drivers.find(_head_path(name)) is not None:
+        return "This rig switches its head by itself"
+    return None
+
+
+def add_head(obj):
+    """Let HEAD say whether the head inherits rotation, so every animation can have its own answer (the bone's setting
+    is one for all of them). Nothing moves: each animation gets the answer the bone has now."""
+    reason = why_no_head(obj)
+    if reason:
+        raise SwitchError(reason)
+    if HEAD in obj:
+        return
+    from . import controls
+    name = head_name(obj)
+    controls._prop(obj, HEAD, 0.0 if obj.data.bones[name].use_inherit_rotation else 1.0, "The head doesn't inherit the torso's rotation")
+    controls._drive(obj, obj.data, "h < 0.5", _head_path(name), h=HEAD)
+    obj.update_tag()
+    bpy.context.view_layer.update()
+    stamp(obj)
+
+
+def drop_head(obj, actions):
+    """Take add_head's switch off a rig that keeps its head bone: the bone's setting stays as it is now, and the
+    animations ([(action, slot handle)]) that say something else are turned over to it."""
+    if HEAD not in obj:
+        return
+    name, free, anim = head_name(obj), obj[HEAD] > 0.5, obj.animation_data
+    open_one = (anim.action, anim.action_slot_handle) if anim is not None else None
+    for action, slot in actions:
+        anim.action = action
+        anim.action_slot_handle = slot
+        channelbag = curves.channelbag(obj)
+        fcurve = channelbag.fcurves.find(_path(HEAD)) if channelbag is not None else None
+        if fcurve is not None and any((point.co.y > 0.5) != free for point in fcurve.keyframe_points):
+            switch(obj, {HEAD: float(free)}, True, limit=1e9)
+        fcurve = curves.channelbag(obj).fcurves.find(_path(HEAD)) if channelbag is not None else None
+        if fcurve is not None:
+            curves.channelbag(obj).fcurves.remove(fcurve)
+    if open_one is not None and open_one[0] is not None:
+        anim.action, anim.action_slot_handle = open_one
+    obj.data.driver_remove(_head_path(name))
+    obj.data.bones[name].use_inherit_rotation = not free
+    for prop in (HEAD, HEAD_WAS):
+        if prop in obj:
+            del obj[prop]
+    obj.update_tag()
+    bpy.context.view_layer.update()
+
+
 def mode_at(obj, prop, frame):
     channelbag = curves.channelbag(obj)
     fcurve = channelbag.fcurves.find(_path(prop)) if channelbag is not None else None
@@ -69,11 +166,14 @@ def _bags(action):
 def stamp(obj):
     """Write the mode the rig is in into every action of this rig that doesn't say. Without it an action shows in
     whatever mode the last one left behind."""
-    props = {prop: float(obj[prop] > 0.5) for prop in mode_props(obj)}
+    props = {prop: float(obj[prop] > 0.5) for prop in mode_props(obj) + ([HEAD] if HEAD in obj else [])}
     mine = obj.animation_data.action if obj.animation_data else None
     others = {other.animation_data.action for other in bpy.data.objects if other != obj and other.animation_data
               and other.animation_data.action and not any(prop in other for prop in props)}
     legs = {fk_name(obj, name) for limb_bones in limbs_of(obj).values() for name in limb_bones}
+    if HEAD in obj:   # an animation of only the torso shows it too
+        head = obj.data.bones[head_name(obj)]
+        legs |= {head.name, *(bone.name for bone in head.parent_recursive)}
     for action in bpy.data.actions:
         if action.library is not None or action in others and action != mine:
             continue
@@ -94,7 +194,7 @@ _seen = {}
 def _stamp_later(name):
     def go():
         obj = bpy.data.objects.get(name)
-        if obj is not None and "rk_limbs" in obj and obj.animation_data and obj.animation_data.action:
+        if obj is not None and ("rk_limbs" in obj or HEAD in obj) and obj.animation_data and obj.animation_data.action:
             anim = obj.animation_data
             if anim.action_slot is None and len(anim.action.slots) == 1 and anim.action.slots[0].target_id_type in {'OBJECT', 'UNSPECIFIED'}:
                 anim.action_slot = anim.action.slots[0]   # Blender leaves it empty when the last action's slot had another name
@@ -113,7 +213,7 @@ def _stamp_later(name):
 def _watch(scene, depsgraph):
     """Another action on the rig: it plays (Blender can leave its slot empty), and a new one gets the current mode."""
     obj = depsgraph.view_layer.objects.active
-    if obj is None or obj.type != 'ARMATURE' or "rk_limbs" not in obj:
+    if obj is None or obj.type != 'ARMATURE' or "rk_limbs" not in obj and HEAD not in obj:
         return
     action = obj.animation_data.action if obj.animation_data else None
     key = action.name if action is not None else None
@@ -587,8 +687,38 @@ def _turned(channelbag, pose_bone, frame):
     return None if any(fcurve is None for fcurve in fcurve_list) else [fcurve.evaluate(frame) for fcurve in fcurve_list]
 
 
-def _convert(obj, values, tags, start, end, stud_size):
-    """Turn [start, end] over to the new modes. -> most studs any frame moved"""
+LEFT = "rk_unkeyed"   # {limb: where its controls (of both modes) were after its last switch}, for the ones without keys
+
+
+def _where(obj, tag):
+    """What a limb's controls say, in both modes, as numbers"""
+    names = [name for ik in (False, True) for name in controls_for(obj, tag, ik)]
+    return [obj.get("rk_unparent", 0.0)] + [round(value, 5) for name in names for row in obj.pose.bones[name].matrix_basis for value in row]
+
+
+def _untouched(obj, tag):
+    """Whether nothing of this limb was moved since its last switch: the mode before still has its pose"""
+    try:
+        before = json.loads(obj.get(LEFT, "{}")).get(tag)
+    except ValueError:
+        return False
+    now = _where(obj, tag)
+    return before is not None and len(before) == len(now) and all(abs(this - that) < 2e-5 for this, that in zip(before, now))
+
+
+def _remember(obj, tags):
+    try:
+        said = json.loads(obj.get(LEFT, "{}"))
+    except ValueError:
+        said = {}
+    said.update({tag: _where(obj, tag) for tag in tags})
+    obj[LEFT] = json.dumps(said)
+
+
+def _convert(obj, values, tags, start, end, stud_size, now=None, fill=True):
+    """Turn [start, end] over to the new modes. -> most studs any frame moved
+    fill: a leg without keys gets some where the rest of the rig has, to keep its motion; else none, only the pose on
+    frame now (this returns how far it is off there; on other frames it may move another way)."""
     scene, channelbag = bpy.context.scene, curves.channelbag(obj)
     span = range(min(start, end), end + 1)
 
@@ -603,14 +733,20 @@ def _convert(obj, values, tags, start, end, stud_size):
     everything = list(limbs_of(obj))
     rig_keyed = curves.keyed_frames(curves.bone_fcurves(obj))
     first = min([start] + rig_keyed[:1])
+    before_run = {tag: any(state(tag, frame) == state(tag, frame, True) for frame in range(first, start)) for tag in tags}
+    bare = {tag for tag in tags if todo[tag] and not fill and tag.endswith("_leg") and not _frames_of(channelbag, {name for ik in (True, False) for name in controls_for(obj, tag, ik)})}
+    kept = {tag for tag in bare if state(tag, now)[0] != aim[tag] and "rk_unparent" not in values and _untouched(obj, tag)}
+    # in its new mode earlier in the clip, and moved since: its one pose can't serve both, so that limb does get keys
+    bare -= {tag for tag in bare if before_run[tag] and tag not in kept}
 
     def used_before(tag):
         return all(channelbag.fcurves.find(pose_bone.path_from_id(data_path), index=index)
                    for pose_bone in (obj.pose.bones[name] for name in controls_for(obj, tag, aim[tag])) for data_path, index in _channels(pose_bone)[3:])
-    again = {tag for tag in tags if used_before(tag)}
+    again = {tag for tag in tags if tag not in bare and used_before(tag)}
     # every frame where a limb was in its new mode before (where are those keys still right?), else only where keys can go
     ends = {edge for frames in todo.values() for run in _runs(frames) for edge in (run[0], run[-1])}
     looked = range(first, end + 1) if again else sorted({frame for frame in rig_keyed if first <= frame <= end} | ends | {start})
+    looked = sorted(set(looked) | ({now} if bare else set()))
     for frame in looked:
         scene.frame_set(frame)
         was[frame] = look(obj, everything)
@@ -623,6 +759,16 @@ def _convert(obj, values, tags, start, end, stud_size):
                 fcurve.keyframe_points.remove(fcurve.keyframe_points[index], fast=True)
         fcurve.update()
         _key_mode(channelbag, prop, start, value)
+    jump = 0.0   # what the pose on screen moved of the limbs without keys
+    if bare:
+        scene.frame_set(now)
+        for tag in sorted(bare - kept):
+            if now in todo[tag]:
+                _apply(obj, solve(obj, tag, aim[tag], was[now][tag]))
+                bpy.context.view_layer.update()
+        for tag, pose in look(obj, sorted(tag for tag in bare - kept if now in todo[tag])).items():
+            jump = max(jump, off(obj, was[now][tag], pose, stud_size))
+        _remember(obj, bare)
 
     def turn(tag, frames):
         """One limb's keys in its new mode. -> the frames it must hold on"""
@@ -653,9 +799,10 @@ def _convert(obj, values, tags, start, end, stud_size):
                 held |= set((yield from _fill_on_keys(obj, channelbag, tag, list(part), was, {round(frame) for frame in posed}, aim[tag], before, after)))
         return held
     # limbs keyed only on their own frames: {tag: the frames they must hold on}
-    measured = _together({tag: turn(tag, frames) for tag, frames in todo.items() if frames})
+    measured = _together({tag: turn(tag, frames) for tag, frames in todo.items() if frames and tag not in bare})
 
-    worst = 0.0
+    worst = jump
+    everything = [tag for tag in everything if tag not in bare]
     untouched = [tag for tag in everything if tag not in measured]
     for frame in sorted(set().union(*measured.values()) | (set(rig_keyed) & set(was) if untouched else set())):
         pose = was[frame]
@@ -666,15 +813,39 @@ def _convert(obj, values, tags, start, end, stud_size):
     return worst
 
 
-def _reparent(obj, value, tags, start, end, stud_size):
-    """Unparented <-> Parented FK legs: each leg keeps its own keys, on the frames it already had them, and only their
+def _pose_head(obj, name, stood, stud_size):
+    """Put a head without keys where it stood, its new mode on. Not touched since the last switch: exactly the pose it
+    had before that, whatever frame this is, so there and back changes nothing. -> how far off it is, in studs"""
+    pose_bone = obj.pose.bones[name]
+
+    def numbers():
+        return [value for row in pose_bone.matrix_basis for value in row]
+    try:
+        before, after = json.loads(obj.get(HEAD_WAS, "[[], []]"))
+    except ValueError:
+        before, after = [], []
+    now = numbers()
+    if len(before) == len(after) == 16 and all(abs(this - that) < 2e-5 for this, that in zip(now, after)):
+        pose_bone.matrix_basis = Matrix([before[i:i + 4] for i in range(0, 16, 4)])
+        far = 0.0
+    else:
+        _apply(obj, {name: _basis(pose_bone, stood)})
+        bpy.context.view_layer.update()
+        far = off(obj, {name: stood}, {name: pose_bone.matrix}, stud_size)
+    obj[HEAD_WAS] = json.dumps([now, numbers()])
+    bpy.context.view_layer.update()
+    return far
+
+
+def _reparent(obj, prop, value, legs, start, end, stud_size, now):
+    """prop: rk_unparent with the legs' controls, or HEAD with the head's, which goes the same way.
+    Unparented <-> Parented FK legs: each leg keeps its own keys, on the frames it already had them, and only their
     values change, so the leg is where it was on each of those frames. No key is added on a new frame (in between, a
     parented leg goes with the torso: that is the point), and a leg without keys gets none. Only a switch from
     mid-clip keys a keyed leg on its switch frame (else it jumps there) and the frame before (so the frames before
-    don't move). -> most studs a keyed frame moved"""
+    don't move). A head without keys stays put on the frame you see (now), without keys; only a switch from mid-clip
+    with the torso turned keys it, on those two frames: one pose can't serve both. -> most studs a keyed frame moved"""
     scene, channelbag = bpy.context.scene, curves.channelbag(obj)
-    limbs = limbs_of(obj)
-    legs = [fk_name(obj, limbs[tag][0]) for tag in tags]
     span = curves.key_range(curves.bone_fcurves(obj))
     seam = {start, start - 1} if span is not None and span[0] < start - 0.01 else {start}
     keyed = {}
@@ -686,22 +857,36 @@ def _reparent(obj, value, tags, start, end, stud_size):
                          if start - 0.01 <= point.co.x <= end + 0.01})
         if any(fcurve is not None and len(fcurve.keyframe_points) for fcurve in found):
             frames = sorted(set(frames) | seam)
+        if prop == HEAD and not frames and start > span[0] + 0.01:
+            frames = sorted(seam)
         if frames:
             keyed[name] = (paths, frames)
+            if prop == HEAD and start > span[0] + 0.01:   # every frame before stays exactly as it was
+                for fcurve in found:
+                    if fcurve is not None and len(fcurve.keyframe_points):
+                        curves.split(fcurve, start - 1)
+                        curves.split(fcurve, start)
     every = sorted({frame for _paths, frames in keyed.values() for frame in frames})
     was = {}
     for frame in every:
         scene.frame_set(frame)
         was[frame] = {name: obj.pose.bones[name].matrix.copy() for name in keyed if frame in keyed[name][1]}
+    bare = legs[0] if prop == HEAD and not keyed else None
+    if bare is not None:
+        scene.frame_set(now)
+        stood = obj.pose.bones[bare].matrix.copy()
 
-    fcurve = channelbag.fcurves.find(_path("rk_unparent"))   # the mode, from start on
+    fcurve = channelbag.fcurves.find(_path(prop))   # the mode, from start on
     if fcurve is not None:
         for index in reversed(range(len(fcurve.keyframe_points))):
             if fcurve.keyframe_points[index].co.x > start - 0.01:
                 fcurve.keyframe_points.remove(fcurve.keyframe_points[index], fast=True)
         fcurve.update()
-    _key_mode(channelbag, "rk_unparent", start, value)
-    obj["rk_unparent"] = value
+    _key_mode(channelbag, prop, start, value)
+    obj[prop] = value
+    if bare is not None:
+        scene.frame_set(now)
+        return _pose_head(obj, bare, stood, stud_size)
 
     new, last = {}, {}
     for frame in every:   # what each key must say now, read with the keys as they are (a key's neighbours don't matter)
@@ -716,7 +901,7 @@ def _reparent(obj, value, tags, start, end, stud_size):
             # latest first: the switch frame's new key bends the curve before it, so the frame before is then keyed
             values = {frame: new[name][frame][channel] for frame in reversed(frames)}
             if fcurve is None:   # a channel the leg never needed (its place, mostly): keyed on the leg's own frames only
-                if all(abs(v - values[frames[0]]) < 1e-6 for v in values.values()) and abs(values[frames[0]] - getattr(obj.pose.bones[name], path.rsplit(".", 1)[1])[index]) < 1e-6:
+                if all(abs(v - values[frames[0]]) < 1e-5 for v in values.values()) and abs(values[frames[0]] - getattr(obj.pose.bones[name], path.rsplit(".", 1)[1])[index]) < 1e-5:
                     continue
                 fcurve = channelbag.fcurves.new(path, index=index)
                 fcurve.group = group
@@ -728,13 +913,31 @@ def _reparent(obj, value, tags, start, end, stud_size):
     return worst
 
 
+def _head_is(obj, value, whole_clip):
+    """Whether the head already is that way (1 free, 0 inheriting) on every frame a switch would change"""
+    channelbag, wanted, now = curves.channelbag(obj), value > 0.5, bpy.context.scene.frame_current
+    fcurve = channelbag.fcurves.find(_path(HEAD)) if channelbag is not None else None
+    if fcurve is None or not len(fcurve.keyframe_points):
+        return (obj[HEAD] > 0.5) == wanted
+    if not whole_clip and mode_at(obj, HEAD, now) != wanted:
+        return False
+    return all((point.co.y > 0.5) == wanted for point in fcurve.keyframe_points if whole_clip or point.co.x > now)
+
+
 @noise.quiet
-def switch(obj, values, whole_clip, limit=LIMIT):
+def switch(obj, values, whole_clip, limit=LIMIT, fill=False):
     """Change mode props ({prop: 0 or 1}) and keep the motion: of the whole clip, or from this frame on.
+    A leg without keys gets none, so it moves as the new mode moves it; fill: it does, to keep its motion too.
     -> the furthest any part moved, in studs. Raises SwitchError, with everything as it was, if that is too far."""
     from . import controls
     scene, now = bpy.context.scene, bpy.context.scene.frame_current
+    if HEAD in values:   # (goes on its own)
+        add_head(obj)
+        values = {HEAD: values[HEAD]}
     values = {prop: float(value) for prop, value in values.items() if prop in obj}
+    head = head_name(obj) if HEAD in values else None
+    if head is not None and _head_is(obj, values[HEAD], whole_clip):
+        return 0.0
     tags = [tag for tag in limbs_of(obj) if "rk_ik_" + tag in values or ("rk_unparent" in values and tag.endswith("_leg"))]
     controls.set_mode(obj, 'POSE')
     stud_size = controls.stud(obj)
@@ -743,6 +946,7 @@ def switch(obj, values, whole_clip, limit=LIMIT):
     if span is None:   # nothing is animated: only this pose
         bpy.context.view_layer.update()
         pose = look(obj, tags)
+        stood = obj.pose.bones[head].matrix.copy() if head is not None else None
         for prop, value in values.items():
             obj[prop] = value
         if curves.channelbag(obj) is not None:
@@ -757,6 +961,8 @@ def switch(obj, values, whole_clip, limit=LIMIT):
         for tag in tags:
             _apply(obj, solve(obj, tag, obj["rk_ik_" + tag] > 0.5, pose[tag]))
             bpy.context.view_layer.update()
+        if head is not None:
+            return _pose_head(obj, head, stood, stud_size)
         after = look(obj, tags)
         return max([off(obj, pose[tag], after[tag], stud_size) for tag in tags], default=0.0)
 
@@ -764,16 +970,22 @@ def switch(obj, values, whole_clip, limit=LIMIT):
     anim = obj.animation_data
     action, slot = anim.action, anim.action_slot_handle
     backup, old = action.copy(), {prop: obj[prop] for prop in values}
+    stood = {name: obj.pose.bones[name].matrix_basis.copy() for tag in tags for ik in (False, True) for name in controls_for(obj, tag, ik)}
+    if head is not None:
+        stood[head] = obj.pose.bones[head].matrix_basis.copy()
     first_frame, last_frame = math.floor(span[0]), math.ceil(span[1])
     start = first_frame if whole_clip else now
     only_parent = set(values) == {"rk_unparent"} and not any(
         mode_at(obj, "rk_ik_" + tag, frame) for tag in tags for frame in range(start, max(last_frame, start) + 1))
     try:
         with shared.alone(obj):
-            if only_parent:   # FK legs on or off the torso: their keys stay theirs
-                worst = _reparent(obj, values["rk_unparent"], tags, start, max(last_frame, start), stud_size)
+            if head is not None:
+                worst = _reparent(obj, HEAD, values[HEAD], [head], start, max(last_frame, start), stud_size, now)
+            elif only_parent:   # FK legs on or off the torso: their keys stay theirs
+                worst = _reparent(obj, "rk_unparent", values["rk_unparent"], [fk_name(obj, limbs_of(obj)[tag][0]) for tag in tags],
+                                  start, max(last_frame, start), stud_size, now)
             else:
-                worst = _convert(obj, values, tags, start, max(last_frame, start), stud_size)
+                worst = _convert(obj, values, tags, start, max(last_frame, start), stud_size, now, fill)
         if worst > limit:
             raise SwitchError("The switch would have moved the animation by %.2f studs, so nothing was changed" % worst)
     except Exception:
@@ -785,6 +997,8 @@ def switch(obj, values, whole_clip, limit=LIMIT):
         anim.action_slot_handle = slot
         for prop, value in old.items():
             obj[prop] = value
+        for name, basis in stood.items():
+            obj.pose.bones[name].matrix_basis = basis
         scene.frame_set(now)
         raise
     bpy.data.actions.remove(backup)

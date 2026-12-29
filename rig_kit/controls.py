@@ -1049,6 +1049,7 @@ def use_own_switches(obj):
 
 def _leave_own_switches(obj):
     """AySplash's rig as it came: every animation goes back to the modes it had before. -> 0, or what moved (studs)"""
+    switching.drop_head(obj, _actions_of(obj))
     had, settings, anim, worst = json.loads(obj["rk_switches"]), obj.pose.bones["Settings"], obj.animation_data, 0.0
     modes = {"rk_ik_" + tag: float(had["keep"][row[0]] == bool(row[1])) for tag, row in OWN_SWITCHES.items()}
     open_one = (anim.action, anim.action_slot_handle) if curves.channelbag(obj) is not None else None
@@ -1057,7 +1058,7 @@ def _leave_own_switches(obj):
             anim.action = action
             anim.action_slot_handle = slot
         try:
-            worst = max(worst, switching.switch(obj, modes, True, limit=1e9))
+            worst = max(worst, switching.switch(obj, modes, True, limit=1e9, fill=True))
         finally:
             channelbag = curves.channelbag(obj)
             for fcurve in [fcurve for fcurve in channelbag.fcurves if fcurve.data_path.startswith('["rk_')] if channelbag is not None else []:
@@ -1211,6 +1212,13 @@ def receiving(obj):
     from .switching import switch as turn
     own = [pose_bone for pose_bone in obj.pose.bones if not pose_bone.bone.get(FLAG)]
     free = obj.get("rk_unparent", 0.0)
+    head = obj.data.bones.get(ring_name("Head"))
+    head_free = head is not None and not head.use_inherit_rotation
+    if head_free and switching.HEAD not in obj:   # (its old animations keep a head that doesn't inherit)
+        try:
+            switching.add_head(obj)
+        except SwitchError:
+            pass
     if obj.animation_data is not None:
         switching.stamp(obj)   # its old animations were made in the mode it is in now
     cons = [constraint for pose_bone in own for constraint in pose_bone.constraints if constraint.name.startswith("RK-")]
@@ -1218,8 +1226,9 @@ def receiving(obj):
         constraint.mute = True
     for prop in mode_props(obj):
         obj[prop] = 0.0
-    head = obj.data.bones.get(ring_name("Head"))
-    if head is not None:
+    if switching.HEAD in obj:
+        obj[switching.HEAD] = 0.0
+    elif head is not None:
         head.use_inherit_rotation = True
     try:
         yield
@@ -1235,6 +1244,8 @@ def receiving(obj):
         _reset(obj, ik_controls)
         for prop in mode_props(obj):
             obj[prop] = 0.0
+        if switching.HEAD in obj:
+            obj[switching.HEAD] = 0.0
         switching.stamp(obj)
     finally:
         for constraint in cons:
@@ -1244,6 +1255,8 @@ def receiving(obj):
         bpy.context.scene.frame_set(bpy.context.scene.frame_current)
     if free > 0.5:
         turn(obj, {"rk_unparent": 1.0}, True)
+    if head_free and switching.HEAD in obj:
+        turn(obj, {switching.HEAD: 1.0}, True)
 
 
 # ---------------------------------------------------------------- taking the controls off
@@ -1370,6 +1383,8 @@ def remove(obj):
     """Take off everything Mastery added. The rig's own bones get the animation, of every action made on the controls.
     -> the furthest any part is from where it was, in studs"""
     rename_old_controls(obj)
+    if switching.HEAD in obj and switching.head_name(obj) == "Head":   # the rig's own bone: it stays
+        switching.drop_head(obj, _actions_of(obj))
     if "rk_took" in obj:
         return _give_back(obj)
     if "rk_switches" in obj:
@@ -1550,6 +1565,23 @@ def set_rig_mode(obj, mode, whole_clip, follow=None):
     return worst if values or follow is not None else True
 
 
+def can_turn_head(obj):
+    """Is there a head whose Inherit Rotation can be switched: on Mastery's controls, or on a rig with its own?"""
+    return obj is not None and (has_controls(obj) or own_controls(obj)) and switching.head_name(obj) is not None
+
+
+def head_free(obj):
+    """Whether the head ignores the torso's rotation on this frame"""
+    return switching.head_free_at(obj, switching.head_name(obj), bpy.context.scene.frame_current)
+
+
+def turn_head(obj, free, whole_clip):
+    """The head on its own (free) or turning with the torso, and the animation as it was on the head's keys."""
+    set_mode(obj, 'POSE')
+    switching.switch(obj, {switching.HEAD: float(free)}, whole_clip)
+    return True
+
+
 def current_mode(obj):
     return 'IK' if any(obj[prop] > 0.5 for prop in mode_props(obj) if prop != "rk_unparent") else 'FK'
 
@@ -1638,7 +1670,8 @@ def _turn(operator, context, go):
 
 class RIGKIT_OT_controls_mode(_RigOp, bpy.types.Operator):
     """FK: you turn each arm and leg. IK: feet stay planted, and you move the feet and the body. The first click puts
-    controls on the rig; after that it switches, and the animation stays the same"""
+    controls on the rig; after that it switches, and the animation stays the same. A leg without keys gets
+    none: key it first if it has to keep how it moves"""
     bl_idname = "rig_kit.controls_mode"
     bl_label = "Rig Mode"
 
@@ -1767,19 +1800,19 @@ class RIGKIT_OT_controls_follow(_ControlsOp, bpy.types.Operator):
         return _turn(self, context, lambda whole: switch(obj, {"rk_unparent": 0.0 if obj["rk_unparent"] > 0.5 else 1.0}, whole))
 
 
-class RIGKIT_OT_controls_head(_ControlsOp, bpy.types.Operator):
-    """Whether the head turns with the torso"""
+class RIGKIT_OT_controls_head(_RigOp, bpy.types.Operator):
+    """On: the head turns with the torso. Off: it keeps its own turn, whatever the torso does. The head's keys keep the
+    head where it is, and every animation remembers its own choice"""
     bl_idname = "rig_kit.controls_head"
-    bl_label = "Head Follows Torso"
+    bl_label = "Head Inherits Rotation"
+
+    @classmethod
+    def poll(cls, context):
+        return can_turn_head(rig_of(context))
 
     def execute(self, context):
         obj = rig_of(context)
-        head = obj.data.bones[ring_name("Head")]
-        set_mode(obj, 'POSE')
-        pose = capture(obj)
-        head.use_inherit_rotation = not head.use_inherit_rotation
-        match(obj, obj.pose.bones[head.name], pose["Head"])
-        return {'FINISHED'}
+        return _turn(self, context, lambda whole: turn_head(obj, not head_free(obj), whole or not has_controls(obj)))
 
 
 class RIGKIT_OT_controls_option(_ControlsOp, bpy.types.Operator):
@@ -2007,17 +2040,21 @@ def _legs_switch(builder, obj):
                       {mode_id: ("op", "rig_kit.controls_mode", {"mode": mode_id}) for mode_id, _label, _u in FOLLOW_MODES})
 
 
+def _head_switch(builder, obj):
+    if can_turn_head(obj):
+        builder.switch("ctl:head", "Head inherits rotation", not head_free(obj), ("op", "rig_kit.controls_head", {}))
+
+
 def _options(builder, context, obj):
     """Only what matters in this mode: three rows at most."""
-    wm, mode, head = context.window_manager, current_mode(obj), obj.data.bones.get(ring_name("Head"))
+    wm, mode = context.window_manager, current_mode(obj)
     builder.block("Options", 250.0)
     if mode == 'FK' and can_follow(obj):
         _legs_switch(builder, obj)
     if "rk_floor" in obj and mode == 'IK':
         builder.switch("ctl:floor", "Feet stop at the floor", obj["rk_floor"] > 0.5,
                  ("op", "rig_kit.controls_option", {"prop": "rk_floor"}))
-    if head is not None:
-        builder.switch("ctl:head", "Head follows the torso", head.use_inherit_rotation, ("op", "rig_kit.controls_head", {}))
+    _head_switch(builder, obj)
     builder.segmented("ctl:scope", (('CLIP', "Switch whole clip"), ('HERE', "From this frame")), wm.rigkit_switch,
                 lambda value: setattr(wm, "rigkit_switch", value))
     if "rk_bend" in obj and max(obj.get("rk_ik_L_arm", 0.0), obj.get("rk_ik_R_arm", 0.0)) > 0.5:
@@ -2072,6 +2109,9 @@ def build_panel(builder, context):
         if can_follow(obj):
             builder.block("Legs in FK", 220.0)
             _legs_switch(builder, obj)
+        if can_turn_head(obj):
+            builder.block("Head", 220.0)
+            _head_switch(builder, obj)
         builder.block("What they do", 300.0)
         builder.text("FK: the rig's own legs, as they are now.")
         builder.text("IK: feet stay planted, you move feet and body.")
