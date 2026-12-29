@@ -915,14 +915,17 @@ def take_outbox(rig=True):
 def import_rig_bytes(name, data):
     """Mastery: import a rig Studio sent (its .rbxm bytes) with the .rbxm importer, and make its armature the one
     Studio talks to. Runs on the main thread (the server is served from a timer).
-    -> {"armature", "bones", "boxes", "locked"}
+    -> {"armature", "bones", "boxes", "locked", "online", "pictures"}
     boxes: how many parts are blocks, as nobody handed their mesh over; locked: which, [{"name", "mesh", "texture", "key", "hidden"}]
-    (key: its name in the file missing_parts.py takes)"""
+    (key: its name in the file missing_parts.py takes); pictures: how many are small or not there (studio_pieces.pictures_left)"""
     import os
     import re
     import shutil
     import tempfile
 
+    from ..rig import studio_pieces
+
+    pictures = studio_pieces.pictures_left()
     safe = re.sub(r"[^\w .\-]", "_", name).strip(" .")[:80] or "Rig"
     folder = tempfile.mkdtemp(prefix="rigkit_")
     path = os.path.join(folder, safe + ".rbxm")  # the importer may name the rig after its file
@@ -948,14 +951,14 @@ def import_rig_bytes(name, data):
         raise RuntimeError("Blender could not import " + name)
     utils.invalidate_armature_cache()
     if not new:
-        return {"armature": None, "bones": 0, "boxes": boxes, "locked": locked, "online": online}
+        return {"armature": None, "bones": 0, "boxes": boxes, "locked": locked, "online": online, "pictures": pictures}
     settings = getattr(bpy.context.scene, "rbx_anim_settings", None)
     if settings is not None:
         try:
             settings.rbx_anim_armature = new[0].name
         except (TypeError, ValueError):
             pass
-    return {"armature": new[0].name, "bones": len(new[0].data.bones), "boxes": boxes, "locked": locked, "online": online}
+    return {"armature": new[0].name, "bones": len(new[0].data.bones), "boxes": boxes, "locked": locked, "online": online, "pictures": pictures}
 
 
 def execute_get_bone_rest(task_id, armature_name):

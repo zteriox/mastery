@@ -125,6 +125,20 @@ def wear(obj, clothes):
     return count
 
 
+TEMPLATE = (585, 559)   # what Roblox takes for a shirt or pants
+
+
+def not_a_template(path):
+    """What to say about a picture that isn't laid out as a shirt or pants template, by its shape. "" when it could be one"""
+    image = bpy.data.images.load(path)
+    wide, high = image.size
+    bpy.data.images.remove(image)
+    if not high or abs(wide / high * TEMPLATE[1] / TEMPLATE[0] - 1) < 0.03:
+        return ""
+    return "That picture is %d x %d, not a clothes template (%d x %d), so it looks scrambled. A texture from an exported rig is laid out differently" % (
+        wide, high, *TEMPLATE)
+
+
 def show_textures(context):
     """Solid views show the pictures, not one colour a part."""
     for window in context.window_manager.windows:
@@ -157,6 +171,9 @@ class RIGKIT_OT_wear(bpy.types.Operator, ImportHelper):
         except RuntimeError as error:
             self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
+        odd = not_a_template(self.filepath) if self.kind != "FACE" else ""
+        if odd:
+            self.report({'WARNING'}, odd)
         show_textures(context)
         hud.tag_redraw()
         return {'FINISHED'}

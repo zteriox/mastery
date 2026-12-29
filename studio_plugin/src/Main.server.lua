@@ -1363,14 +1363,14 @@ local function sendRig(model: Model)
 	end
 	missing.model, missing.locked = model, if type(result.locked) == "table" then result.locked else {}
 	if not result.armature then
-		say("Blender imported " .. model.Name .. ", but it has no joints, so there is no armature." .. RigSend.lockedNote(result, problems), true)
+		say("Blender imported " .. model.Name .. ", but it has no joints, so there is no armature." .. RigSend.lockedNote(result, problems) .. RigSend.picturesNote(result), true)
 		return
 	end
 	conn:connect()
 	state.armature = result.armature
 	save("Armature", result.armature)
 	setArmatureText(result.armature)
-	say(string.format("%s is in Blender as %s (%d bones), picked in Sync.%s", model.Name, result.armature, result.bones, RigSend.lockedNote(result, problems)))
+	say(string.format("%s is in Blender as %s (%d bones), picked in Sync.%s", model.Name, result.armature, result.bones, RigSend.lockedNote(result, problems) .. RigSend.picturesNote(result)))
 end
 
 UI.button(blenderSec, "Send rig to Blender", function()

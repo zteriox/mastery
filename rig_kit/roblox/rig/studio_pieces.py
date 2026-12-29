@@ -11,6 +11,7 @@ import zlib
 from . import filemesh, textures
 
 MAGIC = b"MPC1"
+_left = {}         # the pictures Blender hasn't in full, {asset: whether it has Roblox's small public one}: until the rig comes
 MOST = 4_000_000   # corners or faces of one mesh, pixels a side of 16384: more is not a mesh or an image of Roblox's
 
 
@@ -38,7 +39,7 @@ def _once(refs, had):
 
 def missing(data):
     """What Roblox won't give Blender of a rig (its .rbxm bytes). What it does give is kept for the import that follows.
-    -> {"meshes": [ids], "images": [ids]}"""
+    -> {"meshes": [ids], "images": [ids], "small": [those of the images it has Roblox's small public picture of]}"""
     from ..core.rbxm import parse_rbxm
 
     filemesh.release_import_cache()   # a refusal of an earlier try, or a rig that never followed
@@ -47,11 +48,23 @@ def missing(data):
     if filemesh._is_online_access_allowed():
         filemesh.prefetch_filemeshes(meshes, allow_local_paths=False)
         textures.prefetch_texture_bytes(images)
+    images = _once(images, lambda ref: textures._texture_asset_key(ref) in textures._IMAGE_BYTES_CACHE
+                   and textures._texture_asset_key(ref) not in textures._THUMBNAILS)
+    _left.clear()
+    _left.update((textures._texture_asset_key(ref), textures._texture_asset_key(ref) in textures._THUMBNAILS) for ref in images)
     return {
         "meshes": _once(meshes, lambda ref: filemesh._filemesh_asset_key(ref) in filemesh._FILEMESH_CACHE),
-        "images": _once(images, lambda ref: textures._texture_asset_key(ref) in textures._IMAGE_BYTES_CACHE
-                        and textures._texture_asset_key(ref) not in textures._THUMBNAILS),
+        "images": images,
+        "small": [ref for ref in images if _left[textures._texture_asset_key(ref)]],
     }
+
+
+def pictures_left():
+    """What nobody handed over in full, asked once a rig. -> {"small": how many are the small public picture, "none": how many aren't there}"""
+    small = sum(_left.values())
+    found = {"small": small, "none": len(_left) - small}
+    _left.clear()
+    return found
 
 
 def _read_mesh(data):
@@ -134,6 +147,7 @@ def take(kind, ref, data):
             textures._IMAGE_PREFETCH_FAILURES.pop(name, None)
             textures._PREFETCH_FAILED_REFS.discard(name)
         textures._THUMBNAILS.discard(key)
+        _left.pop(key, None)
         textures._PART_MATERIAL_CACHE.clear()       # and the materials made with it
     else:
         raise ValueError("mesh or image")

@@ -166,7 +166,11 @@ function RigSend.send(conn: any, bytes: string, progress: ((number, number) -> (
 			took += 1
 		else
 			problems[numberOf(job[2])] = tostring(problem)
-			warn(string.format("Mastery: the %s %s didn't go to Blender: %s", job[1], job[2], tostring(problem)))
+			-- somebody else's picture that Blender has the small one of is no trouble: picturesNote says it
+			local fine = job[1] == "image" and string.find(tostring(problem), "permission") and table.find(missing.small or {}, job[2])
+			if not fine then
+				warn(string.format("Mastery: the %s %s didn't go to Blender: %s", job[1], job[2], tostring(problem)))
+			end
 		end
 	end
 	return took, problems
@@ -213,6 +217,22 @@ function RigSend.lockedNote(result: any, problems: { [string]: string }?): strin
 	end
 	return " " .. came .. (if #owners > 0 then "uploaded by " .. table.concat(owners, " and ") .. ", and " else "")
 		.. "Roblox won't open the mesh for you. Press Get missing parts."
+end
+
+-- What to say about clothes and textures that didn't come in full. "" when they all did, or Blender is an older Mastery
+function RigSend.picturesNote(result: any): string
+	local left = result.pictures
+	if type(left) ~= "table" then
+		return ""
+	end
+	local function count(many: number): string
+		return if many == 1 then "1 picture (clothes, textures)" else many .. " pictures (clothes, textures)"
+	end
+	if left.none > 0 and result.online == false then
+		return " " .. count(left.none) .. " didn't come: turn on Allow Online Access in Blender (Preferences, System) and send it again."
+	end
+	return (if left.none > 0 then " " .. count(left.none) .. " didn't come: Roblox gives them only to who uploaded them." else "")
+		.. (if left.small > 0 then " " .. count(left.small) .. " came as Roblox's smaller preview, because somebody else uploaded them." else "")
 end
 
 -- The same parts through Studio's own Export Selection, which writes an .obj with their textures. Blender's side:

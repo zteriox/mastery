@@ -6125,6 +6125,12 @@ def _in_the_way(box, part_entries):
     return False
 
 
+def _pictures_note(count):
+    """Mastery: clothes and textures that stayed away because Blender may not go online."""
+    return "" if not count else " %d picture%s (clothes, textures) %s missing: turn on Allow Online Access (Preferences, System) and import it again." % (
+        count, "" if count == 1 else "s", "is" if count == 1 else "are")
+
+
 def _stand_in_note(count):
     if not count:
         return ""
@@ -6870,7 +6876,7 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
         paths = [p for p in paths if not (p in seen or seen.add(p))]
 
         imported = 0
-        self.stand_ins = 0
+        self.stand_ins = self.no_pictures = 0
         failures = []
         for path in paths:
             result = self._import_one(context, path)
@@ -6891,7 +6897,8 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
             )
         else:
             release_transient_import_memory()
-            self.report({"WARNING" if self.stand_ins else "INFO"}, f"Imported {imported} model(s)." + _stand_in_note(self.stand_ins))
+            self.report({"WARNING" if self.stand_ins or self.no_pictures else "INFO"},
+                        f"Imported {imported} model(s)." + _stand_in_note(self.stand_ins) + _pictures_note(self.no_pictures))
         return {"FINISHED"}
 
     def _import_one(self, context, filepath):
@@ -7206,6 +7213,11 @@ class OBJECT_OT_ImportRbxm(bpy.types.Operator, ImportHelper):
             for ref in (shirt_template, pants_template, face_ref):
                 if ref:
                     texture_refs.append(ref)
+            if not _filemesh_mod._is_online_access_allowed():
+                self.no_pictures += len({
+                    key for key in map(_textures_mod._texture_asset_key, texture_refs)
+                    if key.startswith("asset:") and key not in _textures_mod._IMAGE_BYTES_CACHE and key not in _textures_mod._IMAGE_CACHE
+                })
             if is_place:
                 from ..rig.terrain import smooth_grid_material_enums
 

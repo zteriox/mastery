@@ -119,8 +119,8 @@ function Connection:send(armature: string, animation: any): (boolean, string?)
 	return true, if read and type(answer) == "table" and type(answer.note) == "string" then answer.note else nil
 end
 
--- Before a rig: which of its meshes and images Roblox won't give Blender. nil and why: it can't say (an older Mastery, or no answer).
-function Connection:missing(bytes: string): ({ meshes: { string }, images: { string } }?, string?)
+-- Before a rig: which of its meshes and images Roblox won't give Blender (small: the images it has a small picture of). nil and why: it can't say (an older Mastery, or no answer).
+function Connection:missing(bytes: string): ({ meshes: { string }, images: { string }, small: { string }? }?, string?)
 	local ok, body = request(self, "POST", "/rig_missing", bytes)
 	if not ok then
 		return nil, tostring(body)
