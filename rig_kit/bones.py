@@ -5,7 +5,7 @@ without the add-on, and export ignores it. A bone stays visible while any collec
 """
 import bpy
 
-from . import dock_icons, hud
+from . import dock_icons, hud, older
 
 
 def rig_of(context):
@@ -76,7 +76,7 @@ class RIGKIT_OT_bcoll_rename(_RigOp, bpy.types.Operator):
 
     def invoke(self, context, event):
         self.name = active_coll(rig_of(context)).name
-        return context.window_manager.invoke_props_dialog(self, width=260, title="Rename Collection")
+        return older.ask(context, self, width=260, title="Rename Collection")
 
     def draw(self, context):
         self.layout.activate_init = True   # the field starts in typing mode, text selected

@@ -16,7 +16,7 @@ import numpy as np
 
 import bpy
 
-from . import controls, curves, dock_icons, drag, hud, keys, noise, pins, shared, switching
+from . import controls, curves, dock_icons, drag, hud, keys, noise, older, pins, shared, switching
 from .controls import rig_of
 
 SAVED = "rigkit_layers"
@@ -512,7 +512,7 @@ class RIGKIT_OT_layer_add(_LayerOp, bpy.types.Operator):
     def invoke(self, context, event):
         now = head(rig_of(context))
         self.name = self.name or "Layer %d" % (len(now["layers"]) + 1 if now else 1)
-        return context.window_manager.invoke_props_dialog(self, width=260)
+        return older.ask(context, self, width=260)
 
     def go(self, context, obj):
         add(obj, self.name.strip())

@@ -17,7 +17,7 @@ import gpu
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Quaternion, Vector
 
-from . import controls, curves, dock_icons, hud, library, noise, posing, shared, switching
+from . import controls, curves, dock_icons, hud, library, noise, older, posing, shared, switching
 from .controls import rig_of
 
 SIZE = 192          # the picture, in pixels
@@ -303,7 +303,7 @@ class RIGKIT_OT_shelf_save(bpy.types.Operator):
 
     def invoke(self, context, event):
         self.name = self.name or "Pose %d" % (len(poses()) + 1)
-        return context.window_manager.invoke_props_dialog(self, width=280)
+        return older.ask(context, self, width=280)
 
     def execute(self, context):
         obj = rig_of(context)
@@ -363,7 +363,7 @@ class RIGKIT_OT_shelf_delete(bpy.types.Operator):
         return picked() is not None
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_confirm(self, event, title="Delete %s?" % picked()["name"], message="The pose goes from every file.", confirm_text="Delete")
+        return older.ask(context, self, event, title="Delete %s?" % picked()["name"], message="The pose goes from every file.", confirm_text="Delete")
 
     def execute(self, context):
         pose = picked()

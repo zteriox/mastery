@@ -520,8 +520,9 @@ function Tool.new(deps: any): any
 		end
 		for side in pairs(COLORS) do
 			local arm = (folder.Parent :: any)[side .. " Arm"] :: BasePart
-			local size = arm.Size.Y / 2
-			add(side, nil, arm, CFrame.new(0, (CUFF_UP - 1) * size, 0), CUFF * arm.Size.X, CUFF * arm.Size.Z, size)
+			local seat, large = Hands.seat(arm)
+			local fits = large / (arm.Size.Y / 2)
+			add(side, nil, arm, seat * CFrame.new(0, CUFF_UP * large, 0), CUFF * arm.Size.X * fits, CUFF * arm.Size.Z * fits, arm.Size.Y / 2)
 		end
 		table.insert(links, UserInputService.InputEnded:Connect(function(input)
 			if input.UserInputType == Enum.UserInputType.MouseButton1 and pull then

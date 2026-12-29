@@ -20,7 +20,7 @@ import math
 import bpy
 from mathutils import Matrix, Vector
 
-from . import controls, curves, dock_icons, hud, shared
+from . import controls, curves, dock_icons, hud, older, shared
 
 CAM_PART, CAM_TARGET, FOV_PART, ROOT_PART = "CamPart", "CamTarget", "FovPart", "RootPart"
 DEFAULT_MM = 1.7851849794387817   # lens 71.4 mm on the 100 mm sensor: Roblox's default 70° field of view
@@ -586,7 +586,7 @@ class RIGKIT_OT_camera_remove(bpy.types.Operator):
 
     def invoke(self, context, event):
         rig = the_camera_rig(context)
-        return context.window_manager.invoke_confirm(self, event, title="Remove %s?" % rig.name,
+        return older.ask(context, self, event, title="Remove %s?" % rig.name,
                                                      message="The rig, its camera and their animation leave the file.",
                                                      confirm_text="Remove", icon='WARNING')
 

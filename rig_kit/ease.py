@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 import bpy
 
-from . import curves, hud, keys
+from . import curves, hud, keys, older
 from .controls import rig_of
 
 
@@ -401,7 +401,7 @@ class RIGKIT_OT_ease_save(bpy.types.Operator):
     name: bpy.props.StringProperty(name="Name", default="My ease")
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=240, confirm_text="Save")
+        return older.ask(context, self, width=240, confirm_text="Save")
 
     def execute(self, context):
         name = self.name.strip()

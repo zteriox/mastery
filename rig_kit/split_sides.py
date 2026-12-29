@@ -171,6 +171,8 @@ def split(obj, context, parts='AUTO', side='AUTO'):
     custom = mesh.has_custom_normals
     if custom:
         layer = whole.loops.layers.float_vector.new(NORMAL)
+        if hasattr(mesh, "calc_normals_split"):   # Blender 4.0 works them out only when asked
+            mesh.calc_normals_split()
         normals = [Vector(corner.vector) for corner in mesh.corner_normals]
         index = 0
         for face in whole.faces:
@@ -211,6 +213,8 @@ def split(obj, context, parts='AUTO', side='AUTO'):
         part.to_mesh(data)
         part.free()
         if carried:
+            if hasattr(data, "use_auto_smooth"):   # Blender 4.0 shows them only with it
+                data.use_auto_smooth = True
             data.normals_split_custom_set(carried)
         piece.data = data
         if piece is not obj:

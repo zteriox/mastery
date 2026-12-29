@@ -18,13 +18,15 @@ import math
 
 import bmesh
 import bpy
-from mathutils import Matrix, Vector
+import numpy
+from mathutils import Color, Matrix, Vector
 
 from . import body, controls, curves, dock_icons, hud, layers, pins, posing, rigs, shared, switching, to_r15
 from .controls import CTRL, FLAG, HAND, rig_of
 
 ARMS = {"L": "Left Arm", "R": "Right Arm"}
 SHOWN, HIDDEN = "Hands", "Finger bones"   # the bone collections
+COLOR = "mastery_hand_color"   # on a piece: the colour its hand was given
 PLAIN = "Mastery Hand"   # the material of a hand whose arm has none
 
 # finger: (where across the arm's end, the lengths of its pieces, width, thickness)
@@ -36,6 +38,9 @@ TWIST, LEAN, SETTLED = 21.0, 9.0, 28.0   # the thumb: turned round its own lengt
 THUMB_OUT, THUMB_ACROSS = 30.0, -9.0     # how it stands on the arm at rest
 REST, HINGE = 12.0, 0.015                # the bend the pieces are cut for, and how far to the knuckle side a joint sits
 TIP, THUMB_TIP, EDGE, SEAM, TIP_EDGE, SUNK = 0.90, 0.82, 0.030, 0.019, 0.046, 0.10
+THUMB_IN = 0.43   # how far to its side a thumb goes that is in the arm
+ROW_WIDE, ROW_OUT = 0.445, 0.45   # how far the row of fingers goes to its sides, and to the knuckle side
+SAME = 0.05   # an arm that ends this close to a plain block's end counts as one
 
 RELAXED = {"Index": (0, 15, 15, 1), "Middle": (-1, 14, 14, 0), "Ring": (-2, 13, 13, 0), "Pinky": (-3, 11, 12, -1)}   # bends, sideways
 # finger: (how far it closes, how much further its last joint goes, its share of a spread)
@@ -173,7 +178,7 @@ def _pieces():
 # ---------------------------------------------------------------- putting them on
 
 def _hand_space(obj, side):
-    """A hand's axes in the armature, a stud long: mirrored for the left hand."""
+    """A hand's axes in the armature, a stud long, on the end of a plain block arm: mirrored for the left hand."""
     middle, up, front = controls.part_frame(obj, ARMS[side])
     away = front.cross(up) * (1.0 if side == "R" else -1.0)
     size = controls.stud(obj)
@@ -182,17 +187,101 @@ def _hand_space(obj, side):
     return space
 
 
-def _arm_look(obj, side, space):
-    """How the arm's end looks: (material, its collection, {uv map: point}, {colour attribute: (kind, domain, colour)}).
-    A hand wears the arm's own material, with every face on that one spot, so it goes with a shirt or a skin."""
+def _arm_mesh(obj, side):
+    """The mesh that is this arm, or None"""
     arm = ARMS[side]
     meshes = [mesh for mesh in rigs.members(obj, bpy.context.scene) if mesh.type == 'MESH' and len(mesh.data.polygons)
               and (mesh.parent_bone == arm or any(getattr(hold, "subtarget", "") == arm for hold in mesh.constraints))]
-    mesh = min(meshes, key=lambda mesh: (not mesh.visible_get(), arm.lower() not in mesh.name.lower(), mesh.name), default=None)   # (not a sleeve or a bracelet)
+    return min(meshes, key=lambda mesh: (not mesh.visible_get(), arm.lower() not in mesh.name.lower(), mesh.name), default=None)   # (not a sleeve or a bracelet)
+
+
+def _to_hand(obj, side, space, mesh):
+    """From the mesh's own points to the hand's axes, however the arm is posed"""
+    arm = ARMS[side]
+    return (obj.matrix_world @ obj.pose.bones[arm].matrix @ obj.data.bones[arm].matrix_local.inverted() @ space).inverted() @ mesh.matrix_world
+
+
+def _reach(section, along, at):
+    """How far a cut through the arm goes out along x (0) or y (1), where its other side is at this place; None beside it.
+    section: the points of its outline, taken as if it had no dents"""
+    other, out = section[:, 1 - along], section[:, along]
+    before, after = other <= at, other >= at
+    if not before.any() or not after.any():
+        return None
+    gap = other[after][None, :] - other[before][:, None]
+    part = numpy.where(gap > 1e-9, (at - other[before][:, None]) / numpy.maximum(gap, 1e-9), 0.0)
+    ways = out[before][:, None] * (1 - part) + out[after][None, :] * part
+    return float(numpy.maximum(ways, numpy.where(gap > 1e-9, ways, out[after][None, :])).max())
+
+
+def fit(points, edges):
+    """Where a hand goes on an arm, and how large: (x, y, z, size), all in studs from the end of a plain block arm, which
+    gives (0, 0, 0, 1). It gets the wrist's own size, and lies within the arm all the way up, so that it can go in there.
+    studio_plugin/src/HandsFit.lua does the same: change both. points: the arm's mesh in the hand's axes; edges: pairs"""
+    first, second = points[edges].transpose(1, 0, 2)
+
+    def cut(height):
+        through = (first[:, 2] > height) != (second[:, 2] > height)
+        start, end = first[through], second[through]
+        return (start + (end - start) * ((height - start[:, 2]) / (end[:, 2] - start[:, 2]))[:, None])[:, :2]
+    plain = (0.0, 0.0, 0.0, 1.0)
+    if not len(edges):
+        return plain
+    lowest = points[:, 2].min()
+    cuts = [(height, section, numpy.ptp(section, axis=0)) for height in lowest + 0.001 + 0.02 * numpy.arange(50) for section in (cut(height),) if len(section) > 2]
+    if not cuts:
+        return plain
+    # a point or a loose bit below the wrist is not the end: that is where the arm has half its width
+    half = numpy.max([wide for _height, _section, wide in cuts], axis=0) / 2
+    end = next((height for height, _section, wide in cuts if (wide >= half).all()), cuts[0][0])
+    wrist = cut(end + SUNK)   # where the fingers stand in it
+    if len(wrist) < 3:
+        return plain
+    middle, whole = float(wrist[:, 0].min() + wrist[:, 0].max()) / 2, float(numpy.ptp(wrist, axis=0).min())
+    front = float(wrist[:, 1].max())
+    x, y, size = middle, front - whole / 2, whole
+    ways = [(step, aside) for step in range(21) for aside in range(11)]   # as large as goes in, then as little to the palm as goes
+    walls, walls_of = [], None
+    for step, aside in ways:
+        large = whole * (1 - 0.02 * step)
+        if walls_of != step:
+            walls, walls_of = [section for section in (cut(end + SUNK + up / 10 * large) for up in range(10)) if len(section) > 2], step
+        at = middle - 0.02 * aside * large
+        thumbs = [_reach(section, 1, at + (THUMB_AT.x + way) * large) for section in walls for way in (-0.14, 0.14)]
+        if None in thumbs:
+            continue
+        back = min(front - large / 2, min(thumbs) - THUMB_IN * large)
+        rows = [_reach(section, 0, back + way * large) for section in walls for way in (-ROW_WIDE, ROW_WIDE)]
+        if None not in rows and min(rows) - ROW_OUT * large >= at - 0.01:
+            x, y, size = at, back, large
+            break
+    if max(abs(x), abs(y), abs(end)) <= SAME and abs(size - 1) <= SAME * 2:
+        return plain
+    return x, y, float(end), size
+
+
+def _seat(obj, side, space, mesh):
+    """The hand's axes on the end of the arm's own mesh, and how large the hand is against one for a block. A plain arm
+    gives space itself."""
+    if mesh is None:
+        return space, 1.0
+    points = numpy.empty(len(mesh.data.vertices) * 3)
+    mesh.data.vertices.foreach_get("co", points)
+    to_hand = numpy.array(_to_hand(obj, side, space, mesh))
+    edges = numpy.empty(len(mesh.data.edges) * 2, dtype=numpy.int32)
+    mesh.data.edges.foreach_get("vertices", edges)
+    *offset, size = fit(points.reshape(-1, 3) @ to_hand[:3, :3].T + to_hand[:3, 3], edges.reshape(-1, 2))
+    if not any(offset) and size == 1:
+        return space, 1.0
+    return space @ Matrix.Translation(offset) @ Matrix.Diagonal((size, size, size, 1)), size
+
+
+def _arm_look(obj, side, space, mesh):
+    """How the arm's end looks: (material, its collection, {uv map: point}, {colour attribute: (kind, domain, colour)}).
+    A hand wears the arm's own material, with every face on that one spot, so it goes with a shirt or a skin."""
     if mesh is None:
         return None, None, {}, {}
-    data = mesh.data
-    to_hand = (obj.matrix_world @ obj.pose.bones[arm].matrix @ obj.data.bones[arm].matrix_local.inverted() @ space).inverted() @ mesh.matrix_world
+    data, to_hand = mesh.data, _to_hand(obj, side, space, mesh)
     end = min(data.polygons, key=lambda face: round((to_hand @ face.center).z, 3) - face.area * 1e-6)
     loops = list(end.loop_indices)
     spots = {layer.name: sum((layer.data[loop].uv for loop in loops), Vector((0, 0))) / len(loops) for layer in data.uv_layers}
@@ -212,22 +301,28 @@ def _plain():
     return material
 
 
+def _dress(data, look):
+    """A piece's mesh gets an arm's look (_arm_look)."""
+    material, _collection, spots, shades = look
+    data.materials.clear()
+    data.materials.append(material or _plain())
+    for layer, spot in spots.items():
+        (data.uv_layers.get(layer) or data.uv_layers.new(name=layer)).data.foreach_set("uv", [*spot] * len(data.loops))
+    for layer, (kind, domain, colour) in shades.items():
+        for item in (data.color_attributes.get(layer) or data.color_attributes.new(layer, kind, domain)).data:
+            item.color = colour
+
+
 def _add_mesh(obj, name, shape, place, look, size, mirror):
     """One piece, held by its bone as the rig's own parts are. place: the piece seen from its bone."""
-    material, collection, spots, shades = look
+    collection = look[1]
     if mirror:
         bmesh.ops.scale(shape, vec=(-1, 1, 1), verts=shape.verts)
         bmesh.ops.reverse_faces(shape, faces=shape.faces)
     bmesh.ops.scale(shape, vec=(size, size, size), verts=shape.verts)
     data = bpy.data.meshes.new(name)
     shape.to_mesh(data)
-    data.materials.append(material or _plain())
-    for layer, spot in spots.items():
-        data.uv_layers.new(name=layer).data.foreach_set("uv", [*spot] * len(data.loops))
-    for layer, (kind, domain, colour) in shades.items():
-        made = data.color_attributes.new(layer, kind, domain)
-        for item in made.data:
-            item.color = colour
+    _dress(data, look)
     piece = bpy.data.objects.new(name, data)
     piece[HAND] = 1
     (collection or (obj.users_collection or [bpy.context.scene.collection])[0]).objects.link(piece)
@@ -334,8 +429,10 @@ def add(obj):
     if taken:
         raise RuntimeError("This rig already has a bone called %s" % taken[0])
     bpy.context.view_layer.update()
-    spaces = {side: _hand_space(obj, side) for side in ARMS}
-    looks = {side: _arm_look(obj, side, space) for side, space in spaces.items()}
+    arms = {side: _arm_mesh(obj, side) for side in ARMS}
+    seats = {side: _seat(obj, side, _hand_space(obj, side), mesh) for side, mesh in arms.items()}
+    spaces = {side: space for side, (space, _fits) in seats.items()}
+    looks = {side: _arm_look(obj, side, spaces[side], mesh) for side, mesh in arms.items()}
     _edit(obj)
     mirrored = arm.use_mirror_x
     arm.use_mirror_x = False   # (it would make every bone twice)
@@ -365,8 +462,8 @@ def add(obj):
     for side, space in spaces.items():
         for finger in CONTROLS:
             shown.assign(arm.bones[control_name(finger, side)])
-        cuff = obj.pose.bones[control_name(WHOLE, side)]
-        _band(cuff, side, Vector((0, -0.10 * size, 0)), Matrix.Identity(3), (1.1 * size, 1.1 * size))
+        cuff, large = obj.pose.bones[control_name(WHOLE, side)], size * seats[side][1]
+        _band(cuff, side, Vector((0, -0.10 * large, 0)), Matrix.Identity(3), (1.1 * large, 1.1 * large))
         flip = Matrix.Diagonal((-1, 1, 1, 1)) if side == "L" else Matrix.Identity(4)
         for (finger, number), shape in _pieces().items():
             name = bone_name(finger, number, side)
@@ -375,15 +472,15 @@ def add(obj):
             place = arm.bones[name].matrix_local.inverted() @ space @ rest[finger, number][0] @ flip   # (two mirrors: a plain turn)
             turn = place.to_3x3().normalized().to_4x4()
             turn.translation = place.translation
-            _add_mesh(obj, name, shape, turn, looks[side], size, side == "L")
+            _add_mesh(obj, name, shape, turn, looks[side], large, side == "L")
             shape.free()
             count += 1
             if not number:
                 wide, thick = (FINGERS[finger][2:] if finger in FINGERS else (THUMB_WIDE, THUMB_THICK))
                 length = (FINGERS[finger][1] if finger in FINGERS else THUMB)[0]
                 # the band's own axis is Y, a piece runs along -Z
-                _band(obj.pose.bones[control_name(finger, side)], side, turn @ Vector((0, 0, -0.55 * length * size)), (turn @ _turn(90, 'X')).to_3x3(),
-                      ((thick + 0.045) * size, (wide + 0.024) * size), obj.pose.bones[name])
+                _band(obj.pose.bones[control_name(finger, side)], side, turn @ Vector((0, 0, -0.55 * length * large)), (turn @ _turn(90, 'X')).to_3x3(),
+                      ((thick + 0.045) * large, (wide + 0.024) * large), obj.pose.bones[name])
         _drive(obj, side, size, space)
         cuff.lock_location[1] = False
     bpy.context.view_layer.update()
@@ -392,6 +489,59 @@ def add(obj):
 
 def pieces_of(obj):
     return [piece for piece in bpy.data.objects if piece.get(HAND) and any(getattr(hold, "target", None) == obj for hold in piece.constraints)]
+
+
+def _side_pieces(obj, side):
+    start = "Left" if side == "L" else "Right"
+    return [piece for piece in pieces_of(obj) if next(hold.subtarget for hold in piece.constraints if getattr(hold, "target", None) == obj).startswith(start)]
+
+
+def color_of(obj, side):
+    """The colour a hand was given (as on the screen, 0..1), or None: it looks like its arm"""
+    piece = next(iter(_side_pieces(obj, side)), None)
+    return tuple(piece[COLOR]) if piece is not None and COLOR in piece else None
+
+
+def paint(obj, side, color=None):
+    """One hand in a colour of its own; without one, back to what its arm looks like."""
+    pieces = _side_pieces(obj, side)
+    if not pieces:
+        return
+    if color is None:
+        look = _arm_look(obj, side, _hand_space(obj, side), _arm_mesh(obj, side))
+        for piece in pieces:
+            _dress(piece.data, look)
+            if COLOR in piece:
+                del piece[COLOR]
+        return
+    material = pieces[0].data.materials[0] if COLOR in pieces[0] and pieces[0].data.materials else None
+    if material is None or HAND not in material:
+        material = bpy.data.materials.new("%s %s %s" % (PLAIN, side, obj.name))
+        material[HAND] = 1
+        if material.node_tree is None:
+            material.use_nodes = True
+    linear = (*Color(color[:3]).from_srgb_to_scene_linear(), 1.0)
+    material.diffuse_color = linear
+    node = next((node for node in material.node_tree.nodes if node.type == 'BSDF_PRINCIPLED'), None)
+    if node is not None:
+        node.inputs["Base Color"].default_value = linear
+    for piece in pieces:
+        piece[COLOR] = [float(value) for value in color[:3]]
+        data = piece.data
+        if len(data.materials) != 1 or data.materials[0] != material:
+            data.materials.clear()
+            data.materials.append(material)
+        for layer in data.color_attributes:   # (a view that shows those)
+            for item in layer.data:
+                item.color = linear
+
+
+def wear_again(obj):
+    """The arms look different now: hands without a colour of their own follow."""
+    if has_hands(obj):
+        for side in ARMS:
+            if color_of(obj, side) is None:
+                paint(obj, side)
 
 
 def strip(obj):
@@ -667,6 +817,76 @@ class RIGKIT_OT_hands_grow(_HandOp, bpy.types.Operator):
 
 # ---------------------------------------------------------------- HUD panel
 
+class RIGKIT_OT_hands_color(bpy.types.Operator):
+    """Give the hands a colour of their own. It goes to Studio with the animation"""
+    bl_idname = "rig_kit.hands_color"
+    bl_label = "Hand Colour"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    like_arm: bpy.props.BoolProperty(options={'SKIP_SAVE', 'HIDDEN'})
+
+    @classmethod
+    def poll(cls, context):
+        return has_hands(lead(context))
+
+    @classmethod
+    def description(cls, context, properties):
+        return "Back to what the arm looks like" if properties.like_arm else cls.__doc__
+
+    def invoke(self, context, event):
+        if self.like_arm:
+            return self.execute(context)
+        obj = lead(context)
+        _picking[0] = True
+        try:
+            context.window_manager.rigkit_hand_color = color_of(obj, _sides(context)[-1]) or shown_color(obj, _sides(context)[-1])
+        finally:
+            _picking[0] = False
+        return context.window_manager.invoke_popup(self, width=220)
+
+    def draw(self, context):
+        self.layout.template_color_picker(context.window_manager, "rigkit_hand_color", value_slider=True)
+        self.layout.prop(context.window_manager, "rigkit_hand_color", text="")
+
+    def execute(self, context):
+        if self.like_arm:
+            for side in _sides(context):
+                paint(lead(context), side)
+            hud.tag_redraw()
+        return {'FINISHED'}
+
+
+_picking = [False]
+
+
+def _picked_color(self, context):
+    obj = lead(context)
+    if _picking[0] or not has_hands(obj):
+        return
+    for side in _sides(context):
+        paint(obj, side, self.rigkit_hand_color)
+    shared.undo_later("Hand colour")
+    hud.tag_redraw()
+
+
+def shown_color(obj, side):
+    """What a hand looks like now, as one colour: where the picker starts"""
+    piece = next(iter(_side_pieces(obj, side)), None)
+    material = piece.data.materials[0] if piece is not None and piece.data.materials else None
+    if material is None:
+        return 0.8, 0.8, 0.8
+    node = next((node for node in material.node_tree.nodes if node.type == 'TEX_IMAGE' and node.image is not None and len(node.image.pixels)), None) if material.node_tree is not None else None
+    if node is not None and piece.data.uv_layers.active is not None:
+        image, spot = node.image, piece.data.uv_layers.active.data[0].uv
+        wide, high = image.size
+        at = (min(int(spot.y % 1 * high), high - 1) * wide + min(int(spot.x % 1 * wide), wide - 1)) * image.channels
+        if image.channels >= 3:
+            return tuple(image.pixels[at:at + 3])
+    if len(piece.data.color_attributes):
+        return tuple(piece.data.color_attributes[0].data[0].color_srgb[:3])
+    return tuple(Color(material.diffuse_color[:3]).from_scene_linear_to_srgb())
+
+
 def _step(closed=0.0, spread=0.0):
     """A stepper's click or drag on the cuff."""
     context = bpy.context
@@ -730,6 +950,10 @@ def build(builder, context):
     builder.buttons([("hands:grow", "Grow out", ("op", "rig_kit.hands_grow", {}), {}), ("hands:back", "Pull in", ("op", "rig_kit.hands_grow", {"back": True}), {})], cols=2)
     builder.steppers([("hands:frames", "Over", "%d frames" % _length(context), _step_frames)])
     builder.steppers([("hands:out", "Out", "%d%%" % round(out_of(obj, _sides(context)[-1]) * 100), _step_out)])
+    builder.block("Colour", 190.0)
+    own = any(color_of(obj, side) is not None for side in _sides(context))
+    builder.buttons([("hands:color", "Pick a colour…", ("op", "rig_kit.hands_color", {}), {}),
+                     ("hands:like_arm", "Like the arm", ("op", "rig_kit.hands_color", {"like_arm": True}), {} if own else {"disabled": True})])
     builder.block("Each finger", 330.0)
     builder.text("Turn its band (R X X): it closes. R Z Z: sideways.")
     builder.text("Move it (G Z Z): it bends at the arm. The thumb: its tip.")
@@ -738,7 +962,7 @@ def build(builder, context):
     builder.note("They go to Studio with the animation, on an R6 rig. An FBX leaves them out.")
 
 
-CLASSES = (RIGKIT_OT_hands_add, RIGKIT_OT_hands_remove, RIGKIT_OT_hands_pose, RIGKIT_OT_hands_grow)
+CLASSES = (RIGKIT_OT_hands_add, RIGKIT_OT_hands_remove, RIGKIT_OT_hands_pose, RIGKIT_OT_hands_grow, RIGKIT_OT_hands_color)
 
 
 def register():
@@ -746,12 +970,13 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.WindowManager.rigkit_hand_side = bpy.props.EnumProperty(name="Which hand", items=[('L', "Left", ""), ('BOTH', "Both", ""), ('R', "Right", "")], default='BOTH')
     bpy.types.WindowManager.rigkit_hand_frames = bpy.props.IntProperty(name="Over how many frames the hands come out", default=0, min=0)   # 0: four tenths of a second
+    bpy.types.WindowManager.rigkit_hand_color = bpy.props.FloatVectorProperty(name="Hand colour", subtype='COLOR_GAMMA', size=3, min=0.0, max=1.0, default=(0.8, 0.8, 0.8), update=_picked_color, options={'SKIP_SAVE'})
     hud.add_panel("hands", "Hands", "Hands", dock_icons.POSE, build, order=48)
 
 
 def unregister():
     hud.remove_panel("hands")
-    for prop in ("rigkit_hand_side", "rigkit_hand_frames"):
+    for prop in ("rigkit_hand_side", "rigkit_hand_frames", "rigkit_hand_color"):
         if hasattr(bpy.types.WindowManager, prop):
             delattr(bpy.types.WindowManager, prop)
     for cls in reversed(CLASSES):

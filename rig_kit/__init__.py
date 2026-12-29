@@ -13,8 +13,8 @@ Everyone whose work is in here, and where: credits.py.
 bl_info = {
     "name": "Mastery",
     "author": "zter",
-    "version": (0, 23, 5),
-    "blender": (5, 0, 0),
+    "version": (0, 24, 0),
+    "blender": (4, 0, 0),
     "location": "3D Viewport > HUD (bottom), Sidebar > Mastery",
     "description": "Animation tools for Roblox rigs in one HUD: FK / IK controls, bone collections, pivots, dynamic parents, pose tools, motion paths, onion skin, key tools, animation checks, a cutscene camera rig that aims at a face, a clip library, rig presets, reference video, Roblox import / export and Studio sync",
     "category": "Animation",
@@ -25,9 +25,9 @@ import sys
 
 # In the order they are read again when an update is installed over a running Mastery. One that is new in that update has
 # not been read yet: it is imported (reloading it by name was an error, and Mastery didn't turn on)
-_FILES = ("keep", "logo", "dock_icons", "hud", "bones", "pivot", "parent", "shared", "path_curves", "path_ghosts",
+_FILES = ("older", "keep", "logo", "dock_icons", "hud", "bones", "pivot", "parent", "shared", "path_curves", "path_ghosts",
           "path_handles", "paths", "onion", "curves", "noise", "leg_ik", "fk_handles", "switching", "controls", "body",
-          "posing", "incoming", "check", "keys", "ease", "flow", "drag", "pins", "layers", "clips", "events", "rigs", "matching", "to_r15", "library", "shelf", "roblox_fbx", "split_sides", "roblox_hud", "blocky", "hands", "export_place", "hands_send",
+          "posing", "incoming", "check", "keys", "ease", "flow", "drag", "pins", "layers", "clips", "events", "rigs", "matching", "to_r15", "library", "shelf", "roblox_fbx", "split_sides", "roblox_hud", "blocky", "hands", "dress", "export_place", "hands_send",
           "camera", "camera_send", "shake", "limb_shake", "driver", "driver_send", "missing_parts", "shortcuts")
 # Every other file (the whole Roblox part, and what is only imported when it is needed) is forgotten first, so it is read
 # from the new version too. It used to stay the old one until Blender was restarted, under the new version's number.
@@ -44,7 +44,7 @@ for _file in _FILES:
 
 import bpy
 
-MODULES = (logo, hud, controls, blocky, bones, pivot, parent, posing, paths, onion, keys, ease, flow, drag, pins, layers, clips, rigs, matching, to_r15, library, shelf, hands, check, events, roblox_fbx, split_sides, roblox_hud, export_place, camera, camera_send, shake, limb_shake, driver, driver_send, missing_parts, shortcuts)
+MODULES = (older, logo, hud, controls, blocky, bones, pivot, parent, posing, paths, onion, keys, ease, flow, drag, pins, layers, clips, rigs, matching, to_r15, library, shelf, hands, dress, check, events, roblox_fbx, split_sides, roblox_hud, export_place, camera, camera_send, shake, limb_shake, driver, driver_send, missing_parts, shortcuts)
 
 
 def _theme_changed(self, context):
@@ -133,6 +133,7 @@ def register():
         m.register()
     hud.add_draw_handler()  # last, so the HUD draws over every feature's overlay
     keep.changed(None, None)   # the first time there is no file yet
+    keep.start()
 
 
 def unregister():

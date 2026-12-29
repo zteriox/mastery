@@ -12,7 +12,7 @@ Mastery is two parts that work together:
 - **The Blender add-on:** a dock of tools over the 3D view, for posing, animating and sending rigs to Roblox.
 - **The Studio plugin:** the same kind of dock inside Roblox Studio. It takes animations from Blender, plays them on your rig and saves them.
 
-Each part also works on its own. You need Blender 5.0 or newer.
+Each part also works on its own. You need Blender 4.0 or newer.
 
 [Install](#install) · [Connect Blender and Studio](#connect-blender-and-studio) · [The tools](#the-tools) · [Problems](#if-something-doesnt-work) · [Credits](#credits)
 
@@ -25,7 +25,7 @@ Don't use the green **Code > Download ZIP** button. That zip is the source code,
 ### Blender
 
 1. Keep the Blender zip zipped.
-2. Open **Edit > Preferences > Add-ons**. Click the small arrow at the top right, choose **Install from Disk**, and pick the zip.
+2. Open **Edit > Preferences > Add-ons**. Click the small arrow at the top right, choose **Install from Disk**, and pick the zip. In Blender 4.0 and 4.1, use the **Install** button at the top instead.
 3. Tick **Mastery** if it isn't on yet.
 
 The dock shows up at the bottom of the 3D view. If you can't see it, press **N**, open the **Mastery** tab and turn on **Show HUD**.

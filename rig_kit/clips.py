@@ -9,7 +9,7 @@ import zlib
 import bpy
 from bpy_extras.io_utils import ExportHelper
 
-from . import curves, driver, hud, keys
+from . import curves, driver, hud, keys, older
 
 PRIORITIES = ("Idle", "Movement", "Action", "Core")
 LOOP, PRIORITY = "rk_clip_loop", "rk_clip_priority"   # on the action: what was picked for it last time
@@ -211,7 +211,7 @@ class RIGKIT_OT_clips_send(_ClipsOp, bpy.types.Operator):
         if self.stuck(context):
             return {'CANCELLED'}
         self.fill(context)
-        return context.window_manager.invoke_props_dialog(self, width=380, confirm_text="Send")
+        return older.ask(context, self, width=380, confirm_text="Send")
 
     def execute(self, context):
         if self.stuck(context):

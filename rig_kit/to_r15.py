@@ -16,7 +16,7 @@ import os
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-from . import body, controls, curves, matching, noise, shared, switching
+from . import body, controls, curves, matching, noise, older, shared, switching
 from .controls import rig_of
 from .rig_names import ring_name
 
@@ -475,7 +475,7 @@ class RIGKIT_OT_to_r15(bpy.types.Operator):
         return lead_of(obj), _other(context, obj)
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=300, title="R6 to R15", confirm_text="Convert")
+        return older.ask(context, self, width=300, title="R6 to R15", confirm_text="Convert")
 
     def draw(self, context):
         obj, picked = self._rigs(context)

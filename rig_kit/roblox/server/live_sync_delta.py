@@ -14,6 +14,7 @@ _STRUCTURAL_KEYS = (
     "bone_hierarchy",
     "export_info",
     "events",
+    "hand_looks",
 )
 
 

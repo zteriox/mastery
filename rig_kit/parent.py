@@ -18,7 +18,7 @@ axis-angle bones weren't keyed (typo); Bake also keyed the parent bone when it w
 import bpy
 from bpy_extras import anim_utils
 
-from . import dock_icons, hud, shared
+from . import dock_icons, hud, older, shared
 
 PREFIX = "DP_"
 
@@ -261,7 +261,7 @@ class RIGKIT_OT_dp_clear(_DPOp, bpy.types.Operator):
     bl_label = "Clear Dynamic Parents"
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_confirm(self, event, title="Clear dynamic parents?",
+        return older.ask(context, self, event, title="Clear dynamic parents?",
                                                      message="Removes the switches and the child's keys on those frames.",
                                                      confirm_text="Clear")
 
@@ -279,7 +279,7 @@ class RIGKIT_OT_dp_bake(_DPOp, bpy.types.Operator):
 
     def invoke(self, context, event):
         scene = context.scene
-        return context.window_manager.invoke_confirm(self, event, title="Bake dynamic parents?",
+        return older.ask(context, self, event, title="Bake dynamic parents?",
                                                      message=f"Keys every frame {scene.frame_start}–{scene.frame_end}, "
                                                              "then removes the switches.", confirm_text="Bake")
 

@@ -19,7 +19,7 @@ import time
 import bpy
 from mathutils import Matrix, Vector
 
-from . import controls, hud, pivot
+from . import controls, hud, older, pivot
 from .controls import rig_of
 
 KEEP_OUT = {'CAMERA', 'LIGHT', 'SPEAKER', 'LIGHT_PROBE'}
@@ -281,6 +281,8 @@ def add(path, context):
         return set(getattr(bpy.data, kind)) - had[kind]
     with bpy.data.libraries.load(path, link=False) as (source, target):
         target.collections = list(source.collections)
+    if bpy.app.version >= (5, 0, 0):
+        older.move_hiders()
     collections = [each for each in target.collections if each is not None]
     collection = next((each for each in collections if "rigkit_rig" in each), None)
     lead = collection.get("rigkit_main") if collection is not None else None
@@ -353,7 +355,7 @@ class RIGKIT_OT_rig_save(bpy.types.Operator):
 
     def invoke(self, context, event):
         self.name = self.name or lead_of(rig_of(context)).name.strip("_")
-        return context.window_manager.invoke_props_dialog(self, width=300)
+        return older.ask(context, self, width=300)
 
     def draw(self, context):
         lead = lead_of(rig_of(context))
@@ -411,7 +413,7 @@ class RIGKIT_OT_rig_rename(bpy.types.Operator):
 
     def invoke(self, context, event):
         self.name = picked()["name"]
-        return context.window_manager.invoke_props_dialog(self, width=280)
+        return older.ask(context, self, width=280)
 
     def execute(self, context):
         old_path = picked()["path"]
@@ -439,7 +441,7 @@ class RIGKIT_OT_rig_delete(bpy.types.Operator):
         return picked() is not None
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_confirm(self, event, title="Delete " + picked()["name"] + "?",
+        return older.ask(context, self, event, title="Delete " + picked()["name"] + "?",
                                                      message="The preset is removed for good.", confirm_text="Delete")
 
     def execute(self, context):

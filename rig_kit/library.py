@@ -18,7 +18,7 @@ import urllib.parse
 import bpy
 from bpy_extras.io_utils import ImportHelper
 
-from . import controls, curves, dock_icons, hud, matching, noise, rigs, switching
+from . import controls, curves, dock_icons, hud, matching, noise, older, rigs, switching
 from .controls import CTRL, rig_of
 from .rig_names import bone_of_ring, old_ring_name, ring_name
 
@@ -318,7 +318,7 @@ class RIGKIT_OT_clip_save(bpy.types.Operator):
 
     def invoke(self, context, event):
         self.name = self.name or rig_of(context).animation_data.action.name
-        return context.window_manager.invoke_props_dialog(self, width=280)
+        return older.ask(context, self, width=280)
 
     def execute(self, context):
         obj = rig_of(context)
@@ -370,7 +370,7 @@ class RIGKIT_OT_clip_delete(bpy.types.Operator):
         return picked() is not None
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_confirm(self, event, title="Delete " + picked()["name"] + "?",
+        return older.ask(context, self, event, title="Delete " + picked()["name"] + "?",
                                                      message="The file is removed for good.", confirm_text="Delete")
 
     def execute(self, context):

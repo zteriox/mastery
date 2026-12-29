@@ -9,6 +9,7 @@ of three parts bends. Undo has the pose but not our key, which comes after it, s
 """
 import json
 import math
+import time
 import traceback
 
 import numpy as np
@@ -20,7 +21,7 @@ from bpy_extras.view3d_utils import location_3d_to_region_2d
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
 
-from . import body, controls, curves, dock_icons, hud, noise, shared, switching
+from . import body, controls, curves, dock_icons, hud, noise, older, shared, switching
 from .controls import rig_of
 from .drag import _carriers
 
@@ -380,7 +381,23 @@ def _clear(obj, seen):
     return moved
 
 
+_moved = [0.0]   # when the scene last changed
+_noted = [0]     # the operator that had run last when the keys were last written
+
+
+def _last_run():
+    ran = bpy.context.window_manager.operators
+    return ran[-1] if len(ran) else None
+
+
 def _dragging():
+    if not older.SEES_MODALS:   # Blender 4.0 and 4.1 don't say: once a move is in the history, or nothing has moved for a moment
+        last = _last_run()
+        if _noted[0] is None:   # (an undo: nothing is held)
+            return False
+        if last is not None and last.bl_idname.startswith("TRANSFORM_OT") and last.as_pointer() != _noted[0]:
+            return False
+        return time.monotonic() - _moved[0] < 0.6
     return any(operator.bl_idname.startswith("TRANSFORM_OT") for window in bpy.context.window_manager.windows
                for operator in window.modal_operators)
 
@@ -405,6 +422,8 @@ def _soon():
         return 0.05
     _busy[0] += 1
     try:
+        last = _last_run()
+        _noted[0] = last.as_pointer() if last is not None else 0
         _settle(obj)
     except Exception:
         traceback.print_exc()
@@ -424,6 +443,7 @@ def _on_update(scene, depsgraph):
     _busy[0] += 1
     try:
         look(obj)
+        _moved[0] = time.monotonic()
         if OWED in obj and not bpy.app.background and not bpy.app.timers.is_registered(_soon):
             bpy.app.timers.register(_soon, first_interval=0.02)
     except Exception:
@@ -447,6 +467,7 @@ def _on_frame(scene, depsgraph):
 def _on_undo(*_args):
     """Undo gives the pose from before our key back: what it owes is still written on the rig."""
     _state.clear()
+    _noted[0] = None
     obj = _rig()
     if obj is None:
         return

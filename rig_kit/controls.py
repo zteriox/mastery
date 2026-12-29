@@ -27,7 +27,7 @@ import bpy
 from bpy.app.handlers import persistent
 from mathutils import Euler, Matrix, Vector
 
-from . import curves, dock_icons, fk_handles, hud, leg_ik, noise, shared, switching
+from . import curves, dock_icons, fk_handles, hud, leg_ik, noise, older, shared, switching
 from .switching import SwitchError, mode_props
 
 from .rig_names import CTRL, bone_of_ring, old_ring_name, ring_name
@@ -412,14 +412,16 @@ def half_built(obj):
     return not has_controls(obj) and CTRL + "Root" in bones and bool(bones[CTRL + "Root"].get(FLAG))
 
 
+def _is_ours(driver):
+    """Whether a driver follows one of Mastery's switches"""
+    return any(target.data_path.startswith('["rk_') for variable in driver.driver.variables for target in variable.targets)
+
+
 def _clear_half(obj):
     """Take half made controls off again: the rig's own bones were not changed yet, or are put back."""
     arm = obj.data
     set_mode(obj, 'OBJECT')   # (what Edit Mode made is only in the bones after it)
-    if obj.animation_data is not None:
-        for driver in list(obj.animation_data.drivers):
-            if any(target.data_path.startswith('["rk_') for variable in driver.driver.variables for target in variable.targets):
-                obj.animation_data.drivers.remove(driver)
+    older.remove_drivers(obj, _is_ours)
     for name, collections in json.loads(obj.get("rk_colls", "{}")).items():
         if name in arm.bones:
             for collection in list(arm.bones[name].collections):
@@ -615,9 +617,9 @@ def _build(obj):
             for name, block in zip(limb_bones, ik_names["blocks"]):
                 _drive(obj, _copy(obj, name, block, "RK-IK"), "ik", ik=prop)
         for name in limb_bones:   # only the controls that move this limb right now are shown
-            _drive(obj, pose_bones[ring_name(name)], "ik > 0.5", "hide", ik=prop)
+            _drive(obj, older.hider(obj, ring_name(name)), "ik > 0.5", "hide", ik=prop)
         for name in (ik_names["ik"], ik_names["pole"]):
-            _drive(obj, pose_bones[name], "ik < 0.5", "hide", ik=prop)
+            _drive(obj, older.hider(obj, name), "ik < 0.5", "hide", ik=prop)
         snaps += [[ik_names["ik"], limb_bones[-1], tag], [ik_names["pole"], limb_bones[0], tag]]
     arm.show_names = arm.show_axes = False   # on for imported rigs; over the rings they are only noise
     obj["rk_snap"] = json.dumps(snaps)
@@ -690,11 +692,11 @@ def _finish_leg(obj, tag, leg, floor=False, onto=None):
     _dress_leg(obj, tag, leg)
     for key in ("ik", "hip", "pole"):
         pose_bones[bone_names[key]].rotation_mode = 'QUATERNION'
-        _drive(obj, pose_bones[bone_names[key]], "ik < 0.5", "hide", ik=prop)
+        _drive(obj, older.hider(obj, bone_names[key]), "ik < 0.5", "hide", ik=prop)
     if floor:
         _stop_at(obj, bone_names["ik"], (obj.matrix_world @ obj.data.bones[bone_names["ik"]].head_local).z)
     _drive(obj, _copy(obj, onto or leg, bone_names["leg"], "RK-IK"), "ik", ik=prop)
-    _drive(obj, pose_bones[switching.fk_name(obj, leg)], "ik > 0.5", "hide", ik=prop)
+    _drive(obj, older.hider(obj, switching.fk_name(obj, leg)), "ik > 0.5", "hide", ik=prop)
 
 
 def _master_of(obj):
@@ -987,8 +989,7 @@ def rename_old_controls(obj):
         had = json.loads(obj["rk_switches"])
         had["names"] = {own: renames.get(control, control) for own, control in had["names"].items()}
         obj["rk_switches"] = json.dumps(had)
-    anim = obj.animation_data
-    for driver in anim.drivers if anim is not None else ():   # (Blender renames these itself; this is in case it didn't)
+    for _owner, driver in older.drivers(obj):   # (Blender renames these itself; this is in case it didn't)
         for old, new in renames.items():
             if '"%s"' % old in driver.data_path:
                 driver.data_path = driver.data_path.replace('"%s"' % old, '"%s"' % new)
@@ -1063,9 +1064,7 @@ def _leave_own_switches(obj):
                 channelbag.fcurves.remove(fcurve)
     if open_one is not None:
         anim.action, anim.action_slot_handle = open_one
-    for driver in list(anim.drivers):
-        if any(target.data_path.startswith('["rk_') for variable in driver.driver.variables for target in variable.targets):
-            anim.drivers.remove(driver)
+    older.remove_drivers(obj, _is_ours)
     _cross_hands(obj, False)
     for switch_name, value in had["keep"].items():
         settings[switch_name] = value
@@ -1105,9 +1104,7 @@ def _give_back(obj, keep=True):
         use(action, slot)
         _from_controls(obj, set())
 
-    for driver in list(obj.animation_data.drivers) if obj.animation_data is not None else []:
-        if any(target.data_path.startswith('["rk_') for variable in driver.driver.variables for target in variable.targets):
-            obj.animation_data.drivers.remove(driver)
+    older.remove_drivers(obj, _is_ours)
     for way in ways.values():
         for constraint in [constraint for constraint in pose_bones[way["end"]].constraints if constraint.name.startswith("RK-")]:
             pose_bones[way["end"]].constraints.remove(constraint)
@@ -1408,9 +1405,7 @@ def remove(obj):
         use(action, slot)
         _from_controls(obj, set(names))
 
-    for driver in list(anim.drivers) if anim is not None else []:
-        if any(target.data_path.startswith('["rk_') for variable in driver.driver.variables for target in variable.targets):
-            anim.drivers.remove(driver)
+    older.remove_drivers(obj, _is_ours)
     _give_back_follow(obj)
     colls = json.loads(obj.get("rk_colls", "{}"))
     for name in names:
@@ -1730,7 +1725,7 @@ class RIGKIT_OT_rig_remove(bpy.types.Operator):
         return rig_of(context) is not None
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_confirm(self, event, title="Remove %s from the scene?" % rig_of(context).name,
+        return older.ask(context, self, event, title="Remove %s from the scene?" % rig_of(context).name,
                                                      message="The rig and its meshes leave the file. Its animation stays.",
                                                      confirm_text="Remove", icon='WARNING')
 
@@ -1811,7 +1806,7 @@ class RIGKIT_OT_prop_add(_RigOp, bpy.types.Operator):
     name: bpy.props.StringProperty(name="Name", default="Handle")
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=240)
+        return older.ask(context, self, width=240)
 
     def execute(self, context):
         obj = rig_of(context)

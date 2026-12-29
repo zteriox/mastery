@@ -7,7 +7,7 @@ marker dropped on the timeline (M) counts too, for the clip that is open. "hit=h
 """
 import bpy
 
-from . import curves, dock_icons, hud
+from . import curves, dock_icons, hud, older
 from .controls import rig_of
 
 USUAL = ("hit", "footstep", "swing", "end")
@@ -102,7 +102,7 @@ class RIGKIT_OT_event_add(_EventOp, bpy.types.Operator):
     def invoke(self, context, event):
         if not self.ask:
             return self.execute(context)
-        return context.window_manager.invoke_props_dialog(self, width=260, confirm_text="Add")
+        return older.ask(context, self, width=260, confirm_text="Add")
 
     def execute(self, context):
         name, value, frame = split_name(self.name)[0], split_name(self.name)[1] or self.value.strip(), context.scene.frame_current
@@ -154,7 +154,7 @@ class RIGKIT_OT_event_edit(_EventOp, bpy.types.Operator):
         if marker is None or self.what != 'NAME':
             return self.execute(context)
         self.name = marker.name
-        return context.window_manager.invoke_props_dialog(self, width=260, confirm_text="Rename")
+        return older.ask(context, self, width=260, confirm_text="Rename")
 
     def execute(self, context):
         marker, on_timeline = self.picked(context)

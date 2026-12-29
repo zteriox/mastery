@@ -125,6 +125,23 @@ def leave_out(data):
     return found
 
 
+def looks(obj):
+    """{arm: what its hand looks like}, for Studio: {"color": the one it was given}, {"spot": where on the arm's texture
+    all of it is, from the top left}, or {}: the arm's own colour. Studio can show a texture, but not read whose spot it is."""
+    found = {}
+    for side, arm in hands.ARMS.items():
+        color, piece = hands.color_of(obj, side), next(iter(hands._side_pieces(obj, side)), None)
+        found[arm] = {}
+        if color is not None:
+            found[arm]["color"] = [round(value, 4) for value in color]
+        elif piece is not None and piece.data.uv_layers.active is not None:
+            material = piece.data.materials[0] if piece.data.materials else None
+            if material is not None and material.node_tree is not None and any(node.type == 'TEX_IMAGE' for node in material.node_tree.nodes):
+                spot = piece.data.uv_layers.active.data[0].uv
+                found[arm]["spot"] = [round(spot.x % 1, 5), round((1 - spot.y) % 1, 5)]
+    return found
+
+
 def _same(row, other):
     return all(abs(a - b) < 1e-4 for first, second in zip(row, other) for a, b in zip(first, second))
 
@@ -132,7 +149,9 @@ def _same(row, other):
 def add_to(data, obj):
     """The exporter hands its animation over: the fingers go in, on the frames they need. A hand that is in its arm all
     along, as it is at rest in Studio, stays out."""
-    if not hands.has_hands(obj) or not data.get("kfs") or data.get("is_deform_bone_rig"):   # (one skinned mesh has no arms to hang them on)
+    if not hands.has_hands(obj) or not data.get("kfs"):
+        return data
+    if data.get("is_deform_bone_rig") and not all(hands._arm_mesh(obj, side) for side in hands.ARMS):   # (one skinned mesh has no arms to hang them on; a tail or cape on a rig of parts is no matter)
         return data
     scene, fps, start = bpy.context.scene, curves.scene_fps(), bpy.context.scene.frame_start
     still = len(data["kfs"]) == 1 and not data.get("t") and _plain(obj) and not _keyed(obj)   # (a pose, not an animation)
@@ -148,6 +167,7 @@ def add_to(data, obj):
     names = list(rows[0])
     if not names:
         return data
+    data["hand_looks"] = looks(obj)
     turns, slides = [], []
     for row in rows:
         turn = [row[name].to_quaternion() for name in names]

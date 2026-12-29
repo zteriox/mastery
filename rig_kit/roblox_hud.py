@@ -10,7 +10,7 @@ ports) and the panel says so.
 """
 import bpy
 
-from . import dock_icons, hud
+from . import dock_icons, hud, older
 
 _skipped = False      # the standalone RBXMonkey was on when Mastery registered
 _registered = False   # Mastery's copy of RBXMonkey is registered
@@ -136,6 +136,8 @@ def _build_rig(builder, context, disabled):
     builder.block("Plain rig", 100.0)
     builder.buttons([("rbx:new_r6", "New R6", ("op", "rig_kit.new_rig", {"kind": 'R6'}), {}),
                ("rbx:new_r15", "New R15", ("op", "rig_kit.new_rig", {"kind": 'R15'}), {})])
+    from . import dress
+    dress.build(builder, context)
     builder.block("Parts", 170.0)
     builder.buttons([("rbx:attach", "Attach by name", ("op", "object.rbxanims_autoconstraint", {}),
                 {} if _can("object.rbxanims_autoconstraint") else disabled),
@@ -270,7 +272,7 @@ class RIGKIT_OT_studio_save(bpy.types.Operator):
         from . import camera
         self.name = self.name or rig_of(context).animation_data.action.name
         self.camera = bool(camera.camera_rigs(context.scene))
-        return context.window_manager.invoke_props_dialog(self, width=280, confirm_text="Save")
+        return older.ask(context, self, width=280, confirm_text="Save")
 
     def execute(self, context):
         from .controls import rig_of

@@ -10,7 +10,7 @@ import math
 import bpy
 from mathutils import Matrix, Vector
 
-from . import camera, controls, curves, hud, shared
+from . import camera, controls, curves, hud, older, shared
 
 ROOTS = ("HumanoidRootPart", "Torso", "LowerTorso")
 NEAR_STUDS, NEAR_ANGLE, NEAR_FOV = 0.005, math.radians(0.03), 0.02   # less than a pixel on a full HD screen
@@ -147,7 +147,7 @@ class RIGKIT_OT_camera_send(bpy.types.Operator):
         character, _ = the_anchor(context)
         anim = character.animation_data if character is not None else None
         self.name = (anim.action.name if anim is not None and anim.action is not None else "Shot") + " camera"
-        return context.window_manager.invoke_props_dialog(self, width=280, confirm_text="Send")
+        return older.ask(context, self, width=280, confirm_text="Send")
 
     def execute(self, context):
         from .roblox.server.requests import outbox, studio_said

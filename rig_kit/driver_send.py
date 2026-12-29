@@ -12,7 +12,7 @@ import re
 import bpy
 from mathutils import Matrix
 
-from . import controls, curves, driver, hud
+from . import controls, curves, driver, hud, older
 
 
 def _calls(text):
@@ -103,7 +103,7 @@ class RIGKIT_OT_driver_send(driver._OnOne, bpy.types.Operator):
     def invoke(self, context, event):
         obj, pose_bone = driver.current(context)
         self.name = driver._title(obj, pose_bone, driver.handles(context.scene)).strip("_") + " driver"
-        return context.window_manager.invoke_props_dialog(self, width=280, confirm_text="Send")
+        return older.ask(context, self, width=280, confirm_text="Send")
 
     def on(self, context, obj, handle):
         from .roblox.server.requests import outbox, studio_said

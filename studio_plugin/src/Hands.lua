@@ -9,6 +9,14 @@ local Hands = {}
 local FOLDER = "Finger Hands"
 local ARMS = { "Left Arm", "Right Arm" }
 local LOOKS = { "Color", "Material", "MaterialVariant", "Reflectance", "Transparency", "CastShadow" }
+-- On an arm that isn't a plain block (HandsFit.lua finds them): where its end is from a block's and how large the hand is,
+-- against an arm two studs long, and the part and colour it looks like
+local AT, SIZE, LOOK = "MasteryHandAt", "MasteryHandSize", "MasteryHandLook"
+-- From Blender: the colour a hand was given there, or the one spot of its arm's texture that all of it shows
+local COLOR, SPOT = "MasteryHandColor", "MasteryHandSpot"
+local SKIN, WIDE = "Mastery Skin", 2000 -- the textures on a piece, so large that a piece only shows the one spot
+-- The middle of an arm's end on a shirt, the same on every R6 shirt (Blocky.lua)
+local SHIRT = { ["Right Arm"] = Vector2.new(249 / 585, 517 / 559), ["Left Arm"] = Vector2.new(340 / 585, 517 / 559) }
 local TAKEN_OFF = "MasteryNoHands" -- on a rig whose hands were taken off: they don't come back by themselves
 
 local function armsOf(model: Instance): { BasePart }
@@ -54,12 +62,19 @@ local function sizeOf(arm: BasePart): number
 	return arm.Size.Y / 2
 end
 
+-- Where a hand is on its arm, and how large.
+function Hands.seat(arm: BasePart): (CFrame, number)
+	local size = sizeOf(arm)
+	local at: Vector3 = arm:GetAttribute(AT) or Vector3.zero
+	return CFrame.new((at - Vector3.yAxis) * size), size * (arm:GetAttribute(SIZE) or 1)
+end
+
 -- Where the joint of a piece is at rest: its C0 and its C1.
-local function rest(name: string, size: number): (CFrame, CFrame)
+local function rest(name: string, seat: CFrame, size: number): (CFrame, CFrame)
 	local pieces = (script.Parent :: any).Pieces
 	local piece = pieces[name]
 	local holder = pieces:FindFirstChild(piece:GetAttribute("Holder"))
-	local from = if holder then scaled(holder:GetAttribute("Joint"), size) else CFrame.new(0, -size, 0) -- on the arm's end
+	local from = if holder then scaled(holder:GetAttribute("Joint"), size) else seat -- on the arm's end
 	return from * scaled(piece:GetAttribute("Rest"), size), scaled(piece:GetAttribute("Joint"), size)
 end
 
@@ -72,8 +87,8 @@ function Hands.joints(model: Model, side: string?): { { joint: Motor6D, c0: CFra
 			for _, piece in ipairs((folder :: Folder):GetChildren()) do
 				local joint = piece:FindFirstChildOfClass("Motor6D")
 				if joint and Hands.isFinger(piece.Name) and string.sub(piece.Name, 1, #own) == own then
-					local size = sizeOf(arm)
-					local c0, c1 = rest(piece.Name, size)
+					local seat, size = Hands.seat(arm)
+					local c0, c1 = rest(piece.Name, seat, size)
 					table.insert(found, { joint = joint, c0 = c0, c1 = c1, stand = c0:Inverse() * joint.C0 * joint.C1:Inverse() * c1, side = own, size = size })
 				end
 			end
@@ -121,16 +136,78 @@ function Hands.off(model: Instance, off: { [string]: boolean }): { [string]: boo
 	return all
 end
 
+-- What an arm looks like: itself, or the mesh that shows it.
+local function shown(arm: BasePart): BasePart
+	local name = arm:GetAttribute(LOOK)
+	local part = if name then (arm.Parent :: Instance):FindFirstChild(name, true) else nil
+	return if part and part:IsA("BasePart") then part else arm
+end
+
+-- The picture that covers an arm, and the spot of it that its hand shows; nil for an arm with only a colour.
+local function skin(arm: BasePart, from: BasePart): (string?, Vector2?)
+	if from:IsA("MeshPart") then
+		local surface = from:FindFirstChildOfClass("SurfaceAppearance")
+		local picture, spot = if surface then surface.ColorMap else from.TextureID, arm:GetAttribute(SPOT)
+		if picture ~= "" and spot then
+			return picture, spot
+		end
+		return nil, nil
+	end
+	local shirt = (arm.Parent :: Instance):FindFirstChildOfClass("Shirt")
+	if shirt and shirt.ShirtTemplate ~= "" then
+		return shirt.ShirtTemplate, SHIRT[arm.Name]
+	end
+	return nil, nil
+end
+
 local function wear(arm: BasePart, pieces: { BasePart })
+	local from, color = shown(arm), arm:GetAttribute(COLOR)
+	local picture: string?, spot: Vector2? = nil, nil
+	if not color then
+		picture, spot = skin(arm, from)
+	end
 	for _, piece in ipairs(pieces) do
 		for _, look in ipairs(LOOKS) do
-			(piece :: any)[look] = (arm :: any)[look]
+			(piece :: any)[look] = (from :: any)[look]
+		end
+		piece.Color = color or piece.Color
+		for _, face in ipairs(Enum.NormalId:GetEnumItems()) do
+			local name = SKIN .. " " .. face.Name
+			local texture = piece:FindFirstChild(name) :: Texture?
+			if picture and spot then
+				local made = texture or Instance.new("Texture")
+				made.Name, made.Face, made.Texture, made.Transparency = name, face, picture, from.Transparency
+				made.StudsPerTileU, made.StudsPerTileV = WIDE, WIDE
+				made.OffsetStudsU, made.OffsetStudsV = spot.X * WIDE, spot.Y * WIDE
+				made.Parent = piece
+			elseif texture then
+				texture.Parent = nil
+			end
 		end
 	end
 end
 
+local function piecesOn(folder: Instance, arm: BasePart): { BasePart }
+	local found = {}
+	for _, piece in ipairs(folder:GetChildren()) do
+		if piece:IsA("BasePart") and string.sub(piece.Name, 1, 4) == string.sub(arm.Name, 1, 4) then
+			table.insert(found, piece)
+		end
+	end
+	return found
+end
+
+local function keep(arm: BasePart, seat: any)
+	arm:SetAttribute(AT, if seat then seat.at else nil)
+	arm:SetAttribute(SIZE, if seat then seat.size else nil)
+	arm:SetAttribute(LOOK, if seat and seat.look ~= arm then seat.look.Name else nil)
+	arm:SetAttribute(COLOR, nil)
+	arm:SetAttribute(SPOT, nil)
+end
+
 -- follow: the hands keep to what their arm looks like (in a game: a character gets its skin after it is there)
-function Hands.add(model: Model, follow: boolean?): Folder
+-- seats: HandsFit's, for arms that aren't plain blocks; without, what an earlier time left on the arms counts
+function Hands.add(model: Model, follow: boolean?, seats: { [string]: any }?): Folder
 	local old = Hands.of(model)
 	if old then
 		return old
@@ -139,7 +216,10 @@ function Hands.add(model: Model, follow: boolean?): Folder
 	folder.Name = FOLDER
 	local pieces = ((script.Parent :: any).Pieces :: Folder):Clone()
 	for _, arm in ipairs(armsOf(model)) do
-		local size = sizeOf(arm)
+		if seats then
+			keep(arm, seats[arm.Name])
+		end
+		local seat, size = Hands.seat(arm)
 		local own, joints: { [string]: BasePart } = {}, { [arm.Name] = arm }
 		local left = {}
 		for _, piece in ipairs(pieces:GetChildren()) do
@@ -154,7 +234,7 @@ function Hands.add(model: Model, follow: boolean?): Folder
 			local holder = joints[piece:GetAttribute("Holder")]
 			local joint = Instance.new("Motor6D")
 			joint.Name = piece.Name
-			joint.C0, joint.C1 = rest(piece.Name, size)
+			joint.C0, joint.C1 = rest(piece.Name, seat, size)
 			joint.Part0, joint.Part1 = holder, piece
 			piece.Size *= size
 			piece.CFrame = holder.CFrame * joint.C0 * joint.C1:Inverse()
@@ -168,11 +248,29 @@ function Hands.add(model: Model, follow: boolean?): Folder
 		end
 		wear(arm, own)
 		if follow then
-			for _, look in ipairs(LOOKS) do
-				arm:GetPropertyChangedSignal(look):Connect(function()
+			local function again()
+				if arm.Parent and folder.Parent then
 					wear(arm, own)
-				end)
+				end
 			end
+			for _, look in ipairs(LOOKS) do
+				shown(arm):GetPropertyChangedSignal(look):Connect(again)
+			end
+			local function shirt(child: Instance)
+				if child:IsA("Shirt") then
+					child:GetPropertyChangedSignal("ShirtTemplate"):Connect(again)
+					again()
+				end
+			end
+			for _, child in ipairs(model:GetChildren()) do
+				shirt(child)
+			end
+			model.ChildAdded:Connect(shirt)
+			model.ChildRemoved:Connect(function(child)
+				if child:IsA("Shirt") then
+					again()
+				end
+			end)
 		end
 	end
 	pieces:Destroy()
@@ -181,9 +279,30 @@ function Hands.add(model: Model, follow: boolean?): Folder
 	return folder
 end
 
+-- What the hands look like in Blender: { [arm's name] = { color = { red, green, blue } } }, each up to 1, or
+-- { spot = { x, y } } on the arm's texture (Studio shows that, but can't tell which spot it is), or {}: as the arm.
+function Hands.paint(model: Model, looks: any)
+	local folder = Hands.of(model)
+	for _, arm in ipairs(if folder and type(looks) == "table" then armsOf(model) else {}) do
+		local look = looks[arm.Name]
+		if type(look) == "table" then
+			local color = if type(look.color) == "table" and #look.color == 3 then Color3.new(look.color[1], look.color[2], look.color[3]) else nil
+			local spot = if type(look.spot) == "table" and #look.spot == 2 then Vector2.new(look.spot[1], look.spot[2]) else nil
+			if arm:GetAttribute(COLOR) ~= color or arm:GetAttribute(SPOT) ~= spot then
+				arm:SetAttribute(COLOR, color)
+				arm:SetAttribute(SPOT, spot)
+				wear(arm, piecesOn(folder :: Folder, arm))
+			end
+		end
+	end
+end
+
 function Hands.remove(model: Model)
 	local folder = Hands.of(model)
 	if folder then
+		for _, arm in ipairs(armsOf(model)) do
+			keep(arm, nil)
+		end
 		folder.Parent = nil -- (not Destroy: Studio can't undo that for solids)
 		model:SetAttribute(TAKEN_OFF, true)
 	end

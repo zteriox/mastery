@@ -763,7 +763,8 @@ class BPP_OT_rename(_BonePoll, Operator):
     def invoke(self, context, event):
         pose_bone = active_pose_bone(context.active_object)
         self.name = pivot_name(pose_bone)
-        return context.window_manager.invoke_props_dialog(self, width=240, title="Name this pivot")
+        from . import older   # (here: this file is also read on its own)
+        return older.ask(context, self, width=240, title="Name this pivot")
 
     def draw(self, context):
         self.layout.activate_init = True  # start typing straight away

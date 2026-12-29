@@ -34,6 +34,7 @@ local WeldPopup = require(script.WeldPopup)
 local Dress = require(script.Dress)
 local Split = require(script.Split)
 local Hands = require(script.Hands)
+local HandsFit = require(script.HandsFit)
 local HandsTool = require(script.HandsTool)
 local Sword = require(script.Sword)
 local AvatarTab = require(script.AvatarTab)
@@ -295,14 +296,19 @@ end
 -- Returns what to say about it.
 local function giveHands(model: Model, data: any): string
 	if Hands.of(model) or not Hands.wanted(data) then
+		if type(data) == "table" and data.hand_looks then
+			Hands.paint(model, data.hand_looks) -- (hands put on here don't know their arm's texture)
+		end
 		return ""
 	elseif not Hands.fits(model) then
 		return " Its fingers are left out: hands go on an R6 rig."
 	elseif Hands.takenOff(model) then
 		return " Its fingers are left out: the hands were taken off (Rig › Hands)."
 	end
+	local seats = HandsFit.seats(model)
 	if not record("hands on " .. model.Name, function()
-		Hands.add(model)
+		Hands.add(model, nil, seats)
+		Hands.paint(model, data.hand_looks)
 	end) then
 		return ""
 	end
@@ -875,6 +881,7 @@ local showPriority = UI.segments(saveTab, { { id = "Idle", label = "Idle" }, { i
 		(sequence :: KeyframeSequence).Priority = PRIORITY[id]
 	end
 end)
+UI.hint(saveTab, "Which one wins when two play at once: Action over Move, Move over Idle, Idle over Core. Saving is the same.")
 
 local function animSaves(model: Model): Instance
 	local folder = model:FindFirstChild("AnimSaves")
@@ -1466,11 +1473,14 @@ UI.button(handSec, "Put hands on this rig", function()
 		say(model.Name .. " has hands already.")
 	elseif not Hands.fits(model) then
 		say("Hands go on an R6 rig: " .. model.Name .. " has no Left Arm and Right Arm.", true)
-	elseif record("hands on " .. model.Name, function()
-		Hands.add(model)
-	end) then
-		reloadRig()
-		say("The hands are in " .. model.Name .. "'s arms. They come out when an animation with fingers plays.")
+	else
+		local seats = HandsFit.seats(model)
+		if record("hands on " .. model.Name, function()
+			Hands.add(model, nil, seats)
+		end) then
+			reloadRig()
+			say("The hands are in " .. model.Name .. "'s arms. They come out when an animation with fingers plays.")
+		end
 	end
 end)
 UI.button(handSec, "Take them off", function()
