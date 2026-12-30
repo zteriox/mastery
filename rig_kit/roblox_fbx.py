@@ -11,7 +11,10 @@ you animate. Here every export works on a throwaway copy of the rig that fixes t
 changes:
   - armature and mesh transforms are applied (bone location keys are scaled to match),
   - parts held by a constraint or parented to a bone (RBXMonkey-style rigs) are skinned to that bone,
-  - each vertex keeps its 4 strongest bone weights, normalized.
+  - each vertex keeps its 4 strongest bone weights, normalized,
+  - it is as big in Studio as it should be (studs_per_unit), and parts hidden in Blender stay out,
+  - every mesh has one picture, inside the FBX (fbx_look): Studio takes no more than one,
+  - a mesh named like a bone gets another name: Studio took "Hand.L" the mesh for "Hand.L" the bone and tore the arm apart.
 What it can't fix it reports: a root bone away from the world origin, a non-uniform armature scale, keys on the
 armature object itself.
 """
@@ -22,10 +25,11 @@ import contextlib
 import os
 
 import bpy
+import numpy as np
 from bpy_extras import anim_utils
 from mathutils import Matrix
 
-from . import noise
+from . import curves, noise
 from .controls import HAND
 
 COMMON = dict(
@@ -37,6 +41,7 @@ COMMON = dict(
     use_triangles=False, use_tspace=False, colors_type='SRGB', prioritize_active_color=False,
     primary_bone_axis='Y', secondary_bone_axis='X', armature_nodetype='NULL',
     use_armature_deform_only=False, add_leaf_bones=False, bake_space_transform=False,
+    path_mode='COPY', embed_textures=True,
 )
 RIG_SETTINGS = dict(COMMON, bake_anim=False)
 ANIM_SETTINGS = dict(COMMON, bake_anim=True, bake_anim_use_all_bones=True, bake_anim_use_nla_strips=False,
@@ -45,6 +50,7 @@ ANIM_SETTINGS = dict(COMMON, bake_anim=True, bake_anim_use_all_bones=True, bake_
 
 HOLD_CONSTRAINTS = {'CHILD_OF', 'COPY_TRANSFORMS', 'ARMATURE'}
 TMP = "~rkfbx"
+HEIGHT = "rk_studs_tall"   # on the armature: how tall you said it is in Roblox
 
 
 # ---------------------------------------------------------------- finding the rig
@@ -92,6 +98,63 @@ def rig_meshes(armature, scene):
     return meshes
 
 
+def shown_meshes(armature, scene):
+    """-> (the rig's meshes you see, the names of its hidden ones). All of them when none is seen."""
+    meshes = rig_meshes(armature, scene)
+    seen = [mesh for mesh in meshes if mesh.visible_get()]
+    return (seen, [mesh.name for mesh in meshes if mesh not in seen]) if seen else (meshes, [])
+
+
+# ---------------------------------------------------------------- how big it is in Studio
+
+def _own_studs(armature):
+    """Studs in one Blender unit, for a rig that came from Studio: its armature's scale is all that changed. Else None"""
+    scale = sum(armature.matrix_world.to_scale()) / 3.0
+    if scale > 1e-6 and any("transform" in bone for bone in armature.data.bones):
+        return 1.0 / scale
+    return None
+
+
+def rest_height(armature, scene):
+    """How tall the rig stands in its rest pose, in Blender units (the parts you see)."""
+    to_world, heights = armature.matrix_world, []
+    for mesh in shown_meshes(armature, scene)[0]:
+        if not mesh.data.vertices:
+            continue
+        points = np.empty(len(mesh.data.vertices) * 3, np.float32)   # (not bound_box: that one is of the pose)
+        mesh.data.vertices.foreach_get("co", points)
+        held = _holder(mesh, armature)
+        bone = held[1] if held else mesh.parent_bone if mesh.parent == armature and mesh.parent_type == 'BONE' else ""
+        place = mesh.matrix_world
+        if bone in armature.pose.bones:   # where it is when its bone is at rest
+            pose_bone = armature.pose.bones[bone]
+            place = to_world @ pose_bone.bone.matrix_local @ (to_world @ pose_bone.matrix).inverted_safe() @ place
+        up = points.reshape(-1, 3) @ np.array(place)[2, :3] + place[2][3]
+        heights += [float(up.min()), float(up.max())]
+    if not heights:   # no parts: from the bones
+        heights = [(to_world @ point).z for bone in armature.data.bones for point in (bone.head_local, bone.tail_local)]
+    return max(heights) - min(heights) if heights else 0.0
+
+
+def studs_per_unit(armature, scene):
+    """-> (studs in one Blender unit, how that is known: "said", "own", a rig's name, or "" when it isn't)"""
+    said, tall = armature.get(HEIGHT, 0.0), rest_height(armature, scene)
+    if said and tall > 1e-6:
+        return said / tall, "said"
+    studs, how = _own_studs(armature), "own"
+    if studs is None:   # another rig in the file that came from Studio, scaled to fit this one
+        found = [(not other.visible_get(), other.name, _own_studs(other)) for other in scene.objects if other.type == 'ARMATURE' and other != armature]
+        _hidden, how, studs = min((one for one in found if one[2] is not None), default=(True, "", 1.0))
+    return (1.0 if abs(studs - 1.0) < 1e-3 else studs), how
+
+
+def size_line(armature, scene):
+    """How big it comes in, for the panels"""
+    studs, how = studs_per_unit(armature, scene)
+    return "%.1f studs tall in Roblox%s" % (rest_height(armature, scene) * studs,
+                                          {"said": ", as you set", "own": "", "": ""}.get(how, ", measured by %s" % how))
+
+
 def frame_range(context):
     settings, scene = props(context), context.scene
     if settings.use_custom_range:
@@ -107,6 +170,8 @@ def check(context, armature):
     meshes = rig_meshes(armature, context.scene)
     if not meshes:
         warnings.append("No meshes follow this rig; the FBX would hold bones only.")
+    elif not studs_per_unit(armature, context.scene)[1] and rest_height(armature, context.scene) < 1.5:
+        warnings.append("Only %.1f studs tall in Roblox. Set its height with Size in Roblox." % rest_height(armature, context.scene))
     scale_x, scale_y, scale_z = armature.matrix_world.to_scale()
     if max(scale_x, scale_y, scale_z) - min(scale_x, scale_y, scale_z) > 1e-4 * max(scale_x, scale_y, scale_z):
         warnings.append("The armature is scaled unevenly; apply its scale (Ctrl+A) before animating.")
@@ -176,6 +241,55 @@ def _scale_bone_locations(action, slot, factor):
             fcurve.update()
 
 
+def _poses(armature, frames, scene):
+    """{bone: its matrix on each of the frames}, in armature space, with everything that moves it"""
+    poses = {pose_bone.name: [] for pose_bone in armature.pose.bones}
+    was = scene.frame_current
+    for frame in frames:
+        scene.frame_set(frame)
+        for pose_bone in armature.pose.bones:
+            poses[pose_bone.name].append(pose_bone.matrix.copy())
+    scene.frame_set(was)
+    return poses
+
+
+def _bake(rig, matrix, poses, frames):
+    """Key those poses on the copy, moved and sized by matrix. Its constraints and drivers go: many hold distances."""
+    for driver in list(rig.animation_data.drivers):
+        rig.animation_data.drivers.remove(driver)
+    turn = matrix.to_quaternion().to_matrix().to_4x4()
+    for name, own in poses.items():
+        if name in rig.pose.bones:
+            poses[name] = [Matrix.Translation(matrix @ pose.translation) @ turn @ pose.to_3x3().to_4x4() for pose in own]
+    for fcurve in list(curves.fcurves(rig)):
+        curves.channelbag(rig).fcurves.remove(fcurve)
+    for pose_bone in rig.pose.bones:
+        for constraint in list(pose_bone.constraints):
+            pose_bone.constraints.remove(constraint)
+        pose_bone.rotation_mode = 'QUATERNION'
+        bone, parent, values, last = pose_bone.bone, pose_bone.parent, [], None
+        for i, pose in enumerate(poses[pose_bone.name]):
+            above = dict(parent_matrix=poses[parent.name][i], parent_matrix_local=parent.bone.matrix_local) if parent is not None else {}
+            loc, rot, size = bone.convert_local_to_pose(pose, bone.matrix_local, invert=True, **above).decompose()
+            if last is not None and rot.dot(last) < 0:
+                rot.negate()
+            last = rot
+            values.append((*loc, *rot, *size))
+        for channel, (path, index) in enumerate([("location", i) for i in range(3)] + [("rotation_quaternion", i) for i in range(4)] + [("scale", i) for i in range(3)]):
+            fcurve = curves.ensure_fcurve(rig, pose_bone.path_from_id(path), index)
+            fcurve.keyframe_points.add(len(frames))
+            fcurve.keyframe_points.foreach_set("co", [number for frame, value in zip(frames, values) for number in (frame, value[channel])])
+            fcurve.update()
+
+
+def _free_name(name, taken):
+    """A mesh's name that no bone has"""
+    new = name + " Mesh"
+    while new in taken or new in bpy.data.objects:
+        new += "_"
+    return new
+
+
 def _skin_to_bone(mesh, armature, bone):
     """Weight every vertex of mesh 100% to bone and deform it with arm."""
     for group in list(mesh.vertex_groups):
@@ -218,8 +332,9 @@ class ExportCopy:
     skinned with at most 4 weights. Use as a context manager; the originals are untouched and get their names
     back on exit."""
 
-    def __init__(self, context, arm):
-        self.context, self.arm = context, arm
+    def __init__(self, context, arm, size=1.0, frames=()):
+        """size: how many times bigger than in Blender. frames: the ones whose animation goes along"""
+        self.context, self.arm, self.size, self.frames = context, arm, size, list(frames)
         self.objects, self.datas, self.actions, self.renamed = [], [], [], []
         self.info = {"meshes": 0, "skinned": 0, "weights": 0}
 
@@ -239,7 +354,7 @@ class ExportCopy:
 
     def __enter__(self):
         context, armature = self.context, self.arm
-        meshes = rig_meshes(armature, context.scene)
+        meshes, self.info["hidden"] = shown_meshes(armature, context.scene)
         world = {obj: obj.matrix_world.copy() for obj in [armature] + meshes}
         held = {obj: _holder(obj, armature) for obj in meshes}
         bone_parent = {obj: obj.parent_bone for obj in meshes if obj.parent == armature and obj.parent_type == 'BONE'}
@@ -253,6 +368,8 @@ class ExportCopy:
             armature.data.pose_position = old
             context.view_layer.update()
 
+        bigger = Matrix.Scale(self.size, 4)
+        poses = _poses(armature, self.frames, context.scene) if self.frames and self.size != 1.0 else None
         rig = self._copy(armature)
         anim = armature.animation_data
         if anim is not None and anim.action is not None:
@@ -264,7 +381,7 @@ class ExportCopy:
         _retarget(rig, armature, rig)
         if rig.parent is not None:
             rig.parent = None
-        matrix = world[armature]
+        matrix = bigger @ world[armature]
         scale = sum(matrix.to_scale()) / 3.0
         rig.matrix_world = Matrix.Identity(4)
         rig.data.transform(matrix)
@@ -273,7 +390,12 @@ class ExportCopy:
         strip(rig)
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
-        if rig.animation_data is not None and rig.animation_data.action is not None:
+        if poses is not None:
+            if rig.animation_data is None or rig.animation_data.action is None:
+                curves.ensure_action(rig, armature.name + TMP)
+                self.actions.append(rig.animation_data.action)
+            _bake(rig, matrix, poses, self.frames)
+        elif rig.animation_data is not None and rig.animation_data.action is not None:
             _scale_bone_locations(rig.animation_data.action, rig.animation_data.action_slot, scale)
 
         for obj in meshes:
@@ -282,7 +404,7 @@ class ExportCopy:
             bone = (held[obj][1] if held[obj] else None) or bone_parent.get(obj)
             if held[obj]:
                 copy.constraints.remove(copy.constraints[held[obj][0].name])
-            rest_matrix = rest.get(obj, world[obj])
+            rest_matrix = bigger @ rest.get(obj, world[obj])
             copy.parent = None
             copy.matrix_world = Matrix.Identity(4)
             copy.data.transform(rest_matrix)
@@ -295,6 +417,9 @@ class ExportCopy:
                 self.info["skinned"] += 1
             else:
                 self.info["weights"] += _limit_weights(copy, rig)
+            if copy.name in rig.data.bones and any(group.name != copy.name and group.name in rig.data.bones for group in copy.vertex_groups):
+                copy.name = _free_name(copy.name, rig.data.bones)
+                self.info["renamed"] = self.info.get("renamed", 0) + 1
             self.info["meshes"] += 1
         context.view_layer.update()
         self.rig = rig
@@ -326,12 +451,16 @@ def export_fbx(context, armature, filepath, animation=True):
     prev_frame = scene.frame_current
     prev_range = scene.frame_start, scene.frame_end
     first_frame, last_frame = frame_range(context)
+    size, frames = studs_per_unit(armature, scene)[0], range(first_frame, last_frame + 1) if animation else ()
+    tall = rest_height(armature, scene) * size
     if prev_mode != 'OBJECT':
         bpy.ops.object.mode_set(mode='OBJECT')
     try:
         from .export_place import at_origin
+        from .fbx_look import Look
         with at_origin(armature, range(first_frame, last_frame + 1)) if animation else contextlib.nullcontext(), \
-                ExportCopy(context, armature) as export_copy:
+                ExportCopy(context, armature, size, frames) as export_copy, \
+                contextlib.closing(Look([obj for obj in export_copy.objects if obj.type == 'MESH'], export_copy.rig.name)) as look:
             for obj in context.selected_objects:
                 obj.select_set(False)
             for obj in export_copy.objects:
@@ -341,7 +470,7 @@ def export_fbx(context, armature, filepath, animation=True):
             scene.frame_start, scene.frame_end = first_frame, last_frame
             os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
             bpy.ops.export_scene.fbx(filepath=filepath, **(ANIM_SETTINGS if animation else RIG_SETTINGS))
-            info = dict(export_copy.info, frames=(first_frame, last_frame) if animation else None, path=filepath)
+            info = dict(export_copy.info, tall=tall, lost=look.lost, frames=(first_frame, last_frame) if animation else None, path=filepath)
     finally:
         scene.frame_start, scene.frame_end = prev_range
         scene.frame_set(prev_frame)
@@ -435,7 +564,43 @@ class RIGKIT_OT_fbx_export(bpy.types.Operator):
             extra.append("%d part%s skinned" % (info["skinned"], "" if info["skinned"] == 1 else "s"))
         if info["weights"]:
             extra.append("%d vertices cut to 4 weights" % info["weights"])
+        if info["tall"]:
+            extra.append("%.1f studs tall" % info["tall"])
+        if info["hidden"]:
+            extra.append("left out, hidden: " + ", ".join(info["hidden"]))
+        if info["lost"]:
+            extra.append("no picture to take from " + ", ".join(info["lost"]))
         self.report({'INFO'}, "Saved %s%s" % (info["path"], (" (" + ", ".join(extra) + ")") if extra else ""))
+        return {'FINISHED'}
+
+
+class RIGKIT_OT_fbx_size(bpy.types.Operator):
+    """How tall this rig is in Roblox. The FBX comes out that size; your file isn't changed"""
+    bl_idname = "rig_kit.fbx_size"
+    bl_label = "Size in Roblox"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    height: bpy.props.FloatProperty(name="Studs tall", default=0.0, min=0.0, soft_max=100.0, precision=1,
+                                    description="A Roblox character is about 5. 0 works it out: from the rig, or from another rig in the file that came from Studio")
+
+    @classmethod
+    def poll(cls, context):
+        return target_armature(context) is not None
+
+    def invoke(self, context, event):
+        armature = target_armature(context)
+        self.height = armature.get(HEIGHT, 0.0) or rest_height(armature, context.scene) * studs_per_unit(armature, context.scene)[0]
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        armature = _need_rig(self, context)
+        if armature is None:
+            return {'CANCELLED'}
+        if self.height > 0.0:
+            armature[HEIGHT] = self.height
+        elif HEIGHT in armature:
+            del armature[HEIGHT]
+        self.report({'INFO'}, size_line(armature, context.scene))
         return {'FINISHED'}
 
 
@@ -562,6 +727,8 @@ class RIGKIT_PT_fbx(bpy.types.Panel):
             row.prop(settings, "frame_end")
         else:
             layout.label(text="Scene range: %d–%d" % (context.scene.frame_start, context.scene.frame_end))
+        if armature is not None:
+            layout.operator("rig_kit.fbx_size", text=size_line(armature, context.scene), icon='EMPTY_SINGLE_ARROW')
         layout.operator("rig_kit.fbx_select_rig", icon='RESTRICT_SELECT_OFF')
         for anim, label in ((False, "Rig Only (no animation)"), (True, "Rig + Animation")):
             row = layout.row(align=True)
@@ -575,7 +742,8 @@ class RIGKIT_PT_fbx(bpy.types.Panel):
         column = layout.column(align=True)
         column.scale_y = 0.8
         column.label(text="Exports use a copy: transforms applied, parts")
-        column.label(text="skinned, 4 weights. Your file is not changed.")
+        column.label(text="skinned, 4 weights, one picture per mesh.")
+        column.label(text="Hidden parts stay out. Your file is not changed.")
         column.label(text="Based on Roblox FBX Exporter (JOLLYShiginiii, Boof)")
 
 
@@ -590,7 +758,7 @@ class RigKitFbxProps(bpy.types.PropertyGroup):
     last_info: bpy.props.StringProperty(options={'SKIP_SAVE'})
 
 
-CLASSES = (RigKitFbxProps, RIGKIT_OT_fbx_export, RIGKIT_OT_fbx_select_rig, RIGKIT_OT_fbx_set_action,
+CLASSES = (RigKitFbxProps, RIGKIT_OT_fbx_export, RIGKIT_OT_fbx_size, RIGKIT_OT_fbx_select_rig, RIGKIT_OT_fbx_set_action,
            RIGKIT_OT_fbx_copy_quaternions, RIGKIT_OT_fbx_show_folder, RIGKIT_PT_fbx)
 
 

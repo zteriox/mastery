@@ -172,6 +172,7 @@ def _build_anim(builder, context, disabled):
     builder.block("FBX", 180.0)
     builder.buttons([
         ("rbx:fbx", "Export rig + animation", ("op", "rig_kit.fbx_export", {"animation": True}), {} if armature is not None else disabled),
+        ("rbx:fbx_size", "Size in Roblox…", ("op", "rig_kit.fbx_size", {}), {} if armature is not None else disabled),
         ("rbx:fbx_folder", "Show in folder", ("op", "rig_kit.fbx_show_folder", {}), {} if fbx_settings.last_path else disabled),
         ("rbx:import_fbx", "Import animation", ("op", "object.rbxanims_importfbxanimation", {}),
          {} if _can("object.rbxanims_importfbxanimation") else disabled),
@@ -183,6 +184,8 @@ def _build_anim(builder, context, disabled):
     else:
         builder.note("Turn on Connect, then press Connect in Studio's Mastery plugin." if link == "off" else
                "Waiting for Studio: press Connect in its Mastery plugin.")
+    if armature is not None:
+        builder.note("FBX: %s." % fbx.size_line(armature, context.scene), color="soft")
     if fbx_settings.last_path:
         builder.note("Saved %s. %s" % (os.path.basename(fbx_settings.last_path), fbx_settings.last_info), color="soft")
     for warning in fbx.check(context, armature) if armature is not None else []:

@@ -21,6 +21,7 @@ from mathutils import Matrix
 from ... import switching
 from ..core.constants import get_transform_to_blender, identity_cf
 from ..core.utils import (
+    mat_to_cf,
     get_action_fcurves,
     get_animation_data_action_slot,
     get_scene_fps,
@@ -47,6 +48,7 @@ from .sampling import (
 )
 from .scale import (
     _object_scale_components,
+    _orthonormalized_transform,
     _scale_values_are_uniform,
     _uniform_object_scale,
     calculate_deform_target_scale_calibration,
@@ -552,6 +554,12 @@ def _analyze_export(
         if target_scale_calibration
         else None
     )
+    if target_scale_multiplier is None and is_skinned_rig and auto_deform_scale_for_calibration:
+        # Mastery: no rig in Studio to measure (a file, the clipboard), so as big as its FBX comes out
+        from ...roblox_fbx import studs_per_unit
+
+        studs = studs_per_unit(ao, ctx.scene)[0]
+        target_scale_multiplier = studs if studs != 1.0 else None
     scale_factor_cached = resolve_deform_rig_scale_factor(
         ao,
         settings,
@@ -1247,6 +1255,38 @@ def _bake_hybrid(analysis: ExportAnalysis) -> Tuple[float, List[KeyframePayload]
     return final_duration, collected
 
 
+def _rest_for_studio(ao: "bpy.types.Object", analysis: ExportAnalysis) -> Dict[str, Any]:
+    """Mastery: a custom rig's bones at rest, in the size and the axes its poses are written in: {name: {parent, cf}}.
+
+    The rig in Studio can be another size, or have its bones' axes turned (an FBX's bones are; a rig whose parts hang on
+    its bones is written in Blender's own axes). With this Studio's side sees the difference and undoes it, pasted text and
+    files included. A rig that came from Studio needs none: its joints are written as Studio has them."""
+    bones = [bone for bone in ao.data.bones if not bone.get("rigkit_control") and not bone.get("rigkit_hand")
+             and bone.name not in analysis.excluded_face_bones]
+    if any("transform" in bone for bone in bones):
+        return {}
+    size, turned = 1.0, set()
+    if analysis.is_skinned_rig:
+        settings = getattr(bpy.context.scene, "rbx_anim_settings", None)
+        size = 1.0 / resolve_deform_translation_scale_factor(ao, settings, scale_factor=analysis.scale_factor_cached)
+        for bone in bones:
+            if bone.use_deform:
+                turned.update([bone.name] + [above.name for above in bone.parent_recursive])
+        bones = [bone for bone in bones if bone.name in turned]
+    half_turn = Matrix.Diagonal((-1.0, 1.0, -1.0, 1.0))
+    rest = {}
+    for bone in bones:
+        place = _orthonormalized_transform(analysis.world_transform_cached @ bone.matrix_local)
+        if bone.name in turned:
+            place = place @ half_turn
+        place.translation *= size
+        rest[bone.get("rbx_source_name", bone.name)] = {
+            "parent": bone.parent.get("rbx_source_name", bone.parent.name) if bone.parent else None,
+            "cf": [round(number, 6) for number in mat_to_cf(place)],
+        }
+    return rest
+
+
 def serialize(
     ao: "bpy.types.Object",
     target_bone_rest: Optional[Dict[str, Any]] = None,
@@ -1308,6 +1348,10 @@ def _serialize(
         result["is_deform_bone_rig"] = True
         result["bone_hierarchy"] = extract_bone_hierarchy(analysis.ao_eval)
 
+    rest = _rest_for_studio(ao, analysis)
+    if rest:
+        result["rest"] = rest
+
     # Export FPS metadata for consumers (e.g., Roblox) that want to preserve timing.
     try:
         scene = ctx.scene
@@ -1366,7 +1410,7 @@ def _serialize(
             result["export_info"]["deform_target_scale_target_sample_count"] = int(
                 analysis.target_scale_calibration.get("target_sample_count", 0)
             )
-        elif analysis.is_skinned_rig and auto_deform_scale and not target_bone_rest:
+        elif analysis.is_skinned_rig and auto_deform_scale and not target_bone_rest and not analysis.target_scale_multiplier:
             result["export_info"]["deform_target_scale_warning"] = (
                 "No target rig rest data was provided for this skinned export. "
                 "Scale is using armature object scale only; live rig calibration "

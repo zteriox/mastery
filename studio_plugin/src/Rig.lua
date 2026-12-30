@@ -3,7 +3,7 @@
 -- model's PrimaryPart (or the part that holds the rest), and the conversions between Blender's animation JSON and a KeyframeSequence.
 -- Same rules as RBXMonkey's Studio plugin, so animations made with either open in the other:
 --   * a channel is named after its part (Motor6D / AnimationConstraint) or its Bone;
---   * a pose's CFrame is the joint transform Blender sent, unchanged;
+--   * a pose's CFrame is the joint transform Blender sent, unchanged (a custom rig's bones: fitted to this rig, Rig:fit);
 --   * a part with no key at a time but keyed children gets a Weight-0 pose, missing keys stay missing;
 --   * on a deform (Bone) rig the PrimaryPart pose is a structural root marked BlenderAnimationsStructuralRoot.
 
@@ -270,6 +270,96 @@ local function poseParts(data: any): (any, string, string)
 	return data, "Linear", "Out"
 end
 
+-- Ways a rig can face against how Blender wrote it. An FBX comes in turned round: first, for a straight pole of bones fits every way
+local YAWS = { math.pi, 0, math.pi / 2, -math.pi / 2 }
+
+-- Where this rig's bones differ from the rig the animation was made on: how many times bigger it is, and for each bone how
+-- its axes are turned from the ones the poses are written in. rest: { [bone]: { parent, cf } }, from Blender.
+function Rig:fit(rest: any): (number, { [string]: CFrame })
+	local turns: { [string]: CFrame } = {}
+	if type(rest) ~= "table" then
+		return 1, turns
+	end
+	local here: { [string]: CFrame } = {} -- every bone at rest, from the root part
+	local function walk(node: Node, above: CFrame)
+		local joint, place = node.joint, above
+		if node.isBone then
+			place = above * (node.inst :: Bone).CFrame
+			if self.byName[node.name] == node then
+				here[node.name] = place
+			end
+		elseif joint and joint:IsA("Motor6D") then
+			place = above * (joint :: Motor6D).C0 * (joint :: Motor6D).C1:Inverse()
+		elseif node.parent and node.inst:IsA("BasePart") and self.root.inst:IsA("BasePart") then
+			place = (self.root.inst :: BasePart).CFrame:ToObjectSpace((node.inst :: BasePart).CFrame)
+		end
+		for _, child in ipairs(node.children) do
+			walk(child, place)
+		end
+	end
+	walk(self.root, CFrame.identity)
+
+	local there: { [string]: CFrame } = {}
+	local names: { string } = {}
+	for name, entry in pairs(rest) do
+		local cf = type(entry) == "table" and entry.cf
+		if here[name] and type(cf) == "table" and #cf == 12 then
+			there[name] = CFrame.new(table.unpack(cf))
+			table.insert(names, name)
+		end
+	end
+	local ratios: { number } = {}
+	for _, name in ipairs(names) do
+		local parent, up = rest[name].parent, (self.byName[name] :: Node).parent
+		if parent and there[parent] and up and up.isBone and up.name == parent then
+			local far = (there[name].Position - there[parent].Position).Magnitude
+			local own = (here[name].Position - here[parent].Position).Magnitude
+			if far > 1e-3 and own > 1e-3 then
+				table.insert(ratios, own / far)
+			end
+		end
+	end
+	if #ratios == 0 then
+		return 1, turns
+	end
+	table.sort(ratios)
+	local size = ratios[math.ceil(#ratios / 2)]
+	if math.abs(size - 1) < 0.005 then
+		size = 1
+	end
+
+	-- the axes only when it is the same rig in the same rest pose: its bones lie where they lay in Blender
+	local middleHere, middleThere = Vector3.zero, Vector3.zero
+	for _, name in ipairs(names) do
+		middleHere += here[name].Position / #names
+		middleThere += there[name].Position / #names
+	end
+	local spread, best, facing = 0, math.huge, CFrame.identity
+	for _, name in ipairs(names) do
+		spread += (here[name].Position - middleHere).Magnitude / #names
+	end
+	for _, yaw in ipairs(YAWS) do
+		local turn, off = CFrame.Angles(0, yaw, 0), 0
+		for _, name in ipairs(names) do
+			off += (turn * ((there[name].Position - middleThere) * size) - (here[name].Position - middleHere)).Magnitude / #names
+		end
+		if off < best - spread * 0.001 then
+			best, facing = off, turn
+		end
+	end
+	if best > spread * 0.03 then
+		return size, turns
+	end
+	for _, name in ipairs(names) do
+		local turn = (facing * there[name].Rotation):Inverse() * here[name].Rotation
+		local _, angle = turn:ToAxisAngle()
+		if math.abs(angle) > 0.005 then
+			turns[name] = turn
+		end
+	end
+	return size, turns
+end
+
 -- Load Blender's animation JSON (already decoded). Returns how many poses matched a channel.
 function Rig:load(data: any): number
 	assert(type(data) == "table" and type(data.kfs) == "table" and type(data.t) == "number", "not an animation")
@@ -280,6 +370,7 @@ function Rig:load(data: any): number
 		scale = 1 / tonumber(info.fps)
 	end
 	self.length = data.t * scale
+	local size, turns = self:fit(data.rest)
 	local matched = 0
 	for _, keyframe in ipairs(data.kfs) do
 		if type(keyframe) ~= "table" or type(keyframe.t) ~= "number" then
@@ -307,7 +398,15 @@ function Rig:load(data: any): number
 							numbers[4 + axis], numbers[7 + axis], numbers[10 + axis] = axis == 0 and 1 or 0, axis == 1 and 1 or 0, axis == 2 and 1 or 0
 						end
 					end
-					node.poses[time] = { cf = CFrame.new(table.unpack(numbers)), style = tostring(style), dir = tostring(dir) }
+					local cf = CFrame.new(table.unpack(numbers))
+					if size ~= 1 and node.isBone then
+						cf = cf.Rotation + cf.Position * size
+					end
+					local turn = node.isBone and turns[name]
+					if turn then
+						cf = turn:Inverse() * cf * turn
+					end
+					node.poses[time] = { cf = cf, style = tostring(style), dir = tostring(dir) }
 					matched += 1
 				end
 			end
