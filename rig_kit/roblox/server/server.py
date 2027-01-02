@@ -2,6 +2,7 @@
 HTTP server setup and management for live sync functionality.
 """
 
+import select
 import socket
 import socketserver
 import time
@@ -142,8 +143,10 @@ def _server_tick() -> Optional[float]:
         return None
 
     try:
-        # handle_request respects the timeout set on the server instance
-        server_instance.handle_request()
+        # Mastery: only when someone is asking. With nobody there handle_request(), even with a timeout of 0, goes round
+        # until the clock has moved on: 15 ms on Windows, every tick (a whole core, and a view that stutters)
+        if select.select([server_instance.socket], [], [], 0)[0]:
+            server_instance.handle_request()
     except socket.timeout:
         pass
     except Exception as exc:

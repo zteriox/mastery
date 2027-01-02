@@ -1382,6 +1382,20 @@ def _sdf_shader():
     return _GPU.shader
 
 
+_BATCHES = {}   # (shape, its points) -> what the GPU has of it: the dock stands still while the view turns under it
+
+
+def _batch(shader, shape, points, **more):
+    """batch_for_shader, kept: a new one for every icon and line was a good part of what the dock cost a frame.
+    points: a tuple; more: what goes with them, always the same for the same points"""
+    batch = _BATCHES.get((shape, points))
+    if batch is None:
+        if len(_BATCHES) > 1500:   # (a dock that slides has new places every frame)
+            _BATCHES.clear()
+        batch = _BATCHES[(shape, points)] = batch_for_shader(shader, shape, {"pos": points, **more})
+    return batch
+
+
 class Painter:
     """Immediate drawing in region pixels."""
 
@@ -1444,10 +1458,10 @@ class Painter:
             shader.uniform_bool("lineSmooth", True)
         except Exception:
             pass
-        coords = [(point[0] + self.ox, point[1] + self.oy, 0.0) for point in points]
+        coords = tuple((point[0] + self.ox, point[1] + self.oy, 0.0) for point in points)
         if closed:
-            coords.append(coords[0])
-        batch_for_shader(shader, 'LINE_STRIP', {"pos": coords}).draw(shader)
+            coords += coords[:1]
+        _batch(shader, 'LINE_STRIP', coords).draw(shader)
 
     def image(self, texture, x, y, width, height, color=None):
         x, y = x + self.ox, y + self.oy
@@ -1456,8 +1470,8 @@ class Painter:
         shader.bind()
         shader.uniform_sampler("image", texture)
         shader.uniform_float("color", self._faded(color) if color is not None else (1.0, 1.0, 1.0, self.alpha))
-        batch_for_shader(shader, 'TRI_FAN', {"pos": ((x, y), (x + width, y), (x + width, y + height), (x, y + height)),
-                                         "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))}).draw(shader)
+        _batch(shader, 'TRI_FAN', ((x, y), (x + width, y), (x + width, y + height), (x, y + height)),
+               texCoord=((0, 0), (1, 0), (1, 1), (0, 1))).draw(shader)
 
     def text(self, x, y, text, size, color):
         font = _FONT
@@ -2400,6 +2414,7 @@ def remove_draw_handler():
         bpy.types.SpaceView3D.draw_handler_remove(_HANDLER["handle"], 'WINDOW')
         _HANDLER["handle"] = None
     _HOVER.clear()
+    _BATCHES.clear()
 
 
 class RIGKIT_GT_hud(bpy.types.Gizmo):
