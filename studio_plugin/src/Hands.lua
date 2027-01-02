@@ -279,22 +279,53 @@ function Hands.add(model: Model, follow: boolean?, seats: { [string]: any }?): F
 	return folder
 end
 
+-- Whether an arm from Blender is this one: its mesh is as large, however its axes lie. nil: Blender didn't say.
+local function same(arm: BasePart, size: any): boolean?
+	if type(size) ~= "table" or #size ~= 3 then
+		return nil
+	end
+	local one, other = table.clone(size), shown(arm).Size / sizeOf(arm)
+	local two = { other.X, other.Y, other.Z }
+	table.sort(one)
+	table.sort(two)
+	for index = 1, 3 do
+		if math.abs(one[index] - two[index]) > 0.03 * two[index] then
+			return false
+		end
+	end
+	return true
+end
+
 -- What the hands look like in Blender: { [arm's name] = { color = { red, green, blue } } }, each up to 1, or
 -- { spot = { x, y } } on the arm's texture (Studio shows that, but can't tell which spot it is), or {}: as the arm.
-function Hands.paint(model: Model, looks: any)
-	local folder = Hands.of(model)
+-- An animation can come from another rig: its spot is some other place on this arm's texture (black cloth, once). So a
+-- spot only counts from an arm of the same size, and one that is there stays.
+-- -> whether a hand is left without the look of its arm's texture
+function Hands.paint(model: Model, looks: any): boolean
+	local folder, plain = Hands.of(model), false
 	for _, arm in ipairs(if folder and type(looks) == "table" then armsOf(model) else {}) do
 		local look = looks[arm.Name]
 		if type(look) == "table" then
 			local color = if type(look.color) == "table" and #look.color == 3 then Color3.new(look.color[1], look.color[2], look.color[3]) else nil
 			local spot = if type(look.spot) == "table" and #look.spot == 2 then Vector2.new(look.spot[1], look.spot[2]) else nil
-			if arm:GetAttribute(COLOR) ~= color or arm:GetAttribute(SPOT) ~= spot then
+			local had = arm:GetAttribute(SPOT)
+			if same(arm, look.size) == false then
+				spot = nil
+				color = if had then arm:GetAttribute(COLOR) else color or arm:GetAttribute(COLOR)
+			end
+			spot = had or spot
+			if arm:GetAttribute(COLOR) ~= color or had ~= spot then
 				arm:SetAttribute(COLOR, color)
 				arm:SetAttribute(SPOT, spot)
 				wear(arm, piecesOn(folder :: Folder, arm))
 			end
+			local from = shown(arm)
+			if not color and not spot and from:IsA("MeshPart") and (from.TextureID ~= "" or from:FindFirstChildOfClass("SurfaceAppearance")) then
+				plain = true
+			end
 		end
 	end
+	return plain
 end
 
 function Hands.remove(model: Model)

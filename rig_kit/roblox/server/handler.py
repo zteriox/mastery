@@ -157,6 +157,20 @@ class AnimationHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
 
+        elif self.path == "/copied":
+            # Mastery: the animation Copy to clipboard copied last, as it is on the clipboard
+            from .requests import copied
+
+            body = copied["text"].encode("ascii")
+            if not body:
+                self.send_detailed_error(404, "Nothing was copied yet")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         elif self.path == "/rigkit_outbox":
             # Mastery: what Blender's Save to Studio / Send joints buttons queued
             from .requests import take_outbox

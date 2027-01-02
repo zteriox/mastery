@@ -171,6 +171,17 @@ class OBJECT_OT_Bake(bpy.types.Operator):
 
             bpy.context.window_manager.clipboard = b64_data
 
+            # Mastery: Studio's text boxes cut a long paste short, so its plugin gets the whole of it over the link
+            from ..server import is_server_running, start_server
+            from ..server.requests import copied
+
+            copied["text"] = b64_data
+            if not is_server_running():
+                start_server(settings.rbx_server_port)
+            from ...hands_send import JOINTS
+
+            fingers = any(name in JOINTS for frame in serialized["kfs"] for name in frame.get("kf") or ())
+
             duration = serialized["t"]
             num_keyframes = len(serialized["kfs"])
 
@@ -180,7 +191,7 @@ class OBJECT_OT_Bake(bpy.types.Operator):
             )
             self.report(
                 {"INFO"},
-                f"Baked {rig_type} animation data exported to clipboard "
+                f"Copied {armature_name}{' with its fingers' if fingers else ''}: {rig_type} animation, ready to paste in Studio "
                 f"({num_keyframes} keyframes, {duration:.2f} seconds, {desired_fps} FPS).",
             )
         except Exception as e:

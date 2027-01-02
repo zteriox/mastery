@@ -12,7 +12,7 @@ import bpy
 import numpy
 from mathutils import Euler, Matrix, Quaternion, Vector
 
-from . import controls, curves, hands
+from . import controls, curves, hands, rigs
 from .export_place import _basis_reader
 
 TURN, SLIDE = math.radians(1.5), 0.012   # how far the lines between the keys may be off, in radians and studs
@@ -127,11 +127,16 @@ def leave_out(data):
 
 def looks(obj):
     """{arm: what its hand looks like}, for Studio: {"color": the one it was given}, {"spot": where on the arm's texture
-    all of it is, from the top left}, or {}: the arm's own colour. Studio can show a texture, but not read whose spot it is."""
+    all of it is, from the top left}, or {}: the arm's own colour. Studio can show a texture, but not read whose spot it is:
+    "size", the arm's mesh against an arm two studs long, tells it whether its rig is this one or another."""
     found = {}
     for side, arm in hands.ARMS.items():
         color, piece = hands.color_of(obj, side), next(iter(hands._side_pieces(obj, side)), None)
         found[arm] = {}
+        mesh = hands._arm_mesh(obj, side)
+        if mesh is not None:
+            scale = hands._to_hand(obj, side, hands._hand_space(obj, side), mesh).to_scale()
+            found[arm]["size"] = [round(abs(length) * (max(row) - min(row)), 4) for length, row in zip(scale, zip(*mesh.bound_box))]
         if color is not None:
             found[arm]["color"] = [round(value, 4) for value in color]
         elif piece is not None and piece.data.uv_layers.active is not None:
@@ -148,7 +153,9 @@ def _same(row, other):
 
 def add_to(data, obj):
     """The exporter hands its animation over: the fingers go in, on the frames they need. A hand that is in its arm all
-    along, as it is at rest in Studio, stays out."""
+    along, as it is at rest in Studio, stays out. A rig that copies the one you pose has that one's fingers."""
+    if not hands.has_hands(obj):
+        obj = rigs.lead_of(obj)
     if not hands.has_hands(obj) or not data.get("kfs"):
         return data
     if data.get("is_deform_bone_rig") and not all(hands._arm_mesh(obj, side) for side in hands.ARMS):   # (one skinned mesh has no arms to hang them on; a tail or cape on a rig of parts is no matter)

@@ -109,6 +109,11 @@ function Connection:fetch(armature: string, rest: any?, clip: string?): (boolean
 	return true, data
 end
 
+-- What Blender's Copy to clipboard copied last, as text: a text box here cuts a long paste short.
+function Connection:copied(): (boolean, string)
+	return request(self, "GET", "/copied", nil, "application/octet-stream")
+end
+
 function Connection:send(armature: string, animation: any): (boolean, string?)
 	local ok, body = request(self, "POST", "/import_animation?armature=" .. HttpService:UrlEncode(armature),
 		HttpService:JSONEncode(animation))

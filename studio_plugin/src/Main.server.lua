@@ -294,10 +294,11 @@ end
 
 -- An animation with fingers, for an R6 that has none: its hands go on first, unless they were taken off it.
 -- Returns what to say about it.
+local NO_LOOK = " Its hands are plain: this animation is from another rig. Give the hands a colour in Blender (Hand Colour) and bring it in again."
 local function giveHands(model: Model, data: any): string
 	if Hands.of(model) or not Hands.wanted(data) then
 		if type(data) == "table" and data.hand_looks then
-			Hands.paint(model, data.hand_looks) -- (hands put on here don't know their arm's texture)
+			return if Hands.paint(model, data.hand_looks) then NO_LOOK else "" -- (hands put on here don't know their arm's texture)
 		end
 		return ""
 	elseif not Hands.fits(model) then
@@ -305,17 +306,17 @@ local function giveHands(model: Model, data: any): string
 	elseif Hands.takenOff(model) then
 		return " Its fingers are left out: the hands were taken off (Rig › Hands)."
 	end
-	local seats = HandsFit.seats(model)
+	local seats, plain = HandsFit.seats(model), false
 	if not record("hands on " .. model.Name, function()
 		Hands.add(model, nil, seats)
-		Hands.paint(model, data.hand_looks)
+		plain = Hands.paint(model, data.hand_looks)
 	end) then
 		return ""
 	end
 	if model == state.model then
 		reloadRig()
 	end
-	return " It got hands for the fingers."
+	return " It got hands for the fingers." .. if plain then NO_LOOK else ""
 end
 
 Selection.SelectionChanged:Connect(function()
@@ -1219,16 +1220,52 @@ local pasteBox = UI.field(pastePanel, "", "Paste animation text here", 2 * UI.RO
 pasteBox.MultiLine = true
 pasteBox.TextWrapped = true
 pasteBox.TextYAlignment = Enum.TextYAlignment.Top
-UI.button(pastePanel, "Load pasted", function()
-	local ok, data = pcall(Connection.decode, pasteBox.Text)
-	if not ok then
-		say("That text is not an animation.", true)
+-- text: what was pasted; "" for what Blender copied last. A text box cuts a long paste short (at 16384 characters, and
+-- an animation with fingers is ten times that), so Blender is asked for the whole of it.
+local pasting = false
+local function paste(text: string)
+	if pasting or not needRig() then
 		return
 	end
-	if loadData(data) then
-		pasteBox.Text = ""
-		say("Loaded the pasted animation.")
+	pasting = true
+	local start = (string.gsub(text, "%s", ""))
+	local ok, data = false, nil :: any
+	if start ~= "" then
+		ok, data = pcall(Connection.decode, text)
 	end
+	local problem = "That text is not an animation."
+	if not ok then
+		local there, whole = conn:copied()
+		if there and string.sub(whole, 1, #start) == start then
+			ok, data = pcall(Connection.decode, whole)
+		elseif start == "" then
+			problem = "Nothing came from Blender. Press Copy to clipboard there first (Mastery › Roblox › Animation)."
+		elseif #start > 16000 then
+			problem = "Studio cut that text short. Copy it again in Blender and leave Blender open, or use Save .rbxanim there and Open a file… here."
+		end
+	end
+	pasting = false
+	if not ok then
+		say(problem, true)
+		return
+	end
+	local loaded, more = loadData(data)
+	if loaded then
+		pasteBox.Text = ""
+		say("Pasted on " .. (state.model :: Model).Name .. "." .. more .. " Save to rig keeps it.")
+	end
+end
+UI.button(pastePanel, "Paste from Blender", function()
+	paste("")
+end)
+UI.hint(pastePanel, "The last animation you copied there. Text pasted in the box loads by itself.")
+local pastedBefore = 0
+pasteBox:GetPropertyChangedSignal("Text"):Connect(function()
+	local length = #pasteBox.Text
+	if length - pastedBefore > 40 then -- pasted, not typed
+		task.defer(paste, pasteBox.Text)
+	end
+	pastedBefore = length
 end)
 UI.button(bringRow, "Open a file…", function()
 	local ok, file = pcall(function()
@@ -1253,9 +1290,10 @@ UI.button(bringRow, "Open a file…", function()
 		end
 		return
 	end
-	if loadData(data) then
+	local loaded, more = loadData(data)
+	if loaded then
 		nameBox.Text = string.gsub((file :: File).Name, "%.%w+$", "")
-		say("Loaded " .. (file :: File).Name .. ".")
+		say("Loaded " .. (file :: File).Name .. "." .. more)
 	end
 end)
 

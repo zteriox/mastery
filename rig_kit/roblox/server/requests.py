@@ -31,6 +31,7 @@ from .live_sync_delta import animation_revision, create_delta
 # Global request queues
 pending_requests = []
 pending_responses = {}
+copied = {"text": ""}  # Mastery: what Copy to clipboard copied last: Studio cuts a long paste short, and gets the whole here
 activity = {"last": 0.0}  # Mastery: time.monotonic() of the last HTTP request (Studio status)
 live_sync_snapshots = {}
 
